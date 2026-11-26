@@ -16,6 +16,7 @@
     "db:seed": "tsx src/seed.ts",
     "db:seed:barangays": "tsx src/seed-barangays.ts",
     "staff:create": "tsx src/create-staff.ts",
+    "office:keys": "tsx src/create-office-keys.ts",
     "deploy:prepare": "prisma migrate deploy && tsx src/seed-barangays.ts",
     "postinstall": "prisma generate"
   },

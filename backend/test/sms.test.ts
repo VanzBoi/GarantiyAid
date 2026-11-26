@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Request } from "express";
 import { ApiError } from "../src/errors.ts";
-import { checkSmsAllowance, OTP_MESSAGE, providerReason, readSmsSettings, resetSmsAllowanceForTests, semaphoreNumber, sendOtpSms } from "../src/sms.ts";
+import { checkSmsAllowance, OTP_MESSAGE, providerReason, readSmsSettings, resetSmsAllowanceForTests, semaphoreNumber, sendOtpSms, SMSGATE_CLOUD_URL } from "../src/sms.ts";
 
 const settings = readSmsSettings({ SMS_PROVIDER: "semaphore", SEMAPHORE_API_KEY: "synthetic-key", SEMAPHORE_SENDER_NAME: "GarantiyAid" });
 const reply = (status: number, body: unknown) => async () => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -13,6 +13,41 @@ test("settings stay in development unless Semaphore is fully configured", () => 
   assert.throws(() => readSmsSettings({ SMS_PROVIDER: "twilio" }), /SMS_PROVIDER/);
   assert.throws(() => readSmsSettings({ SMS_PROVIDER: "semaphore", SEMAPHORE_API_KEY: "k", SEMAPHORE_SENDER_NAME: "Way Too Long Sender" }), /SENDER_NAME/);
   assert.equal(settings.dailyLimit, 300);
+});
+
+const gate = readSmsSettings({ SMS_PROVIDER: "smsgate", SMSGATE_USERNAME: "synthetic-user", SMSGATE_PASSWORD: "synthetic-pass" });
+
+test("SMSGate needs the app's username and password, and a safe address", () => {
+  assert.equal(gate.provider, "smsgate");
+  assert.equal(gate.smsGate!.url, SMSGATE_CLOUD_URL);
+  assert.throws(() => readSmsSettings({ SMS_PROVIDER: "smsgate", SMSGATE_USERNAME: "u" }), /SMSGATE_PASSWORD/);
+  const local = readSmsSettings({ SMS_PROVIDER: "SMSGate", SMSGATE_USERNAME: "u", SMSGATE_PASSWORD: "p", SMSGATE_URL: "http://192.168.1.20:8080/message" });
+  assert.equal(local.smsGate!.url, "http://192.168.1.20:8080/message");
+  for (const url of ["http://example.com/message", "https://u:p@api.sms-gate.app/3rdparty/v1/messages", "not a url"]) {
+    assert.throws(() => readSmsSettings({ SMS_PROVIDER: "smsgate", SMSGATE_USERNAME: "u", SMSGATE_PASSWORD: "p", SMSGATE_URL: url }), /SMSGATE_URL/);
+  }
+});
+
+test("SMSGate gets the full text for one +63 number, with basic auth and a 5-minute expiry", async () => {
+  let seen: { url: string; init: RequestInit } | undefined;
+  const sent = await sendOtpSms(gate, "+639171234567", "012345", async (url, init) => {
+    seen = { url: String(url), init: init! };
+    return reply(202, { id: "abc", state: "Pending" })();
+  });
+  assert.equal(sent, "012345", "Leading zeros are kept");
+  assert.equal(seen!.url, SMSGATE_CLOUD_URL);
+  const headers = seen!.init.headers as Record<string, string>;
+  assert.equal(headers.Authorization, `Basic ${Buffer.from("synthetic-user:synthetic-pass").toString("base64")}`);
+  assert.deepEqual(JSON.parse(seen!.init.body as string), {
+    textMessage: { text: OTP_MESSAGE.replace("{otp}", "012345") }, phoneNumbers: ["+639171234567"], ttl: 300, priority: 100,
+  });
+});
+
+test("SMSGate rejections and errors become one safe message", async () => {
+  for (const send of [reply(401, { message: "unauthorized" }), reply(503, { error: "QueueLimitExceeded" }), reply(202, { state: "Failed" }), async () => { throw new TypeError("network"); }]) {
+    await assert.rejects(sendOtpSms(gate, "+639171234567", "123456", send as typeof fetch), (error) => error instanceof ApiError && error.code === "SMS_FAILED");
+  }
+  assert.ok(!providerReason("bad synthetic-pass for synthetic-user", "synthetic-user", "synthetic-pass").includes("synthetic"));
 });
 
 test("the text is short, has no link, and is never dropped as a TEST message", () => {

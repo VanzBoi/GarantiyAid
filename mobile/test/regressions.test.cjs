@@ -1818,3 +1818,37 @@ test('Home shows what kind of beneficiary the person is, from their saved progra
     assert.ok(text.indexOf(expected[0]) < text.indexOf(expected[1]));
   }
 });
+
+test('Home asks to connect to the barangay office only when that connection is set up and not done', () => {
+  const render = (officeLink, language = 'en') => {
+    const state = {
+      name: 'Maria Santos', faceEnrolled: true, notifications: [], overviewLoading: false, overviewError: false,
+      beneficiary: { id: 'owner', isVerified: true, hasPassword: true }, documents: [{ docType: 'valid_id' }], accessToken: 'session',
+      refreshOverview: async () => {}, refreshDocuments: async () => {}, t: (en, bs) => language === 'en' ? en : bs,
+      overview: { nextSchedule: null, enrollments: [] },
+    };
+    const components = new Proxy({}, { get: (_, key) => String(key) });
+    let fetched = 0;
+    const main = loadSource('screens/main.tsx', {
+      // The office link is Home's only state; give it the value under test.
+      react: { createElement: (type, props, ...children) => ({ type, props, children }), useState: () => [officeLink, () => {}], useRef: () => ({ current: false }), useEffect: (run) => run() },
+      'react-native': { StyleSheet: { create: (styles) => styles } }, 'expo-router': { router: { push: () => {} } },
+      'lucide-react-native': components, '../components': components,
+      '../state': { useDemo: () => state, peso: String },
+      '../api': { getOfficeLink: async () => { fetched++; return officeLink; } },
+      '../format': loadSource('format.ts', {}), '../theme': { colors: {}, fonts: {} },
+    });
+    const text = JSON.stringify(main.HomeScreen());
+    return { text, fetched };
+  };
+  const base = { available: true, barangayId: null, reviewNote: null, reviewedAt: null, recordActive: null };
+  const none = render({ ...base, status: 'none' });
+  assert.ok(none.text.includes('Connect to your barangay office'));
+  assert.equal(none.fetched, 1, 'Home checks the link status when it opens.');
+  assert.ok(render({ ...base, status: 'none' }, 'bs').text.includes('Ikonektar sa imong barangay office'));
+  assert.ok(render({ ...base, status: 'rejected', reviewNote: 'x' }).text.includes('Correct your office request'));
+  for (const quiet of [{ available: false }, { ...base, status: 'pending' }, { ...base, status: 'linked', recordActive: true }, null]) {
+    const { text } = render(quiet);
+    assert.ok(!text.includes('Connect to your barangay office') && !text.includes('Correct your office request'), JSON.stringify(quiet));
+  }
+});

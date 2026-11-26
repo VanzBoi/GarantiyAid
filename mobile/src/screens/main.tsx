@@ -18,6 +18,7 @@ import {
   Info,
   Languages,
   KeyRound,
+  Landmark,
   ListChecks,
   LogOut,
   Mail,
@@ -65,9 +66,11 @@ import {
 import { peso, signedPeso, useDemo } from '../state';
 import {
   ApiRequestError,
+  getOfficeLink,
   logout,
   type Beneficiary,
   type BeneficiaryOverview,
+  type OfficeLink,
   type ClaimRecord,
   type CurrentClaim,
   type WalletOverview,
@@ -180,12 +183,19 @@ export function HomeScreen() {
   useEffect(() => {
     if (accessToken && documents === null && !documentsLoading) void refreshDocuments();
   }, [accessToken]);
+  // Whether this account is connected to the barangay office record (hidden when that is not set up).
+  const [officeLink, setOfficeLink] = useState<OfficeLink | null>(null);
+  const checkOfficeLink = () => {
+    if (accessToken) void getOfficeLink(accessToken).then(setOfficeLink, () => { /* Offline: keep what was shown. */ });
+  };
+  useEffect(checkOfficeLink, [accessToken]);
   // Each time Home is opened again, pick up staff decisions (program approved, schedule published).
   const lastRefresh = useRef(Date.now());
   useFocusEffect(useCallback(() => {
     if (!accessToken || Date.now() - lastRefresh.current < 30_000) return;
     lastRefresh.current = Date.now();
     void refreshOverview();
+    checkOfficeLink();
   }, [accessToken]));
   const schedule = overview?.nextSchedule;
   const unread = notifications.some((notice) => !notice.readAt);
@@ -227,6 +237,13 @@ export function HomeScreen() {
     todos.push({ key: 'id', icon: FileText, tone: 'accent', onPress: () => go('enrollment-documents'),
       title: t('Upload your valid ID', 'I-upload ang imong valid ID'),
       subtitle: t('Staff need it to review your enrollment.', 'Kinahanglan kini sa staff sa pagsusi sa enrollment.') });
+  }
+  if (officeLink?.available && (officeLink.status === 'none' || officeLink.status === 'rejected')) {
+    todos.push({ key: 'office', icon: Landmark, tone: officeLink.status === 'rejected' ? 'amber' : 'accent', onPress: () => router.push('/office-link'),
+      title: officeLink.status === 'rejected' ? t('Correct your office request', 'Tul-ira ang imong request sa opisina') : t('Connect to your barangay office', 'Ikonektar sa imong barangay office'),
+      subtitle: officeLink.status === 'rejected'
+        ? t('Staff left a note about what to fix.', 'Naay mensahe ang staff kung unsay tul-iron.')
+        : t('So staff can match you to their records.', 'Aron ma-match ka sa staff sa ilang rekord.') });
   }
   if (!faceEnrolled) {
     todos.push({ key: 'face', icon: ScanFace, tone: 'primary', onPress: () => flow('consent'),
@@ -836,6 +853,7 @@ export function ProfileScreen() {
         <MenuRow title={t('Personal information', 'Personal nga impormasyon')} subtitle={t('Names and address', 'Ngalan ug adres')} icon={UserRound} onPress={() => go('edit-profile')} />
         <MenuRow title={t('Email address', 'Email address')} subtitle={beneficiary?.email ?? t('Add and verify', 'Idugang ug i-verify')} icon={Mail} tone="accent" onPress={() => router.push('/account/email')} />
         <MenuRow title={t('Change password', 'Usba ang password')} subtitle={beneficiary?.hasPassword ? t('Sign-in security', 'Seguridad sa pagsulod') : t('Set a password', 'Paghimo og password')} icon={KeyRound} onPress={() => router.push('/account/password')} />
+        <MenuRow title={t('Barangay office record', 'Rekord sa barangay office')} subtitle={t('Connect this account to the office', 'Ikonektar kini nga account sa opisina')} icon={Landmark} tone="navy" onPress={() => router.push('/office-link')} />
         <MenuRow title={t('Face login', 'Face login')} subtitle={t('Log in with your face on this phone', 'Log in gamit ang nawong niini nga phone')} icon={ScanFace} tone="accent" onPress={() => router.push('/face-login-settings')} />
         <MenuRow title={t('Notification settings', 'Mga setting sa pahibalo')} icon={Bell} tone="amber" onPress={() => go('notification-settings')} />
         <MenuRow title={t('Security & Privacy', 'Seguridad ug Privacy')} icon={ShieldCheck} tone="green" onPress={() => go('security-privacy')} last />

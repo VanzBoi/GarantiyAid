@@ -66,6 +66,26 @@ Set these variables (on Railway: the `backend` service › Variables) and redepl
 
 Codes go through Semaphore's OTP route (priority delivery, 2 credits per text). With SMS on, the API never returns the code, sign-up, password reset and the remaining code requests are texted, and email verification is paused until an email sender exists. Each network can request 5 codes per 10 minutes. If Semaphore fails, no code is saved and the person can retry immediately.
 
+### SMS codes from an Android phone (SMSGate), for testing and demos
+
+[SMSGate](https://docs.sms-gate.app) turns an Android phone into the sender: the code is texted from the phone's own SIM and number, so there is no sender name and no Semaphore credits, only the SIM's load or text promo. The phone must stay on, with signal and internet, and with battery saving off for the app. Carriers may block a SIM that sends many automated texts, so use it for testing and demos, not for real beneficiaries.
+
+1. Install the SMSGate app on the phone and grant SMS permission.
+2. Choose one mode in the app:
+   - **Cloud server** (works with Railway): turn on Cloud Server and copy the username and password it shows. Messages pass through SMSGate's server.
+   - **Local server** (backend on a laptop on the same Wi-Fi as the phone): turn on Local Server and copy the IP address, port, username and password. Railway cannot reach this.
+3. Set these variables and restart the backend:
+
+| Variable | Value |
+| --- | --- |
+| `SMS_PROVIDER` | `smsgate` |
+| `SMSGATE_USERNAME` | Username shown in the SMSGate app. Keep it private. |
+| `SMSGATE_PASSWORD` | Password shown in the SMSGate app. Keep it private. |
+| `SMSGATE_URL` | Optional. Leave unset for cloud mode. For local mode: `http://<phone IP>:8080/message`. Plain HTTP is accepted only for private network addresses. |
+| `SMS_DAILY_LIMIT` | Optional safety cap, default 300 codes per day. |
+
+The text, the code rules and the limits are the same as with Semaphore. A text not sent within 5 minutes (for example, the phone was offline) expires instead of sending an old code. SMSGate accepting a text means the phone queued it, not that it was delivered.
+
 ## Implemented endpoints
 
 - `GET /health`
@@ -109,6 +129,18 @@ STAFF_PASSWORD='choose-a-long-password-2026' npm run staff:create -- jdelacruz "
 ```
 
 On Railway, run it from the service shell. Running it again for the same username changes the password and ends that person's sessions. The camera needs HTTPS (Railway provides it) or `localhost`.
+
+### Connecting to the staff web system (barangay office record)
+
+The staff web system (`garantiyaid-backend`, V6+) keeps the official beneficiary records. This server acts as its "trusted mobile backend": for each request it signs a 5-minute RS256 token for the signed-in beneficiary, and the staff system verifies it with this server's public key. The phone never sees the key or the token.
+
+From **Account › Barangay office record** (or the Home to-do), the beneficiary chooses their barangay from the staff system's list (the sign-up barangay is preselected when it matches exactly one). This server sends the account's first, middle and last name, birth date and that barangay as a link request. Phone number, address and ID details are not sent. Staff then link it to the existing person (no duplicate is created) or send it back with a note, which the app shows.
+
+1. Run `npm run office:keys`. It writes `keys/office-signing-key.txt` (private) and `keys/office-public-key.pem` (public) and prints a one-line `MOBILE_AUTH_PUBLIC_KEY` for the staff system. `keys/` is git-ignored.
+2. On this server (Railway › `backend` › Variables) set `OFFICE_SIGNING_KEY` to the contents of the private file, then delete the file. Set `OFFICE_API_URL` to the staff system's HTTPS address ending in `/api/v1`.
+3. In the staff system, set `MOBILE_AUTH_PUBLIC_KEY` to the public key. Keep `MOBILE_AUTH_ISSUER=garantiyaid-mobile` and `MOBILE_AUTH_AUDIENCE=garantiyaid-beneficiary-api` (or set `OFFICE_TOKEN_ISSUER` / `OFFICE_TOKEN_AUDIENCE` here to match).
+
+The staff system V6.0.0 needs `integrations/shared-backend/v6-mobile-link-audit-fix.patch`. Without it, every link request fails with HTTP 500. If either variable is missing or invalid, the feature stays off and a warning is logged. Endpoints: `GET /beneficiaries/me/office-link`, `GET /beneficiaries/me/office-link/barangays`, `POST /beneficiaries/me/office-link` (`{ "barangayId" }`). Each beneficiary may make 20 office calls per 10 minutes.
 
 ### AI help assistant
 

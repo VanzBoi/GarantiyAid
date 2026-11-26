@@ -546,6 +546,43 @@ export async function askAssistant(accessToken: string, messages: { role: 'user'
   }, 90_000)).data;
 }
 
+/** Connection between this account and the person's record in the barangay/DSWD office system. */
+export type OfficeLink =
+  | { available: false }
+  | {
+      available: true;
+      status: 'none' | 'pending' | 'rejected' | 'linked';
+      barangayId: string | null;
+      /** What staff asked to correct, when the request was sent back. */
+      reviewNote: string | null;
+      reviewedAt: string | null;
+      /** For a linked account: false when the office set the record to inactive. */
+      recordActive: boolean | null;
+    };
+
+export async function getOfficeLink(accessToken: string): Promise<OfficeLink> {
+  if (IS_SHARED_BACKEND) return { available: false };
+  try {
+    return (await request<{ data: OfficeLink }>('/beneficiaries/me/office-link', { headers: auth(accessToken) }, 15_000)).data;
+  } catch (error) {
+    if (isUnavailableOnServer(error)) return { available: false };
+    throw error;
+  }
+}
+
+export async function getOfficeBarangays(accessToken: string) {
+  return (await request<{ data: { barangays: Barangay[]; suggestedId: string | null } }>('/beneficiaries/me/office-link/barangays', {
+    headers: auth(accessToken),
+  }, 30_000)).data;
+}
+
+/** Sends the account's name and birth date, with the chosen barangay, for office staff to match. */
+export async function requestOfficeLink(accessToken: string, barangayId: string) {
+  return (await request<{ data: OfficeLink }>('/beneficiaries/me/office-link', {
+    method: 'POST', headers: auth(accessToken), body: JSON.stringify({ barangayId }),
+  }, 30_000)).data;
+}
+
 export function isUnavailableOnServer(error: unknown) {
   return error instanceof ApiRequestError && error.status === 404 && (error.code === 'NOT_FOUND' || error.code === 'ROUTE_NOT_FOUND');
 }

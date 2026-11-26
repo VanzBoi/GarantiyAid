@@ -1,0 +1,10 @@
+# mediapipe itself is installed with --no-deps (see Dockerfile) so the server gets headless OpenCV
+# instead of the desktop build. matplotlib is imported by mediapipe.tasks.python.vision.
+absl-py==2.5.1
+certifi==2026.11.20
+matplotlib==3.11.2
+flatbuffers==25.12.19
+numpy==2.5.5
+opencv-contrib-python-headless==5.1.0.95
+psycopg[binary]==3.3.9
+cryptography==50.0.2

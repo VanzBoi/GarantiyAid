@@ -1,0 +1,60 @@
+From 24722d91467f4bc1ea71afb2c8697eba38153e69 Mon Sep 17 00:00:00 2001
+From: GarantiyAid mobile <mobile@garantiyaid.invalid>
+Date: Fri, 20 Nov 2026 10:55:37 +0800
+Subject: [PATCH] Allow BENEFICIARY audit actor so mobile link requests do not
+ fail
+
+POST /mobile/link-request writes an audit entry with actor_type BENEFICIARY,
+but audit_logs_actor_check only allowed STAFF, SYSTEM and DELETED_STAFF, so
+every request failed with HTTP 500 (P2039) on a fresh database.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../migration.sql                               | 10 ++++++++++
+ test/mobileAccount.auditActor.test.js           | 17 +++++++++++++++++
+ 2 files changed, 27 insertions(+)
+ create mode 100644 prisma/migrations/20261120000000_allow_beneficiary_audit_actor/migration.sql
+ create mode 100644 test/mobileAccount.auditActor.test.js
+
+diff --git a/prisma/migrations/20261120000000_allow_beneficiary_audit_actor/migration.sql b/prisma/migrations/20261120000000_allow_beneficiary_audit_actor/migration.sql
+new file mode 100644
+index 0000000..12376cd
+--- /dev/null
++++ b/prisma/migrations/20261120000000_allow_beneficiary_audit_actor/migration.sql
+@@ -0,0 +1,10 @@
++-- POST /mobile/link-request writes its audit entry with actor_type 'BENEFICIARY' (no staff user).
++-- The previous check allowed only STAFF, SYSTEM and DELETED_STAFF, so every mobile link request failed with HTTP 500.
++ALTER TABLE "audit_logs" DROP CONSTRAINT "audit_logs_actor_check";
++
++ALTER TABLE "audit_logs"
++  ADD CONSTRAINT "audit_logs_actor_check"
++  CHECK (
++    ("actor_type" = 'STAFF' AND "user_id" IS NOT NULL)
++    OR ("actor_type" IN ('SYSTEM', 'DELETED_STAFF', 'BENEFICIARY') AND "user_id" IS NULL)
++  );
+diff --git a/test/mobileAccount.auditActor.test.js b/test/mobileAccount.auditActor.test.js
+new file mode 100644
+index 0000000..d837245
+--- /dev/null
++++ b/test/mobileAccount.auditActor.test.js
+@@ -0,0 +1,17 @@
++import assert from "node:assert/strict";
++import { readdirSync, readFileSync } from "node:fs";
++import test from "node:test";
++
++// The mobile link request audits itself as a BENEFICIARY actor; the database check must allow it,
++// otherwise POST /mobile/link-request fails with HTTP 500 on every fresh database.
++test("the latest audit actor check allows the BENEFICIARY actor used by mobile link requests", () => {
++  const routes = readFileSync(new URL("../src/modules/beneficiaries/mobileAccount.routes.js", import.meta.url), "utf8");
++  assert.match(routes, /actorType: "BENEFICIARY"/);
++  const dir = new URL("../prisma/migrations/", import.meta.url);
++  const latest = readdirSync(dir).sort().reverse()
++    .map((name) => readFileSync(new URL(`${name}/migration.sql`, dir), "utf8"))
++    .find((sql) => sql.includes('ADD CONSTRAINT "audit_logs_actor_check"'));
++  assert.ok(latest, "A migration defines audit_logs_actor_check.");
++  assert.match(latest, /'BENEFICIARY'/);
++  assert.match(latest, /'DELETED_STAFF'/, "Existing actors stay allowed.");
++});
+-- 
+2.53.0.windows.1
+

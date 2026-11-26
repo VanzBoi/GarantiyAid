@@ -15,5 +15,8 @@ backend/.env.*
 !backend/.env.example
 backend/src/generated/prisma/
 backend/storage/
+# Office link signing keys (npm run office:keys) never go into git.
+backend/keys/
 .impeccable/review/
 *.log
+__pycache__/

@@ -9,6 +9,7 @@ import { registerExtendedRoutes } from "./extended.ts";
 import { registerProgramRoutes } from "./programs.ts";
 import { registerAssistantRoutes } from "./assistant.ts";
 import { registerStaffRoutes } from "./staff.ts";
+import { registerOfficeLinkRoutes } from "./office-link.ts";
 import { checkSmsAllowance, sendOtpSms } from "./sms.ts";
 import { parseOtpRequest, parseOtpVerification, parseProfileUpdate, parseRegistration, uuid } from "./validation.ts";
 import { DOCUMENT_MIME_TYPES, MAX_DOCUMENT_BYTES, documentStoragePath, parseDocumentUpload } from "./documents.ts";
@@ -82,7 +83,7 @@ export type OtpPurpose = "register" | "login" | "reset" | "email";
 const otpSecret = (code: string, binding?: string) => (binding ? `${binding}:${code}` : code);
 
 /**
- * Creates a verification code. With SMS_PROVIDER=semaphore the code is texted to the account's number
+ * Creates a verification code. With SMS_PROVIDER=semaphore or smsgate the code is texted to the account's number
  * and never returned; in development it is returned so it can be shown on screen.
  */
 async function issueOtp(beneficiaryId: string, purpose: OtpPurpose, binding?: string, req?: Request) {
@@ -98,7 +99,7 @@ async function issueOtp(beneficiaryId: string, purpose: OtpPurpose, binding?: st
   if (recent) throw new ApiError(429, "OTP_TOO_SOON", "Wait one minute before requesting another code.");
 
   let code = createOtp();
-  const texting = config.sms.provider === "semaphore";
+  const texting = config.sms.provider !== "development";
   if (texting) {
     // Email codes must reach the inbox being verified, not the phone; there is no email sender yet.
     if (purpose === "email") throw new ApiError(503, "EMAIL_CODES_UNAVAILABLE", "Email verification is not available yet.");
@@ -643,6 +644,13 @@ registerExtendedRoutes(app, { requireBeneficiary, issueOtp, consumeOtp, createSe
 registerProgramRoutes(app, { requireBeneficiary });
 registerAssistantRoutes(app, { requireBeneficiary });
 registerStaffRoutes(app);
+registerOfficeLinkRoutes(app, {
+  requireBeneficiary,
+  settings: config.officeLink,
+  myBarangay: async (beneficiaryId) => (await prisma.beneficiary.findUnique({
+    where: { beneficiaryId }, select: { barangay: { select: { barangayName: true, city: true } } },
+  }))?.barangay ?? null,
+});
 
 app.use((_req, _res, next) => next(new ApiError(404, "NOT_FOUND", "Endpoint not found.")));
 
