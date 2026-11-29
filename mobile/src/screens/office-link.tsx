@@ -23,7 +23,10 @@ function errorText(cause: unknown, t: Translate) {
   }
 }
 
-/** Connects this account to the person's record at the barangay/DSWD office, so staff can match them to it. */
+/**
+ * Registration status: the account's one request at the barangay/DSWD office, sent automatically after sign-up when
+ * the barangay is clear, and followed here until staff link it or send it back for correction.
+ */
 export function OfficeLinkScreen() {
   const { accessToken, beneficiary, t } = useDemo();
   const [link, setLink] = useState<OfficeLink | null>(null);
@@ -34,7 +37,7 @@ export function OfficeLinkScreen() {
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState('');
   const [sent, setSent] = useState(false);
-  const title = t('Barangay office record', 'Rekord sa barangay office');
+  const title = t('Registration status', 'Status sa rehistro');
 
   const load = async () => {
     if (!accessToken) return;
@@ -80,15 +83,17 @@ export function OfficeLinkScreen() {
   const chosenArea = areas?.find((area) => area.id === (link?.available ? link.barangayId : ''));
   const showForm = status === 'none' || status === 'rejected' || (status === 'pending' && editing);
 
+  // One request per account, followed here until staff resolve it. "Account linked" reads the same whether staff
+  // matched an existing record or registered a new one.
   const intro = {
-    none: { tone: 'primary' as const, title: t('Connect to your office record', 'Ikonektar sa imong rekord sa opisina'),
-      subtitle: t('Barangay staff match this account to your record in their system, so nobody is listed twice.', 'Ipares sa barangay staff kini nga account sa imong rekord sa ilang sistema, aron walay madoble.') },
-    pending: { tone: 'amber' as const, title: t('Waiting for staff review', 'Naghulat sa pagsusi sa staff'),
-      subtitle: t('Staff will check your name and birth date against their records. This can take a few days.', 'Susihon sa staff ang imong ngalan ug birthday sa ilang rekord. Mahimong molungtad og pipila ka adlaw.') },
-    rejected: { tone: 'amber' as const, title: t('Please correct your request', 'Palihug tul-ira ang imong request'),
-      subtitle: t('Staff could not match your request yet. Read their note below.', 'Wala pa ma-match sa staff ang imong request. Basaha ang ilang mensahe sa ubos.') },
-    linked: { tone: 'green' as const, title: t('Connected to your office record', 'Konektado na sa imong rekord sa opisina'),
-      subtitle: t('Staff confirmed that this account is yours.', 'Gikumpirma sa staff nga imo kini nga account.') },
+    none: { tone: 'primary' as const, title: t('Send your registration', 'Ipadala ang imong rehistro'),
+      subtitle: t('Choose your barangay. Its office will check whether you already have a record or need a new one.', 'Pilia ang imong barangay. Susihon sa ilang opisina kung naa ka nay rekord o kinahanglan og bag-o.') },
+    pending: { tone: 'amber' as const, title: t('Pending review', 'Naghulat sa pagsusi'),
+      subtitle: t('Your request was sent to your barangay office. Staff will check whether you already have a record or need a new one.', 'Napadala na ang imong request sa imong barangay office. Susihon sa staff kung naa ka nay rekord o kinahanglan og bag-o.') },
+    rejected: { tone: 'amber' as const, title: t('Correction needed', 'Kinahanglan og pagtul-id'),
+      subtitle: t('Staff sent your request back. Read their reason, correct your details, and send the same request again.', 'Gibalik sa staff ang imong request. Basaha ang ilang rason, tul-ira ang imong detalye, ug ipadala pag-usab ang mao ra nga request.') },
+    linked: { tone: 'green' as const, title: t('Account linked', 'Konektado na ang account'),
+      subtitle: t('Your mobile account is now connected to your beneficiary record.', 'Konektado na ang imong mobile account sa imong rekord isip benepisyaryo.') },
   };
 
   return (
@@ -107,20 +112,23 @@ export function OfficeLinkScreen() {
         ) : (
           <>
             <ScreenIntro icon={Landmark} tone={intro[link.status].tone} title={intro[link.status].title} subtitle={intro[link.status].subtitle} />
-            {sent && link.status === 'pending' ? <Notice tone="success">{t('Request sent. We will show the result here.', 'Napadala na ang request. Ipakita namo dinhi ang resulta.')}</Notice> : null}
-            {link.status === 'rejected' && link.reviewNote ? (
-              <Notice tone="warning">{t('Note from staff: ', 'Mensahe sa staff: ')}{link.reviewNote}</Notice>
+            {sent && link.status === 'pending' ? <Notice tone="success">{t('Request sent. We will notify you when staff decide.', 'Napadala na ang request. Pahibaw-an ka namo inig desisyon sa staff.')}</Notice> : null}
+            {link.status === 'rejected' ? (
+              <Notice tone="warning">{t('Reason from staff: ', 'Rason sa staff: ')}{link.reviewNote || t('No reason was given. Contact your barangay office.', 'Walay rason nga gihatag. Kontaka ang imong barangay office.')}</Notice>
             ) : null}
             {link.status === 'linked' && link.recordActive === false ? (
               <Notice tone="warning">{t('Your office record is not active right now. Contact the barangay office.', 'Dili aktibo karon ang imong rekord sa opisina. Kontaka ang barangay office.')}</Notice>
+            ) : null}
+            {link.status === 'linked' ? (
+              <Notice>{t('Program approval and claim status are separate steps. Follow them on Home.', 'Lahi nga lakang ang pag-aprobar sa programa ug ang status sa claim. Sundi kini sa Home.')}</Notice>
             ) : null}
 
             <Card style={{ gap: 14 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <Txt variant="label">{t('Details sent to the office', 'Mga detalye nga ipadala sa opisina')}</Txt>
-                {link.status === 'pending' ? <Badge>{t('Pending', 'Naghulat')}</Badge>
-                  : link.status === 'linked' ? <Badge tone="success">{t('Linked', 'Konektado')}</Badge>
-                    : link.status === 'rejected' ? <Badge tone="error">{t('Needs correction', 'Kinahanglan tul-iron')}</Badge> : null}
+                {link.status === 'pending' ? <Badge>{t('Pending review', 'Naghulat sa pagsusi')}</Badge>
+                  : link.status === 'linked' ? <Badge tone="success">{t('Account linked', 'Konektado')}</Badge>
+                    : link.status === 'rejected' ? <Badge tone="error">{t('Correction needed', 'Kinahanglan tul-iron')}</Badge> : null}
               </View>
               <DetailRow icon={UserRound} label={t('Name', 'Ngalan')} value={name} />
               <DetailRow icon={CalendarDays} label={t('Birth date', 'Petsa sa pagkatawo')} value={formatDate(beneficiary.birthDate)} />
@@ -144,7 +152,7 @@ export function OfficeLinkScreen() {
                 {areas && !areas.length ? <Notice tone="warning">{t('The office has not listed any barangays yet.', 'Wala pay barangay nga gilista sa opisina.')}</Notice> : null}
                 {error ? <Notice tone="error">{error}</Notice> : null}
                 <Button icon={Send} loading={sending} disabled={!barangayId} onPress={() => void send()}>
-                  {link.status === 'none' ? t('Send request', 'Ipadala ang request') : t('Send again', 'Ipadala pag-usab')}
+                  {link.status === 'none' ? t('Send registration', 'Ipadala ang rehistro') : link.status === 'rejected' ? t('Send corrected request', 'Ipadala ang natul-id nga request') : t('Send again', 'Ipadala pag-usab')}
                 </Button>
                 {editing ? <TextLink onPress={() => setEditing(false)}>{t('Cancel', 'Kanselahon')}</TextLink> : null}
               </>

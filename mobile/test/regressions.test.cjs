@@ -1819,36 +1819,52 @@ test('Home shows what kind of beneficiary the person is, from their saved progra
   }
 });
 
-test('Home asks to connect to the barangay office only when that connection is set up and not done', () => {
+test('Home follows the registration request until it is linked, and checks again when the app returns', async () => {
   const render = (officeLink, language = 'en') => {
+    let notificationRefreshes = 0;
     const state = {
       name: 'Maria Santos', faceEnrolled: true, notifications: [], overviewLoading: false, overviewError: false,
       beneficiary: { id: 'owner', isVerified: true, hasPassword: true }, documents: [{ docType: 'valid_id' }], accessToken: 'session',
-      refreshOverview: async () => {}, refreshDocuments: async () => {}, t: (en, bs) => language === 'en' ? en : bs,
+      refreshOverview: async () => {}, refreshDocuments: async () => {}, refreshNotifications: async () => { notificationRefreshes++; },
+      t: (en, bs) => language === 'en' ? en : bs,
       overview: { nextSchedule: null, enrollments: [] },
     };
     const components = new Proxy({}, { get: (_, key) => String(key) });
     let fetched = 0;
+    const listeners = [];
     const main = loadSource('screens/main.tsx', {
       // The office link is Home's only state; give it the value under test.
-      react: { createElement: (type, props, ...children) => ({ type, props, children }), useState: () => [officeLink, () => {}], useRef: () => ({ current: false }), useEffect: (run) => run() },
-      'react-native': { StyleSheet: { create: (styles) => styles } }, 'expo-router': { router: { push: () => {} } },
+      // The refresh time starts long ago, as if Home has been open a while, so returning to the app is not throttled.
+      react: { createElement: (type, props, ...children) => ({ type, props, children }), useState: () => [officeLink, () => {}], useRef: (value) => ({ current: typeof value === 'number' ? 0 : value }), useEffect: (run) => run() },
+      'react-native': { StyleSheet: { create: (styles) => styles }, AppState: { addEventListener: (_, listener) => { listeners.push(listener); return { remove() {} }; } } },
+      'expo-router': { router: { push: () => {} } },
       'lucide-react-native': components, '../components': components,
       '../state': { useDemo: () => state, peso: String },
       '../api': { getOfficeLink: async () => { fetched++; return officeLink; } },
       '../format': loadSource('format.ts', {}), '../theme': { colors: {}, fonts: {} },
     });
     const text = JSON.stringify(main.HomeScreen());
-    return { text, fetched };
+    return { text, fetched: () => fetched, listeners, notificationRefreshes: () => notificationRefreshes };
   };
   const base = { available: true, barangayId: null, reviewNote: null, reviewedAt: null, recordActive: null };
   const none = render({ ...base, status: 'none' });
-  assert.ok(none.text.includes('Connect to your barangay office'));
-  assert.equal(none.fetched, 1, 'Home checks the link status when it opens.');
-  assert.ok(render({ ...base, status: 'none' }, 'bs').text.includes('Ikonektar sa imong barangay office'));
-  assert.ok(render({ ...base, status: 'rejected', reviewNote: 'x' }).text.includes('Correct your office request'));
-  for (const quiet of [{ available: false }, { ...base, status: 'pending' }, { ...base, status: 'linked', recordActive: true }, null]) {
+  assert.ok(none.text.includes('Send your registration'));
+  assert.equal(none.fetched(), 1, 'Home checks the request status when it opens.');
+  assert.ok(render({ ...base, status: 'none' }, 'bs').text.includes('Ipadala ang imong rehistro'));
+  assert.ok(render({ ...base, status: 'pending' }).text.includes('Registration: pending review'));
+  assert.ok(render({ ...base, status: 'rejected', reviewNote: 'x' }).text.includes('Registration: correction needed'));
+  for (const quiet of [{ available: false }, { ...base, status: 'linked', recordActive: true }, null]) {
     const { text } = render(quiet);
-    assert.ok(!text.includes('Connect to your barangay office') && !text.includes('Correct your office request'), JSON.stringify(quiet));
+    assert.ok(!text.includes('Registration:') && !text.includes('Send your registration'), JSON.stringify(quiet));
   }
+
+  // A decision made while the app was closed shows its notification on the first check.
+  const linked = render({ ...base, status: 'linked', recordActive: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(linked.notificationRefreshes(), 1);
+  // Coming back from the background checks again; going to the background does not.
+  linked.listeners.forEach((listener) => listener('background'));
+  assert.equal(linked.fetched(), 1);
+  linked.listeners.forEach((listener) => listener('active'));
+  assert.equal(linked.fetched(), 2);
 });

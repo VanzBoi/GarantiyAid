@@ -21,6 +21,7 @@ import {
   FileText,
   Info,
   KeyRound,
+  Landmark,
   ListChecks,
   MapPin,
   QrCode,
@@ -554,12 +555,14 @@ function Notifications() {
     claim: CircleCheck,
     reminder: Bell,
     account: Info,
+    office_link: Landmark,
   };
   const tones: Record<string, 'primary' | 'green' | 'amber' | 'navy'> = {
     schedule: 'primary',
     claim: 'green',
     reminder: 'amber',
     account: 'navy',
+    office_link: 'navy',
   };
   if (!accessToken) return <Notice>{t('Sign in to view your notifications.', 'Pag-sign in para makita ang imong pahibalo.')}</Notice>;
   const unreadCount = notifications.filter((notice) => !notice.readAt).length;
@@ -651,7 +654,7 @@ function NotificationDetails() {
     return (
       <EmptyState icon={Bell} title={t('Notification unavailable.', 'Dili magamit nga pahibalo.')} />
     );
-  const DetailIcon = notice.notificationType === 'claim' ? CircleCheck : notice.notificationType === 'schedule' ? CalendarDays : Bell;
+  const DetailIcon = notice.notificationType === 'claim' ? CircleCheck : notice.notificationType === 'schedule' ? CalendarDays : notice.notificationType === 'office_link' ? Landmark : Bell;
   return (
     <>
       <Card style={{ gap: 14 }}>
@@ -681,6 +684,9 @@ function NotificationDetails() {
       )}
       {(notice.notificationType === 'schedule' || notice.notificationType === 'reminder') && (
         <Button onPress={() => go('schedule')}>{t('View current schedule', 'Tan-awa ang kasamtangang iskedyul')}</Button>
+      )}
+      {notice.notificationType === 'office_link' && (
+        <Button onPress={() => router.push('/office-link')}>{t('Open registration status', 'Ablihi ang status sa rehistro')}</Button>
       )}
     </>
   );

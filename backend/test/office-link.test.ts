@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import test from "node:test";
 import { ApiError } from "../src/errors.ts";
-import { officeRequest, publicLink, readOfficeLinkSettings, signOfficeToken, suggestBarangay } from "../src/office-link.ts";
+import { autoRequestOfficeLink, officeRequest, officeStatusNotice, publicLink, readOfficeLinkSettings, resetOfficeLinkForTests, signOfficeToken, suggestBarangay } from "../src/office-link.ts";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" },
@@ -111,4 +111,60 @@ test("the sign-up barangay is matched to the office list only when it is unambig
   assert.equal(suggestBarangay(list, { barangayName: "Poblacion", city: "Carcar" }), null, "Two Poblacions and no city match: let the person choose.");
   assert.equal(suggestBarangay(list, { barangayName: "Guadalupe", city: "Cebu City" }), null);
   assert.equal(suggestBarangay(list, null), null);
+});
+
+test("a staff decision is announced once, and linked reads the same for an existing or a new record", () => {
+  const base = {
+    accountId: "a", revision: 2, firstName: "Maria", middleName: null, lastName: "Santos", birthDate: "1990-01-12",
+    barangayId: "b", beneficiaryId: null, reviewNote: null, reviewedAt: null,
+  };
+  const unseen = { status: null, revision: null };
+  assert.equal(officeStatusNotice(unseen, null), null);
+  assert.equal(officeStatusNotice(unseen, { ...base, status: "PENDING" }), null, "Pending is the person's own request, not news.");
+
+  const linked = officeStatusNotice({ status: "PENDING", revision: 1 }, { ...base, status: "LINKED", beneficiaryId: "x" });
+  assert.equal(linked?.title, "Account linked");
+  assert.equal(linked?.message, "Your mobile account is now connected to your beneficiary record.");
+  assert.ok(linked?.titleBs && linked.messageBs);
+  assert.equal(officeStatusNotice({ status: "LINKED", revision: 2 }, { ...base, status: "LINKED", beneficiaryId: "x" }), null, "Already announced.");
+
+  const correction = officeStatusNotice({ status: "PENDING", revision: 1 }, { ...base, status: "REJECTED", reviewNote: "Use your full middle name." });
+  assert.equal(correction?.title, "Correction needed");
+  assert.ok(correction?.message.includes("Use your full middle name.") && correction.messageBs.includes("Use your full middle name."));
+  // Corrected, resent and returned again: a new revision is a new decision even with the same status.
+  assert.ok(officeStatusNotice({ status: "REJECTED", revision: 2 }, { ...base, status: "REJECTED", revision: 4, reviewNote: "Birth date still differs." }));
+  assert.equal(officeStatusNotice({ status: "REJECTED", revision: 2 }, { ...base, status: "REJECTED" }), null);
+});
+
+test("a verified sign-up sends one request for its barangay, only when the match is clear and none exists", async () => {
+  const person = { beneficiaryId: "1b6f8a52-6a0e-4b8e-9d0e-0f4a5c1d2e3f", firstName: "Maria", middleName: null, lastName: "Santos", birthDate: new Date("1990-01-12") };
+  const barangays = { barangays: [{ barangayId: "11111111-1111-4111-8111-111111111111", barangayName: "Lahug", city: "Cebu City", province: "Cebu" }], pagination: { totalPages: 1 } };
+  const fake = (existing: unknown) => {
+    const posts: unknown[] = [];
+    const send = (async (url: string | URL, init?: RequestInit) => {
+      const path = String(url).replace(settings.apiUrl, "");
+      const json = (data: unknown) => new Response(JSON.stringify({ success: true, data }), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (path.startsWith("/mobile/barangays")) return json(barangays);
+      if (path === "/mobile/me") return json({ account: existing, beneficiary: null });
+      if (path === "/mobile/link-request") { posts.push(JSON.parse(String(init?.body))); return json({ account: { status: "PENDING", revision: 1 } }); }
+      throw new Error(`unexpected ${path}`);
+    }) as typeof fetch;
+    return { send, posts };
+  };
+
+  resetOfficeLinkForTests();
+  const fresh = fake(null);
+  const account = await autoRequestOfficeLink(settings, person, { barangayName: "Lahug", city: "Cebu City" }, fresh.send);
+  assert.equal(account?.status, "PENDING");
+  assert.deepEqual(fresh.posts, [{ firstName: "Maria", middleName: null, lastName: "Santos", birthDate: "1990-01-12", barangayId: "11111111-1111-4111-8111-111111111111" }]);
+
+  resetOfficeLinkForTests();
+  const unclear = fake(null);
+  assert.equal(await autoRequestOfficeLink(settings, person, { barangayName: "Guadalupe", city: "Cebu City" }, unclear.send), null);
+  assert.equal(unclear.posts.length, 0, "No clear barangay: the person chooses it in the app.");
+
+  resetOfficeLinkForTests();
+  const already = fake({ status: "REJECTED", revision: 3 });
+  assert.equal(await autoRequestOfficeLink(settings, person, { barangayName: "Lahug", city: "Cebu City" }, already.send), null);
+  assert.equal(already.posts.length, 0, "One request per account: an existing request is never replaced automatically.");
 });

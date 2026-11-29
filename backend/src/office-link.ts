@@ -155,23 +155,95 @@ function allowCall(beneficiaryId: string, now = Date.now()) {
 export function resetOfficeLinkForTests() { barangayCache = null; calls.clear(); }
 
 type Beneficiary = { beneficiaryId: string; firstName: string; middleName: string | null; lastName: string; birthDate: Date };
+/** What this server last saw of the request, stored on the beneficiary. */
+export type SeenOfficeStatus = { status: string | null; revision: number | null };
+export type OfficeNotice = { title: string; titleBs: string; message: string; messageBs: string };
 type Helpers = {
   requireBeneficiary: (req: Request) => Promise<{ beneficiary: Beneficiary }>;
   settings: OfficeLinkSettings | null;
   myBarangay: (beneficiaryId: string) => Promise<{ barangayName: string; city: string } | null>;
+  /** Saves the status this server saw and, when `notice` is given, adds it to the person's in-app notifications. */
+  recordStatus?: (beneficiaryId: string, seen: SeenOfficeStatus, notice: OfficeNotice | null) => Promise<void>;
+  /** The status saved by recordStatus, to tell whether staff decided something since. */
+  seenStatus?: (beneficiaryId: string) => Promise<SeenOfficeStatus>;
   send?: typeof fetch;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export function registerOfficeLinkRoutes(app: Express, { requireBeneficiary, settings, myBarangay, send }: Helpers) {
+/**
+ * The in-app notification for a staff decision this server has not announced yet, or null.
+ * Linked reads the same whether staff matched an existing record or registered a new one.
+ */
+export function officeStatusNotice(seen: SeenOfficeStatus, account: OfficeAccount | null): OfficeNotice | null {
+  if (!account || (account.status !== "LINKED" && account.status !== "REJECTED")) return null;
+  if (seen.status === account.status && seen.revision === account.revision) return null;
+  if (account.status === "LINKED") {
+    return {
+      title: "Account linked", titleBs: "Konektado na ang account",
+      message: "Your mobile account is now connected to your beneficiary record.",
+      messageBs: "Konektado na ang imong mobile account sa imong rekord isip benepisyaryo.",
+    };
+  }
+  const note = account.reviewNote?.trim();
+  return {
+    title: "Correction needed", titleBs: "Kinahanglan og pagtul-id",
+    message: `Your barangay office asked you to correct your registration${note ? `: ${note}` : "."} Open Registration status to fix it and send it again.`,
+    messageBs: `Gihangyo sa imong barangay office nga tul-iron ang imong rehistro${note ? `: ${note}` : "."} Ablihi ang Status sa rehistro aron tul-iron ug ipadala pag-usab.`,
+  };
+}
+
+/** Sends the account's name and birth date with the chosen barangay; corrects the same request when one exists. */
+async function submitLinkRequest(settings: OfficeLinkSettings, beneficiary: Beneficiary, barangayId: string, send?: typeof fetch) {
+  const subject = beneficiary.beneficiaryId;
+  const current = await officeRequest<OfficeMe>(settings, subject, "/mobile/me", {}, send);
+  if (current.account?.status === "LINKED") {
+    throw new ApiError(409, "OFFICE_LINK_ALREADY_LINKED", "Your account is already connected. Contact the barangay office to correct your record.");
+  }
+  const { account } = await officeRequest<{ account: OfficeAccount }>(settings, subject, "/mobile/link-request", {
+    method: "POST",
+    body: {
+      firstName: beneficiary.firstName,
+      middleName: beneficiary.middleName || null,
+      lastName: beneficiary.lastName,
+      birthDate: beneficiary.birthDate.toISOString().slice(0, 10),
+      barangayId,
+      ...(current.account ? { revision: current.account.revision } : {}),
+    },
+  }, send);
+  return account;
+}
+
+/**
+ * Right after sign-up is verified: sends the registration to the barangay office when the sign-up barangay matches
+ * exactly one office barangay. Returns the saved request, or null when the person must choose the barangay themselves
+ * or a request already exists. One request per account: an existing one is never replaced here.
+ */
+export async function autoRequestOfficeLink(
+  settings: OfficeLinkSettings, beneficiary: Beneficiary, mine: { barangayName: string; city: string } | null, send?: typeof fetch,
+) {
+  const barangayId = suggestBarangay(await officeBarangays(settings, beneficiary.beneficiaryId, send), mine);
+  if (!barangayId) return null;
+  const current = await officeRequest<OfficeMe>(settings, beneficiary.beneficiaryId, "/mobile/me", {}, send);
+  if (current.account) return null;
+  return submitLinkRequest(settings, beneficiary, barangayId, send);
+}
+
+export function registerOfficeLinkRoutes(app: Express, { requireBeneficiary, settings, myBarangay, recordStatus, seenStatus, send }: Helpers) {
   // Whether this account is connected to the office record; { available: false } when the connection is not set up.
+  // Checking is also how a staff decision reaches the app: a new decision becomes one in-app notification.
   app.get("/beneficiaries/me/office-link", async (req, res) => {
     const { beneficiary } = await requireBeneficiary(req);
     res.set("Cache-Control", "no-store");
     if (!settings) return res.json({ data: { available: false } });
     allowCall(beneficiary.beneficiaryId);
     const me = await officeRequest<OfficeMe>(settings, beneficiary.beneficiaryId, "/mobile/me", {}, send);
+    if (recordStatus && seenStatus && me.account) {
+      const seen = await seenStatus(beneficiary.beneficiaryId);
+      if (seen.status !== me.account.status || seen.revision !== me.account.revision) {
+        await recordStatus(beneficiary.beneficiaryId, { status: me.account.status, revision: me.account.revision }, officeStatusNotice(seen, me.account));
+      }
+    }
     res.json({ data: publicLink(me) });
   });
 
@@ -196,22 +268,9 @@ export function registerOfficeLinkRoutes(app: Express, { requireBeneficiary, set
     const barangayId = typeof req.body?.barangayId === "string" ? req.body.barangayId.trim() : "";
     if (!UUID.test(barangayId)) throw new ApiError(422, "VALIDATION_ERROR", "Please correct the highlighted fields.", { barangayId: "Choose a barangay from the list." });
     allowCall(beneficiary.beneficiaryId);
-    const subject = beneficiary.beneficiaryId;
-    const current = await officeRequest<OfficeMe>(settings, subject, "/mobile/me", {}, send);
-    if (current.account?.status === "LINKED") {
-      throw new ApiError(409, "OFFICE_LINK_ALREADY_LINKED", "Your account is already connected. Contact the barangay office to correct your record.");
-    }
-    const { account } = await officeRequest<{ account: OfficeAccount }>(settings, subject, "/mobile/link-request", {
-      method: "POST",
-      body: {
-        firstName: beneficiary.firstName,
-        middleName: beneficiary.middleName || null,
-        lastName: beneficiary.lastName,
-        birthDate: beneficiary.birthDate.toISOString().slice(0, 10),
-        barangayId,
-        ...(current.account ? { revision: current.account.revision } : {}),
-      },
-    }, send);
+    const account = await submitLinkRequest(settings, beneficiary, barangayId, send);
+    // The person sent this themselves, so it is saved without a notification.
+    await recordStatus?.(beneficiary.beneficiaryId, { status: account.status, revision: account.revision }, null);
     res.json({ data: publicLink({ account, beneficiary: null }) });
   });
 }

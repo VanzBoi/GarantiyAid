@@ -9,7 +9,7 @@ import { registerExtendedRoutes } from "./extended.ts";
 import { registerProgramRoutes } from "./programs.ts";
 import { registerAssistantRoutes } from "./assistant.ts";
 import { registerStaffRoutes } from "./staff.ts";
-import { registerOfficeLinkRoutes } from "./office-link.ts";
+import { autoRequestOfficeLink, registerOfficeLinkRoutes, type OfficeNotice, type SeenOfficeStatus } from "./office-link.ts";
 import { checkSmsAllowance, sendOtpSms } from "./sms.ts";
 import { parseOtpRequest, parseOtpVerification, parseProfileUpdate, parseRegistration, uuid } from "./validation.ts";
 import { DOCUMENT_MIME_TYPES, MAX_DOCUMENT_BYTES, documentStoragePath, parseDocumentUpload } from "./documents.ts";
@@ -178,6 +178,35 @@ async function createSession(beneficiaryId: string) {
   return { accessToken: token, tokenType: "Bearer", expiresAt: expiresAt.toISOString() };
 }
 
+async function signUpBarangay(beneficiaryId: string) {
+  return (await prisma.beneficiary.findUnique({
+    where: { beneficiaryId }, select: { barangay: { select: { barangayName: true, city: true } } },
+  }))?.barangay ?? null;
+}
+
+/** Saves the office request status this server saw; a staff decision also becomes an in-app notification. */
+async function recordOfficeStatus(beneficiaryId: string, seen: SeenOfficeStatus, notice: OfficeNotice | null) {
+  const save = prisma.beneficiary.update({ where: { beneficiaryId }, data: { officeLinkStatus: seen.status, officeLinkRevision: seen.revision } });
+  if (!notice) { await save; return; }
+  await prisma.$transaction([save, prisma.notification.create({ data: { beneficiaryId, notificationType: "office_link", ...notice } })]);
+}
+
+const AUTO_OFFICE_REQUEST_WAIT_MS = 8_000;
+
+/**
+ * After sign-up is verified, sends the registration to the barangay office. Sign-up never fails or waits long because
+ * of the office: a slow call finishes in the background, and on any failure the person can still send it from the app.
+ */
+async function sendRegistrationToOffice(beneficiary: { beneficiaryId: string; firstName: string; middleName: string | null; lastName: string; birthDate: Date }) {
+  const settings = config.officeLink;
+  if (!settings) return;
+  const work = (async () => {
+    const account = await autoRequestOfficeLink(settings, beneficiary, await signUpBarangay(beneficiary.beneficiaryId));
+    if (account) await recordOfficeStatus(beneficiary.beneficiaryId, { status: account.status, revision: account.revision }, null);
+  })().catch((error) => console.warn("Automatic office request was not sent:", error instanceof ApiError ? error.code : error instanceof Error ? error.name : "unknown"));
+  await Promise.race([work, new Promise((resolve) => setTimeout(resolve, AUTO_OFFICE_REQUEST_WAIT_MS).unref())]);
+}
+
 function findNextSchedule(beneficiaryId: string) {
   return prisma.schedule.findFirst({
     where: {
@@ -282,6 +311,8 @@ app.post("/auth/otp/verify", async (req, res) => {
       },
     }),
   ]);
+  // A newly verified sign-up is sent to the barangay office as its one registration request.
+  if (purpose === "register") await sendRegistrationToOffice(verifiedBeneficiary);
 
   res.json({
     data: {
@@ -647,9 +678,12 @@ registerStaffRoutes(app);
 registerOfficeLinkRoutes(app, {
   requireBeneficiary,
   settings: config.officeLink,
-  myBarangay: async (beneficiaryId) => (await prisma.beneficiary.findUnique({
-    where: { beneficiaryId }, select: { barangay: { select: { barangayName: true, city: true } } },
-  }))?.barangay ?? null,
+  myBarangay: signUpBarangay,
+  recordStatus: recordOfficeStatus,
+  seenStatus: async (beneficiaryId) => {
+    const row = await prisma.beneficiary.findUniqueOrThrow({ where: { beneficiaryId }, select: { officeLinkStatus: true, officeLinkRevision: true } });
+    return { status: row.officeLinkStatus, revision: row.officeLinkRevision };
+  },
 });
 
 app.use((_req, _res, next) => next(new ApiError(404, "NOT_FOUND", "Endpoint not found.")));

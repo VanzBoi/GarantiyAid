@@ -39,6 +39,9 @@ model Beneficiary {
   validIdType   String?        @map("valid_id_type") @db.VarChar(32)
   validIdNumber String?        @map("valid_id_number") @db.VarChar(40)
   status        String         @default("pending") @db.VarChar(32)
+  // Last barangay office request status this server saw, so a staff decision is announced only once.
+  officeLinkStatus   String?   @map("office_link_status") @db.VarChar(16)
+  officeLinkRevision Int?      @map("office_link_revision")
   createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
   barangay      Barangay       @relation(fields: [barangayId], references: [barangayId])
