@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { CalendarDays, Landmark, RefreshCw, Send, UserRound } from 'lucide-react-native';
+import { router } from 'expo-router';
 import { BarangayPicker } from '../barangay-picker';
 import { Badge, Button, Card, DetailRow, go, Notice, Page, ScreenIntro, TextLink, Txt } from '../components';
-import { ApiRequestError, getOfficeBarangays, getOfficeLink, requestOfficeLink, type Barangay, type OfficeLink } from '../api';
+import { ApiRequestError, getOfficeBarangays, getOfficeLink, IS_SHARED_BACKEND, requestOfficeLink, type Barangay, type OfficeLink } from '../api';
 import { formatDate } from '../format';
 import { useDemo } from '../state';
 
@@ -28,7 +29,7 @@ function errorText(cause: unknown, t: Translate) {
  * the barangay is clear, and followed here until staff link it or send it back for correction.
  */
 export function OfficeLinkScreen() {
-  const { accessToken, beneficiary, t } = useDemo();
+  const { accessToken, beneficiary, refreshAccount, t } = useDemo();
   const [link, setLink] = useState<OfficeLink | null>(null);
   const [areas, setAreas] = useState<Barangay[] | null>(null);
   const [barangayId, setBarangayId] = useState('');
@@ -46,7 +47,10 @@ export function OfficeLinkScreen() {
     try {
       const current = await getOfficeLink(accessToken);
       setLink(current);
-      if (current.available && current.status !== 'linked') {
+      // Shared staff backend: the status comes with the profile; keep the signed-in account in step with it.
+      if (current.available && current.profile) await refreshAccount(current.profile);
+      // There the barangay was chosen at sign-up and is corrected with the personal details, not picked here.
+      if (current.available && current.status !== 'linked' && !IS_SHARED_BACKEND) {
         const list = await getOfficeBarangays(accessToken);
         setAreas(list.barangays);
         setBarangayId((chosen) => chosen || current.barangayId || list.suggestedId || '');
@@ -81,7 +85,7 @@ export function OfficeLinkScreen() {
   const name = [beneficiary.firstName, beneficiary.middleName, beneficiary.lastName].filter(Boolean).join(' ');
   const status = link?.available ? link.status : null;
   const chosenArea = areas?.find((area) => area.id === (link?.available ? link.barangayId : ''));
-  const showForm = status === 'none' || status === 'rejected' || (status === 'pending' && editing);
+  const showForm = !IS_SHARED_BACKEND && (status === 'none' || status === 'rejected' || (status === 'pending' && editing));
 
   // One request per account, followed here until staff resolve it. "Account linked" reads the same whether staff
   // matched an existing record or registered a new one.
@@ -159,16 +163,31 @@ export function OfficeLinkScreen() {
             ) : (
               <>
                 {error ? <Notice tone="error">{error}</Notice> : null}
-                {link.status === 'pending' ? (
+                {IS_SHARED_BACKEND && link.status === 'rejected' ? (
+                  // Saving corrected details resends the same request to the office.
+                  <Button icon={Send} onPress={() => router.push('/requests/registration')}>{t('Correct my details', 'Tul-ira ang akong detalye')}</Button>
+                ) : null}
+                {IS_SHARED_BACKEND && link.status === 'linked' && beneficiary.identityStatus !== 'APPROVED' ? (
+                  <Card style={{ gap: 10 }}>
+                    <Txt variant="label">{t('Next: verify your identity', 'Sunod: i-verify ang imong identity')}</Txt>
+                    <Txt variant="small">{beneficiary.identityStatus === 'MATCHED'
+                      ? t('Your selfie matched your ID. Waiting for an administrator to approve it.', 'Nagtugma ang imong selfie ug ID. Naghulat sa administrator nga moaprobar niini.')
+                      : t('Your QR pass opens after you verify your identity with your photo ID and a selfie.', 'Maablihan ang imong QR pass human nimo i-verify ang imong identity gamit ang photo ID ug selfie.')}</Txt>
+                    <Button onPress={() => router.push('/identity')}>{t('Verify my identity', 'I-verify ang akong identity')}</Button>
+                  </Card>
+                ) : null}
+                {link.status === 'pending' && !IS_SHARED_BACKEND ? (
                   <TextLink onPress={() => setEditing(true)}>{t('Chose the wrong barangay? Change it', 'Sayop ang barangay nga napili? Usba')}</TextLink>
                 ) : null}
                 <Button icon={RefreshCw} variant="outline" onPress={() => { setSent(false); void load(); }}>{t('Check status', 'Susiha ang status')}</Button>
               </>
             )}
-            <Txt variant="small" style={{ textAlign: 'center' }}>
-              {t('Only your name, birth date and barangay are sent. Your phone number, address and ID stay in this app.',
-                'Ang imong ngalan, birthday ug barangay ra ang ipadala. Ang imong numero, adres ug ID magpabilin niini nga app.')}
-            </Txt>
+            {!IS_SHARED_BACKEND ? (
+              <Txt variant="small" style={{ textAlign: 'center' }}>
+                {t('Only your name, birth date and barangay are sent. Your phone number, address and ID stay in this app.',
+                  'Ang imong ngalan, birthday ug barangay ra ang ipadala. Ang imong numero, adres ug ID magpabilin niini nga app.')}
+              </Txt>
+            ) : null}
           </>
         )}
     </Page>

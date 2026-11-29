@@ -77,7 +77,23 @@ export type Beneficiary = {
   validIdNumber?: string | null;
   isVerified: boolean;
   status: string;
+  /** Shared staff backend only: the registration request, and the ID + selfie check that unlocks the claim pass. */
+  linkStatus?: 'PENDING' | 'REJECTED' | 'LINKED';
+  linkNote?: string | null;
+  identityStatus?: IdentityStatus;
+  identityNote?: string | null;
 };
+
+/** REQUIRED: not sent yet. MATCHED: waiting for an administrator. CORRECTION: retake. APPROVED: claim pass available. */
+export type IdentityStatus = 'REQUIRED' | 'MATCHED' | 'CORRECTION' | 'APPROVED';
+
+/**
+ * On the shared staff backend an account can only read its own records after the barangay office links it to a
+ * beneficiary record; until then only the profile is available. The standalone backend has no such step.
+ */
+export function isLinked(beneficiary: Pick<Beneficiary, 'linkStatus'> | null | undefined) {
+  return !IS_SHARED_BACKEND || beneficiary?.linkStatus === 'LINKED';
+}
 
 export type ProfileUpdate = Pick<Beneficiary, 'firstName' | 'middleName' | 'lastName' | 'address' | 'barangayId'>;
 
@@ -279,7 +295,8 @@ export type BeneficiaryNotification = {
 };
 
 export async function getBarangays() {
-  return (await request<{ data: Barangay[] }>('/barangays')).data;
+  // The shared staff backend lists sign-up barangays under /auth, before anyone is signed in.
+  return (await request<{ data: Barangay[] }>(IS_SHARED_BACKEND ? '/auth/barangays' : '/barangays')).data;
 }
 
 export async function registerBeneficiary(input: {
@@ -558,10 +575,23 @@ export type OfficeLink =
       reviewedAt: string | null;
       /** For a linked account: false when the office set the record to inactive. */
       recordActive: boolean | null;
+      /** Shared staff backend: the profile the status was read from, so the app can refresh the signed-in account. */
+      profile?: Beneficiary;
     };
 
+/** The registration status as the shared staff backend reports it on the profile. */
+export function sharedOfficeLink(profile: Beneficiary): OfficeLink {
+  const status = profile.linkStatus === 'LINKED' ? 'linked' : profile.linkStatus === 'REJECTED' ? 'rejected' : 'pending';
+  return {
+    available: true, status, barangayId: profile.barangayId,
+    reviewNote: status === 'rejected' ? profile.linkNote ?? null : null, reviewedAt: null,
+    recordActive: status === 'linked' ? profile.status === 'active' : null, profile,
+  };
+}
+
 export async function getOfficeLink(accessToken: string): Promise<OfficeLink> {
-  if (IS_SHARED_BACKEND) return { available: false };
+  // The shared staff backend sends the registration itself when the sign-up is verified; its status is on the profile.
+  if (IS_SHARED_BACKEND) return sharedOfficeLink(await getCurrentBeneficiary(accessToken));
   try {
     return (await request<{ data: OfficeLink }>('/beneficiaries/me/office-link', { headers: auth(accessToken) }, 15_000)).data;
   } catch (error) {
@@ -581,6 +611,115 @@ export async function requestOfficeLink(accessToken: string, barangayId: string)
   return (await request<{ data: OfficeLink }>('/beneficiaries/me/office-link', {
     method: 'POST', headers: auth(accessToken), body: JSON.stringify({ barangayId }),
   }, 30_000)).data;
+}
+
+/** A photo to send as a file: a native file URI, or (on web) the bytes. */
+export type PhotoFile = { uri: string; name: string; type: 'image/jpeg' | 'image/png'; blob?: Blob };
+
+/**
+ * Shared staff backend: compares a live selfie with the portrait on an uploaded photo ID (JPEG or PNG) under the
+ * account's active biometric consent. MATCHED then waits for an administrator; CORRECTION carries the reason.
+ */
+export async function submitIdentity(accessToken: string, input: { documentId: string; consentId: string; selfie: PhotoFile }) {
+  const body = new FormData();
+  body.append('documentId', input.documentId);
+  body.append('consentId', input.consentId);
+  body.append('consentVersion', 'id-selfie-v1');
+  if (input.selfie.blob) body.append('faceCapture', input.selfie.blob, input.selfie.name);
+  else body.append('faceCapture', { uri: input.selfie.uri, name: input.selfie.name, type: input.selfie.type } as unknown as Blob);
+  return (await request<{ data: { identityStatus: IdentityStatus; identityNote: string | null } }>('/beneficiaries/me/identity', {
+    method: 'POST', body, headers: auth(accessToken),
+  }, 120_000)).data;
+}
+
+// ───────────── Requests to the barangay office (shared staff backend) ─────────────
+/** SUBMITTED: waiting for review. CORRECTION: staff returned it. COMPLETED: approved and filed. */
+export type IntakeStatus = 'SUBMITTED' | 'CORRECTION' | 'COMPLETED';
+export type IntakeKind = 'REGISTRATION' | 'BURIAL';
+export type IntakeFileRecord = { fileId: string; documentType: string; documentName: string | null; originalFileName: string; mimeType: string; isPhotoId: boolean };
+export type Intake = {
+  intakeId: string;
+  kind: IntakeKind;
+  status: IntakeStatus;
+  revision: number;
+  details: Record<string, string | null | undefined>;
+  files: IntakeFileRecord[];
+  /** What staff asked to fix: a note and the exact detail keys, file IDs or "selfie" to change. */
+  correction: { note?: string; targets?: string[] } | null;
+  faceCheck: { result: string; source: string } | null;
+  submittedAt: string;
+  referralId: string | null;
+};
+export type RegistrationDetails = {
+  firstName: string; middleName: string | null; lastName: string; birthDate: string; sex: 'FEMALE' | 'MALE' | 'UNKNOWN';
+  address: string; sitioPurok: string | null; barangayId?: string;
+};
+export type BurialDetails = { deceasedName: string; deathDate: string; relationship: string; purpose: string };
+/** A document listed in a submission; the file itself is sent in the same order. */
+export type IntakeDocument = { documentType: string; documentName?: string | null; file: PhotoFile | { uri: string; name: string; type: string; blob?: Blob } };
+export type IntakeSubmission =
+  | { kind: 'REGISTRATION'; revision?: number; details: RegistrationDetails; documents: IntakeDocument[]; photoIdIndex: number; selfie: PhotoFile }
+  | { kind: 'BURIAL'; intakeId: string; revision?: number; details: BurialDetails; documents: IntakeDocument[] };
+
+export const INTAKE_SELFIE_CONSENT_VERSION = 'mobile-intake-selfie-v1';
+
+export async function getIntakes(accessToken: string) {
+  return (await request<{ data: { intakes: Intake[] } }>('/intakes', { headers: auth(accessToken) })).data.intakes;
+}
+
+const appendFile = (body: FormData, field: string, file: IntakeDocument['file']) => {
+  if (file.blob) body.append(field, file.blob, file.name);
+  else body.append(field, { uri: file.uri, name: file.name, type: file.type } as unknown as Blob);
+};
+
+/**
+ * Sends a registration or burial request with its files (and the registration's live selfie). Resending with the
+ * request's current revision answers a correction. `onProgress` receives 0–1 while the files upload.
+ */
+export async function submitIntake(accessToken: string, input: IntakeSubmission, onProgress?: (fraction: number) => void) {
+  const { documents } = input;
+  const submission = input.kind === 'REGISTRATION'
+    ? { kind: input.kind, ...(input.revision ? { revision: input.revision } : {}), details: input.details,
+        documents: documents.map(({ documentType, documentName }) => ({ documentType, ...(documentName ? { documentName } : {}) })),
+        photoIdIndex: input.photoIdIndex, consentVersion: INTAKE_SELFIE_CONSENT_VERSION, consentGiven: true }
+    : { kind: input.kind, intakeId: input.intakeId, ...(input.revision ? { revision: input.revision } : {}), details: input.details,
+        documents: documents.map(({ documentType, documentName }) => ({ documentType, ...(documentName ? { documentName } : {}) })) };
+  const body = new FormData();
+  body.append('submission', JSON.stringify(submission));
+  documents.forEach((item) => appendFile(body, 'documents', item.file));
+  if (input.kind === 'REGISTRATION') appendFile(body, 'selfie', input.selfie);
+  const url = `${API_URL}/intakes`;
+  type Reply = { data?: { intake: Intake }; error?: { code?: string; message?: string; details?: { fields?: { field: string; message: string }[] } } };
+  const fail = (status: number, reply: Reply | null) => new ApiRequestError(reply?.error?.code ?? 'REQUEST_FAILED',
+    reply?.error?.message ?? 'The request could not be sent.', status,
+    Array.isArray(reply?.error?.details?.fields) ? Object.fromEntries(reply.error.details.fields.map((item) => [item.field, item.message])) : undefined);
+  // XMLHttpRequest reports upload progress on phones; fetch is used where it is not available.
+  if (typeof XMLHttpRequest === 'undefined') {
+    let response: Response;
+    try { response = await fetch(url, { method: 'POST', body, headers: auth(accessToken) }); }
+    catch { throw new ApiRequestError('NETWORK_ERROR', 'Cannot reach the GarantiyAid server. Check your connection and try again.'); }
+    const reply = await response.json().catch(() => null) as Reply | null;
+    if (!response.ok || !reply?.data) throw fail(response.status, reply);
+    onProgress?.(1);
+    return reply.data.intake;
+  }
+  return new Promise<Intake>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+    xhr.timeout = 180_000;
+    xhr.upload.onprogress = (event) => { if (event.lengthComputable && event.total > 0) onProgress?.(Math.min(1, event.loaded / event.total)); };
+    xhr.onload = () => {
+      let reply: Reply | null = null;
+      try { reply = JSON.parse(xhr.responseText); } catch { reply = null; }
+      if (xhr.status >= 200 && xhr.status < 300 && reply?.data) { onProgress?.(1); resolve(reply.data.intake); }
+      else reject(fail(xhr.status, reply));
+    };
+    const offline = () => reject(new ApiRequestError('NETWORK_ERROR', 'The upload stopped. Check your connection and try again.'));
+    xhr.onerror = offline;
+    xhr.ontimeout = offline;
+    xhr.send(body);
+  });
 }
 
 export function isUnavailableOnServer(error: unknown) {

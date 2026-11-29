@@ -1,0 +1,633 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Image, Pressable, StyleSheet, View } from 'react-native';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import * as DocumentPicker from 'expo-document-picker';
+import {
+  Camera, Check, CircleAlert, FileText, FolderOpen, HeartHandshake, IdCard, Plus, RefreshCw, ScanFace, Send, Trash2, UserRound,
+} from 'lucide-react-native';
+import {
+  Badge, Button, Card, Chip, EmptyState, Field, LoadingSkeleton, Notice, Page, ScreenIntro, StepProgress, TextLink, Txt, go,
+} from '../components';
+import { BirthDatePicker } from '../birth-date-picker';
+import {
+  ApiRequestError, IS_SHARED_BACKEND, MAX_DOCUMENT_BYTES, getCurrentBeneficiary, getIntakes, isLinked, newRequestId, submitIntake,
+  type Intake, type IntakeDocument,
+} from '../api';
+import { clearDraft, listSavedFiles, loadDraft, rememberSentFiles, saveDraft, saveFile, sentFiles, type SavedFile } from '../intake-files';
+import { SelfieCamera } from './identity';
+import { useDemo } from '../state';
+import { colors as c } from '../theme';
+
+type Translate = (en: string, bs: string) => string;
+
+// ───────────── Labels shared by the list and the forms ─────────────
+
+/** Waiting for review / Needs correction / Approved, with the badge tone for each. */
+export function intakeStatus(status: Intake['status'], t: Translate) {
+  if (status === 'CORRECTION') return { label: t('Needs correction', 'Kinahanglan tul-iron'), tone: 'error' as const };
+  if (status === 'COMPLETED') return { label: t('Approved', 'Naaprobahan'), tone: 'success' as const };
+  return { label: t('Waiting for review', 'Naghulat sa pagsusi'), tone: 'warning' as const };
+}
+
+const fieldLabels: Record<string, [string, string]> = {
+  firstName: ['First name', 'Unang ngalan'], middleName: ['Middle name', 'Tunga nga ngalan'], lastName: ['Last name', 'Apelyido'],
+  birthDate: ['Birth date', 'Petsa sa pagkatawo'], sex: ['Sex', 'Sekso'], address: ['Address', 'Adres'], sitioPurok: ['Sitio / Purok', 'Sitio / Purok'],
+  barangayId: ['Barangay', 'Barangay'], contactNumber: ['Mobile number', 'Mobile number'], email: ['Email', 'Email'], philsysNumber: ['PhilSys number', 'PhilSys number'],
+  deceasedName: ["Deceased person's name", 'Ngalan sa namatay'], deathDate: ['Date of death', 'Petsa sa kamatayon'],
+  relationship: ['Your relationship', 'Imong relasyon'], purpose: ['Purpose of the request', 'Katuyoan sa request'], selfie: ['Live selfie', 'Live selfie'],
+};
+
+const documentTypes: { value: string; en: string; bs: string; photoId?: boolean }[] = [
+  { value: 'VALID_ID', en: 'Valid ID', bs: 'Valid ID', photoId: true },
+  { value: 'SENIOR_CITIZEN_ID', en: 'Senior citizen ID', bs: 'Senior citizen ID', photoId: true },
+  { value: 'PWD_ID', en: 'PWD ID', bs: 'PWD ID', photoId: true },
+  { value: 'BIRTH_CERTIFICATE', en: 'Birth certificate', bs: 'Birth certificate' },
+  { value: 'BARANGAY_CERTIFICATE', en: 'Barangay certificate', bs: 'Barangay certificate' },
+  { value: 'PROOF_OF_RESIDENCY', en: 'Proof of residency', bs: 'Pamatuod sa pagpuyo' },
+  { value: 'MEDICAL_CERTIFICATE', en: 'Medical certificate', bs: 'Medical certificate' },
+  { value: 'OTHER', en: 'Other document', bs: 'Laing dokumento' },
+];
+const typeLabel = (value: string, t: Translate) => { const type = documentTypes.find((item) => item.value === value); return type ? t(type.en, type.bs) : value; };
+
+/** What staff pointed at: a detail field, a file of the request, or the selfie. */
+export function correctionTargetLabel(intake: Pick<Intake, 'files'>, target: string, t: Translate) {
+  const label = fieldLabels[target];
+  if (label) return t(label[0], label[1]);
+  const file = intake.files.find((item) => item.fileId === target);
+  if (file) return `${file.documentName || typeLabel(file.documentType, t)} (${file.originalFileName})`;
+  return target;
+}
+
+function errorText(cause: unknown, t: Translate) {
+  if (!(cause instanceof ApiRequestError)) return t('Something went wrong. Try again.', 'Naay sayop. Sulayi pag-usab.');
+  if (cause.code === 'NETWORK_ERROR') return t('The upload stopped. Check your connection and tap Retry.', 'Nahunong ang upload. Susiha ang koneksyon ug i-tap ang Sulayi pag-usab.');
+  if (cause.code === 'MOBILE_INTAKE_CHANGED') return t('This request changed at the office. Open My requests to see its latest status.', 'Nausab kini nga request sa opisina. Ablihi ang Akong mga request aron makita ang bag-ong status.');
+  if (cause.code === 'ID_IMAGE_REQUIRED') return t('Mark a photo of your ID (JPEG or PNG) as your photo ID.', 'Markahi ang litrato sa imong ID (JPEG o PNG) isip imong photo ID.');
+  if (cause.status === 413) return t('A file is too large. Use files up to 5 MB.', 'Dako kaayo ang usa ka file. Gamita ang file nga hangtod 5 MB.');
+  return cause.message || t('Something went wrong. Try again.', 'Naay sayop. Sulayi pag-usab.');
+}
+
+// ───────────── Documents: existing uploads on this phone, or new files and photos ─────────────
+
+export type DocItem = {
+  key: string; savedId: string; name: string; mimeType: string; uri: string; size: number;
+  documentType: string; documentName: string;
+  /** The file this item stood for in the returned request, and whether staff asked to replace it. */
+  previousFileId?: string; flagged?: boolean; replaced?: boolean;
+};
+const fromSaved = (file: SavedFile, documentType: string, documentName = ''): DocItem => ({
+  key: newRequestId(), savedId: file.id, name: file.name, mimeType: file.mimeType, uri: file.uri, size: file.size, documentType, documentName,
+});
+const isImage = (item: { mimeType: string }) => item.mimeType === 'image/jpeg' || item.mimeType === 'image/png';
+
+function DocumentsEditor({ items, onChange, t, photoIdKey, onPhotoId, suggestions, cameraPhoto }: {
+  items: DocItem[]; onChange: (items: DocItem[]) => void; t: Translate;
+  /** Registration only: which item is the photo ID compared with the selfie. */
+  photoIdKey?: string; onPhotoId?: (key: string) => void;
+  suggestions: { documentType: string; documentName?: string }[];
+  /** A photo just taken with the ID camera, offered as a new file. */
+  cameraPhoto?: { uri: string; name: string; mimeType: string; size?: number } | null;
+}) {
+  const [saved, setSaved] = useState<SavedFile[]>([]);
+  const [showSaved, setShowSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [nextType, setNextType] = useState(suggestions[0]?.documentType ?? 'VALID_ID');
+  const [nextName, setNextName] = useState(suggestions[0]?.documentName ?? '');
+  // Only photos taken after this list opened are new; an earlier one (such as the sign-up ID photo) is not re-added.
+  const usedPhoto = useRef(cameraPhoto?.uri ?? '');
+  useEffect(() => { void listSavedFiles().then(setSaved); }, [items.length]);
+  // A photo taken with the camera is added once, as the type chosen before opening the camera.
+  useEffect(() => {
+    if (!cameraPhoto || usedPhoto.current === cameraPhoto.uri) return;
+    usedPhoto.current = cameraPhoto.uri;
+    void add({ uri: cameraPhoto.uri, name: cameraPhoto.name, mimeType: cameraPhoto.mimeType, size: cameraPhoto.size });
+  }, [cameraPhoto?.uri]);
+
+  const add = async (source: { uri: string; name: string; mimeType: string; size?: number | null }, replacing?: DocItem) => {
+    if (!replacing && items.length >= 6) { setError(t('A request can have up to 6 files.', 'Hangtod 6 ka file lang matag request.')); return; }
+    if ((source.size ?? 0) > MAX_DOCUMENT_BYTES) { setError(t('Choose a file up to 5 MB.', 'Pagpili og file nga hangtod 5 MB.')); return; }
+    setBusy(true);
+    setError('');
+    try {
+      const file = await saveFile(source);
+      if (replacing) onChange(items.map((item) => item.key === replacing.key ? { ...fromSaved(file, item.documentType, item.documentName), key: item.key, previousFileId: item.previousFileId, flagged: item.flagged, replaced: true } : item));
+      else {
+        const item = fromSaved(file, nextType, nextType === 'OTHER' ? nextName.trim() : '');
+        onChange([...items, item]);
+        if (onPhotoId && !photoIdKey && documentTypes.find((type) => type.value === nextType)?.photoId && isImage(item)) onPhotoId(item.key);
+      }
+    } catch {
+      setError(t('The file could not be read. Choose it again.', 'Wala mabasa ang file. Pilia kini pag-usab.'));
+    } finally { setBusy(false); }
+  };
+  const pick = async (replacing?: DocItem) => {
+    const result = await DocumentPicker.getDocumentAsync({ type: ['application/pdf', 'image/jpeg', 'image/png'], copyToCacheDirectory: true, multiple: false });
+    if (result.canceled || !result.assets[0]) return;
+    const asset = result.assets[0];
+    const mimeType = asset.mimeType ?? (/\.png$/i.test(asset.name) ? 'image/png' : /\.pdf$/i.test(asset.name) ? 'application/pdf' : 'image/jpeg');
+    if (!['application/pdf', 'image/jpeg', 'image/png'].includes(mimeType)) { setError(t('Choose a PDF, JPEG or PNG file.', 'Pagpili og PDF, JPEG o PNG nga file.')); return; }
+    await add({ uri: asset.uri, name: asset.name, mimeType, size: asset.size }, replacing);
+  };
+  const needsName = nextType === 'OTHER' && !nextName.trim();
+  const unused = saved.filter((file) => !items.some((item) => item.savedId === file.id));
+
+  return (
+    <View style={{ gap: 12 }}>
+      {items.map((item) => (
+        <Card key={item.key} style={{ gap: 10, ...(item.flagged && !item.replaced ? s.flagged : {}) }}>
+          <View style={s.row}>
+            {isImage(item) ? <Image source={{ uri: item.uri }} style={s.thumb} /> : <FileText size={28} color={c.primary} />}
+            <View style={{ flex: 1, gap: 2 }}>
+              <Txt variant="label" numberOfLines={1}>{item.documentName || typeLabel(item.documentType, t)}</Txt>
+              <Txt variant="small" numberOfLines={1}>{item.name}</Txt>
+            </View>
+            <Pressable accessibilityRole="button" accessibilityLabel={t('Remove file', 'Tangtanga ang file')} onPress={() => onChange(items.filter((other) => other.key !== item.key))} hitSlop={10}>
+              <Trash2 size={20} color={c.muted} />
+            </Pressable>
+          </View>
+          {item.flagged && !item.replaced ? (
+            <Notice tone="error">{t('Staff asked you to replace this file.', 'Gihangyo sa staff nga ilisan kini nga file.')}</Notice>
+          ) : null}
+          {item.flagged ? <Button variant="outline" icon={RefreshCw} disabled={busy} onPress={() => void pick(item)}>{t('Replace file', 'Ilisi ang file')}</Button> : null}
+          {onPhotoId && documentTypes.find((type) => type.value === item.documentType)?.photoId && isImage(item) ? (
+            <Chip label={photoIdKey === item.key ? t('Photo ID for the selfie ✓', 'Photo ID para sa selfie ✓') : t('Use as photo ID for the selfie', 'Gamita isip photo ID para sa selfie')}
+              selected={photoIdKey === item.key} onPress={() => onPhotoId(item.key)} />
+          ) : null}
+        </Card>
+      ))}
+
+      <Card style={{ gap: 10 }}>
+        <Txt variant="label">{t('Add a document', 'Pagdugang og dokumento')}</Txt>
+        <View style={s.chips}>
+          {suggestions.map((suggestion) => {
+            const label = suggestion.documentName || typeLabel(suggestion.documentType, t);
+            const selected = nextType === suggestion.documentType && (suggestion.documentName ?? '') === (nextType === 'OTHER' ? nextName : '');
+            return <Chip key={label} label={label} selected={selected} onPress={() => { setNextType(suggestion.documentType); setNextName(suggestion.documentName ?? ''); }} />;
+          })}
+          <Chip label={t('Other…', 'Uban pa…')} selected={nextType === 'OTHER' && !suggestions.some((item) => item.documentName === nextName)} onPress={() => { setNextType('OTHER'); setNextName(''); }} />
+        </View>
+        {nextType === 'OTHER' ? <Field label={t('Document name', 'Ngalan sa dokumento')} value={nextName} onChangeText={setNextName} maxLength={150} /> : null}
+        <Button icon={FolderOpen} variant="outline" disabled={busy || needsName} loading={busy} onPress={() => void pick()}>{t('Choose a file', 'Pagpili og file')}</Button>
+        <Button icon={Camera} variant="outline" disabled={busy || needsName} onPress={() => go('id-camera')}>{t('Take a photo', 'Kuhai og litrato')}</Button>
+        {unused.length ? (
+          <>
+            <TextLink onPress={() => setShowSaved(!showSaved)}>{showSaved ? t('Hide files on this phone', 'Tagoa ang mga file niini nga phone') : t(`Use a file you added before (${unused.length})`, `Gamita ang file nga imong gidugang kaniadto (${unused.length})`)}</TextLink>
+            {showSaved ? unused.map((file) => (
+              <Pressable key={file.id} accessibilityRole="button" disabled={needsName || items.length >= 6} onPress={() => {
+                const item = fromSaved(file, nextType, nextType === 'OTHER' ? nextName.trim() : '');
+                onChange([...items, item]);
+                if (onPhotoId && !photoIdKey && documentTypes.find((type) => type.value === nextType)?.photoId && isImage(item)) onPhotoId(item.key);
+              }} style={s.savedRow}>
+                {isImage(file) ? <Image source={{ uri: file.uri }} style={s.thumbSmall} /> : <FileText size={20} color={c.primary} />}
+                <Txt style={{ flex: 1 }} numberOfLines={1}>{file.name}</Txt>
+                <Plus size={18} color={c.primary} />
+              </Pressable>
+            )) : null}
+          </>
+        ) : null}
+        {error ? <Notice tone="error">{error}</Notice> : null}
+      </Card>
+    </View>
+  );
+}
+
+function UploadProgress({ fraction, t }: { fraction: number; t: Translate }) {
+  return (
+    <View style={{ gap: 6 }} accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: Math.round(fraction * 100) }}>
+      <Txt variant="small">{fraction < 1 ? t(`Uploading… ${Math.round(fraction * 100)}%`, `Gi-upload… ${Math.round(fraction * 100)}%`) : t('Saving at the office…', 'Gitipigan sa opisina…')}</Txt>
+      <View style={s.track}><View style={[s.bar, { width: `${Math.max(4, Math.round(fraction * 100))}%` }]} /></View>
+    </View>
+  );
+}
+
+/** Files of a returned request, restored from this phone, with the ones staff named marked for replacement. */
+async function restoreFiles(intake: Intake): Promise<DocItem[]> {
+  const local = await sentFiles(intake.intakeId);
+  const targets = new Set(intake.correction?.targets ?? []);
+  return intake.files.flatMap((file) => {
+    const saved = local[file.fileId];
+    if (!saved) return [];
+    return [{ ...fromSaved(saved, file.documentType, file.documentName ?? ''), previousFileId: file.fileId, flagged: targets.has(file.fileId) }];
+  });
+}
+
+const fieldError = (flagged: boolean, t: Translate) => flagged ? t('Staff asked you to correct this.', 'Gihangyo sa staff nga tul-iron kini.') : undefined;
+
+// ───────────── Registration: Personal details → Documents and ID → Live selfie → Review and submit ─────────────
+
+type PersonDraft = { firstName: string; middleName: string; lastName: string; birthDate: string; sex: '' | 'FEMALE' | 'MALE' | 'UNKNOWN'; address: string; sitioPurok: string };
+type RegistrationDraft = { step: number; details: PersonDraft; documents: DocItem[]; photoIdKey: string; consent: boolean };
+const REGISTRATION_DRAFT = 'registration';
+
+export function RegistrationRequestScreen() {
+  const { accessToken, beneficiary, registration, refreshAccount, t } = useDemo();
+  const [draft, setDraft] = useState<RegistrationDraft | null>(null);
+  const [intake, setIntake] = useState<Intake | null | undefined>(undefined);
+  const [selfie, setSelfie] = useState('');
+  const [camera, setCamera] = useState(false);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [error, setError] = useState('');
+  const [missing, setMissing] = useState<Record<string, boolean>>({});
+
+  // Prefill: a returned request, else a saved draft, else the sign-up details this app already has.
+  useEffect(() => {
+    if (!accessToken) return;
+    let active = true;
+    void (async () => {
+      let current: Intake | null = null;
+      try { current = (await getIntakes(accessToken)).find((item) => item.kind === 'REGISTRATION') ?? null; } catch { current = null; }
+      const saved = await loadDraft<RegistrationDraft>(REGISTRATION_DRAFT);
+      let next: RegistrationDraft;
+      if (current?.status === 'CORRECTION' && !(saved && saved.documents.some((item) => item.previousFileId))) {
+        const d = current.details;
+        const documents = await restoreFiles(current);
+        next = { step: 0, consent: false, documents, photoIdKey: documents.find((item, index) => current!.files[index]?.isPhotoId)?.key ?? '',
+          details: { firstName: d.firstName ?? '', middleName: d.middleName ?? '', lastName: d.lastName ?? '', birthDate: d.birthDate ?? '',
+            sex: (d.sex as PersonDraft['sex']) ?? '', address: d.address ?? '', sitioPurok: d.sitioPurok ?? '' } };
+      } else if (saved) {
+        next = saved;
+      } else {
+        const sex = (beneficiary?.sex ?? registration.sex ?? '').toLowerCase();
+        next = { step: 0, consent: false, documents: [], photoIdKey: '', details: {
+          firstName: beneficiary?.firstName ?? registration.firstName ?? '', middleName: beneficiary?.middleName ?? registration.middleName ?? '',
+          lastName: beneficiary?.lastName ?? registration.lastName ?? '', birthDate: beneficiary?.birthDate ?? registration.birthDate ?? '',
+          sex: sex === 'female' ? 'FEMALE' : sex === 'male' ? 'MALE' : sex ? 'UNKNOWN' : '', address: beneficiary?.address ?? registration.address ?? '', sitioPurok: '' } };
+        // The ID photo taken at sign-up is offered as the first document.
+        const photo = registration.idPhoto;
+        if (photo && /\.(jpe?g|png)$/i.test(photo.name)) {
+          try {
+            const file = await saveFile({ uri: photo.uri, name: photo.name, mimeType: photo.mimeType ?? 'image/jpeg', size: photo.size });
+            const item = fromSaved(file, 'VALID_ID');
+            next = { ...next, documents: [item], photoIdKey: item.key };
+          } catch { /* They can add it again. */ }
+        }
+      }
+      if (active) { setIntake(current); setDraft(next); }
+    })();
+    return () => { active = false; };
+  }, [accessToken]);
+
+  // Keep what was typed, so going back or leaving the form loses nothing. The selfie is never stored.
+  useEffect(() => {
+    if (!draft) return;
+    const timer = setTimeout(() => { void saveDraft(REGISTRATION_DRAFT, draft); }, 300);
+    return () => clearTimeout(timer);
+  }, [draft]);
+
+  const title = t('Registration request', 'Request sa pagparehistro');
+  if (!IS_SHARED_BACKEND || !accessToken || !beneficiary) return <Page title={title}><Notice>{t('Log in first.', 'Log in una.')}</Notice></Page>;
+  if (!draft || intake === undefined) return <Page title={title}><LoadingSkeleton label={t('Loading your details…', 'Gi-load ang imong detalye…')} lines={4} /></Page>;
+  if (isLinked(beneficiary) || intake?.status === 'COMPLETED') {
+    return <Page title={title}><ScreenIntro icon={Check} tone="green" title={t('Registration approved', 'Naaprobahan ang rehistro')} />
+      <Button onPress={() => router.replace('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button></Page>;
+  }
+  if (intake?.status === 'SUBMITTED') {
+    return <Page title={title}><ScreenIntro icon={Send} tone="amber" title={t('Waiting for review', 'Naghulat sa pagsusi')}
+      subtitle={t('Your registration was sent. Staff will tell you here if anything needs correcting.', 'Napadala na ang imong rehistro. Isulti sa staff dinhi kung naay kinahanglan tul-iron.')} />
+      <Button onPress={() => router.replace('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button></Page>;
+  }
+
+  const targets = new Set(intake?.correction?.targets ?? []);
+  const set = (value: Partial<RegistrationDraft>) => setDraft((previous) => previous && { ...previous, ...value });
+  const setDetail = (key: keyof PersonDraft, value: string) => { setDraft((previous) => previous && { ...previous, details: { ...previous.details, [key]: value } }); setMissing((m) => ({ ...m, [key]: false })); };
+  const d = draft.details;
+  const photoId = draft.documents.find((item) => item.key === draft.photoIdKey);
+  const unreplaced = draft.documents.filter((item) => item.flagged && !item.replaced);
+  const lostFiles = (intake?.files.length ?? 0) > 0 && draft.documents.filter((item) => item.previousFileId).length < (intake?.files.length ?? 0);
+
+  const validDetails = () => {
+    const next = { firstName: !d.firstName.trim(), lastName: !d.lastName.trim(), birthDate: !/^\d{4}-\d{2}-\d{2}$/.test(d.birthDate), sex: !d.sex, address: d.address.trim().length < 5 };
+    setMissing(next);
+    return !Object.values(next).some(Boolean);
+  };
+  const canLeaveDocuments = draft.documents.length > 0 && !!photoId && unreplaced.length === 0;
+  const steps = [t('Personal details', 'Personal nga detalye'), t('Documents and ID', 'Mga dokumento ug ID'), t('Live selfie', 'Live selfie'), t('Review and submit', 'Susiha ug ipadala')];
+
+  const submit = async () => {
+    if (!photoId || !selfie) return;
+    setError('');
+    setProgress(0);
+    try {
+      const documents: IntakeDocument[] = draft.documents.map((item) => ({ documentType: item.documentType, documentName: item.documentType === 'OTHER' ? item.documentName : null,
+        file: { uri: item.uri, name: item.name, type: item.mimeType } }));
+      const sent = await submitIntake(accessToken, {
+        kind: 'REGISTRATION', ...(intake?.status === 'CORRECTION' ? { revision: intake.revision } : {}),
+        details: { firstName: d.firstName.trim(), middleName: d.middleName.trim() || null, lastName: d.lastName.trim(), birthDate: d.birthDate,
+          sex: d.sex || 'UNKNOWN', address: d.address.trim(), sitioPurok: d.sitioPurok.trim() || null, barangayId: beneficiary.barangayId },
+        documents, photoIdIndex: draft.documents.indexOf(photoId), selfie: { uri: selfie, name: 'selfie.jpg', type: 'image/jpeg' },
+      }, setProgress);
+      await rememberSentFiles(sent.intakeId, sent.files.map((file, index) => ({ fileId: file.fileId, savedId: draft.documents[index].savedId })));
+      await clearDraft(REGISTRATION_DRAFT);
+      try { await refreshAccount(await getCurrentBeneficiary(accessToken)); } catch { /* My requests shows the result. */ }
+      router.replace('/requests');
+    } catch (cause) {
+      setError(errorText(cause, t));
+      setProgress(null);
+    }
+  };
+
+  if (camera) {
+    return <SelfieCamera t={t} busy={false} error="" onCancel={() => setCamera(false)} onPhoto={(uri) => { setSelfie(uri); setCamera(false); }} />;
+  }
+
+  const footer = (
+    <View style={{ gap: 8 }}>
+      {draft.step === 0 ? <Button onPress={() => { if (validDetails()) set({ step: 1 }); }}>{t('Continue', 'Padayon')}</Button> : null}
+      {draft.step === 1 ? <Button disabled={!canLeaveDocuments} onPress={() => set({ step: 2 })}>{t('Continue', 'Padayon')}</Button> : null}
+      {draft.step === 2 ? <Button disabled={!selfie || !draft.consent} onPress={() => set({ step: 3 })}>{t('Continue', 'Padayon')}</Button> : null}
+      {draft.step === 3 ? (
+        progress !== null ? <UploadProgress fraction={progress} t={t} />
+          : <Button icon={error ? RefreshCw : Send} onPress={() => void submit()}>{error ? t('Retry', 'Sulayi pag-usab') : intake?.status === 'CORRECTION' ? t('Resubmit request', 'Ipadala pag-usab ang request') : t('Submit request', 'Ipadala ang request')}</Button>
+      ) : null}
+      {draft.step > 0 && progress === null ? <Button variant="ghost" onPress={() => set({ step: draft.step - 1 })}>{t('Back', 'Balik')}</Button> : null}
+    </View>
+  );
+
+  return (
+    <Page title={title} footer={footer}>
+      <StepProgress step={draft.step + 1} total={4} label={steps[draft.step]} />
+      {intake?.status === 'CORRECTION' ? (
+        <Notice tone="warning">{t('Staff returned your registration: ', 'Gibalik sa staff ang imong rehistro: ')}{intake.correction?.note ?? ''}</Notice>
+      ) : null}
+
+      {draft.step === 0 ? (
+        <Card style={{ gap: 12 }}>
+          <Field label={t('First name', 'Unang ngalan')} value={d.firstName} onChangeText={(v) => setDetail('firstName', v)} maxLength={100}
+            error={missing.firstName ? t('Enter your first name.', 'Isulod ang imong unang ngalan.') : fieldError(targets.has('firstName'), t)} />
+          <Field label={t('Middle name (optional)', 'Tunga nga ngalan (opsyonal)')} value={d.middleName} onChangeText={(v) => setDetail('middleName', v)} maxLength={100} error={fieldError(targets.has('middleName'), t)} />
+          <Field label={t('Last name', 'Apelyido')} value={d.lastName} onChangeText={(v) => setDetail('lastName', v)} maxLength={100}
+            error={missing.lastName ? t('Enter your last name.', 'Isulod ang imong apelyido.') : fieldError(targets.has('lastName'), t)} />
+          <BirthDatePicker value={d.birthDate} onChange={(v) => setDetail('birthDate', v)}
+            error={missing.birthDate ? t('Choose your birth date.', 'Pilia ang imong petsa sa pagkatawo.') : fieldError(targets.has('birthDate'), t)} />
+          <View style={{ gap: 6 }}>
+            <Txt variant="label">{t('Sex', 'Sekso')}</Txt>
+            <View style={s.chips}>
+              {([['FEMALE', t('Female', 'Babaye')], ['MALE', t('Male', 'Lalaki')], ['UNKNOWN', t('Prefer not to say', 'Dili gusto isulti')]] as const).map(([value, label]) => (
+                <Chip key={value} label={label} selected={d.sex === value} onPress={() => setDetail('sex', value)} />
+              ))}
+            </View>
+            {missing.sex || targets.has('sex') ? <Txt variant="small" style={{ color: c.error }}>{missing.sex ? t('Choose one.', 'Pagpili og usa.') : fieldError(true, t)}</Txt> : null}
+          </View>
+          <Field label={t('House no., street', 'Numero sa balay, dalan')} value={d.address} onChangeText={(v) => setDetail('address', v)} maxLength={500}
+            error={missing.address ? t('Enter your complete address.', 'Isulod ang kompleto nimong adres.') : fieldError(targets.has('address'), t)} />
+          <Field label={t('Sitio / Purok (optional)', 'Sitio / Purok (opsyonal)')} value={d.sitioPurok} onChangeText={(v) => setDetail('sitioPurok', v)} maxLength={120} error={fieldError(targets.has('sitioPurok'), t)} />
+        </Card>
+      ) : null}
+
+      {draft.step === 1 ? (
+        <>
+          <Txt variant="small">{t('Add your photo ID and any documents your barangay asked for. Mark the photo of your ID that shows your face.', 'Idugang ang imong photo ID ug ang mga dokumento nga gipangayo sa barangay. Markahi ang litrato sa ID nga makita ang imong nawong.')}</Txt>
+          {lostFiles ? <Notice tone="warning">{t('Some files from your first submission are not on this phone. Add them again before resubmitting.', 'Ang ubang file sa una nimong pagpadala wala niini nga phone. Idugang kini pag-usab sa dili pa ipadala.')}</Notice> : null}
+          <DocumentsEditor t={t} items={draft.documents} onChange={(documents) => set({ documents, photoIdKey: documents.some((item) => item.key === draft.photoIdKey) ? draft.photoIdKey : '' })}
+            photoIdKey={draft.photoIdKey} onPhotoId={(key) => set({ photoIdKey: key })} cameraPhoto={registration.idPhoto}
+            suggestions={[{ documentType: 'VALID_ID' }, { documentType: 'BARANGAY_CERTIFICATE' }, { documentType: 'PROOF_OF_RESIDENCY' }, { documentType: 'SENIOR_CITIZEN_ID' }, { documentType: 'PWD_ID' }]} />
+          {!photoId ? <Notice>{t('Mark one JPEG or PNG photo of your ID as the photo ID.', 'Markahi ang usa ka JPEG o PNG nga litrato sa ID isip photo ID.')}</Notice> : null}
+          {unreplaced.length ? <Notice tone="error">{t('Replace the files marked by staff to continue.', 'Ilisi ang mga file nga gimarkahan sa staff aron makapadayon.')}</Notice> : null}
+        </>
+      ) : null}
+
+      {draft.step === 2 ? (
+        <>
+          {targets.has('selfie') ? <Notice tone="error">{t('Staff asked you to take a new selfie.', 'Gihangyo sa staff nga mokuha ka og bag-ong selfie.')}</Notice> : null}
+          <Card style={{ gap: 10 }}>
+            <Txt variant="label">{t('Your consent', 'Imong pagtugot')}</Txt>
+            <Txt variant="small">{t(
+              'Your live selfie is compared with the photo on your ID, or with a face already saved for your beneficiary record, to confirm it is you. It is stored encrypted. Authorized system administrators may view it privately for up to 24 hours, and it is deleted when staff finish reviewing your request.',
+              'Ang imong live selfie ikumpara sa litrato sa imong ID, o sa nawong nga natipig na sa imong rekord, aron makumpirma nga ikaw kini. Gitipigan kini nga naka-encrypt. Ang mga awtorisadong administrator mahimong motan-aw niini sa pribado hangtod 24 ka oras, ug papason kini inig human sa staff pagsusi sa imong request.')}</Txt>
+            <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: draft.consent }} onPress={() => set({ consent: !draft.consent })} style={s.check}>
+              <View style={[s.box, draft.consent && s.boxOn]}>{draft.consent ? <Check size={16} color={c.onPrimary} /> : null}</View>
+              <Txt style={{ flex: 1 }}>{t('I agree to this selfie check.', 'Mouyon ko niini nga selfie check.')}</Txt>
+            </Pressable>
+          </Card>
+          <Card style={{ gap: 10, alignItems: 'center' }}>
+            {selfie ? <Image source={{ uri: selfie }} style={s.selfie} /> : <ScanFace size={48} color={c.primary} />}
+            <Txt variant="small" style={{ textAlign: 'center' }}>{t('Face the camera in good light, without a mask, cap or sunglasses.', 'Atubangi ang camera sa hayag nga lugar, walay mask, kalo o sunglasses.')}</Txt>
+            <Button icon={Camera} variant={selfie ? 'outline' : 'primary'} disabled={!draft.consent} onPress={() => setCamera(true)}>{selfie ? t('Retake selfie', 'Kuhai pag-usab') : t('Take live selfie', 'Kuhai og live selfie')}</Button>
+          </Card>
+        </>
+      ) : null}
+
+      {draft.step === 3 ? (
+        <>
+          <Card style={{ gap: 8 }}>
+            <View style={s.row}><UserRound size={18} color={c.primary} /><Txt variant="label" style={{ flex: 1 }}>{t('Personal details', 'Personal nga detalye')}</Txt><TextLink onPress={() => set({ step: 0 })}>{t('Edit', 'Usba')}</TextLink></View>
+            <Txt>{[d.firstName, d.middleName, d.lastName].filter(Boolean).join(' ')}</Txt>
+            <Txt variant="small">{d.birthDate} · {d.sex === 'FEMALE' ? t('Female', 'Babaye') : d.sex === 'MALE' ? t('Male', 'Lalaki') : t('Prefer not to say', 'Dili gusto isulti')}</Txt>
+            <Txt variant="small">{[d.address, d.sitioPurok].filter(Boolean).join(', ')}</Txt>
+          </Card>
+          <Card style={{ gap: 8 }}>
+            <View style={s.row}><IdCard size={18} color={c.primary} /><Txt variant="label" style={{ flex: 1 }}>{t('Documents and ID', 'Mga dokumento ug ID')}</Txt><TextLink onPress={() => set({ step: 1 })}>{t('Edit', 'Usba')}</TextLink></View>
+            {draft.documents.map((item) => <Txt key={item.key} variant="small">• {item.documentName || typeLabel(item.documentType, t)}{item.key === draft.photoIdKey ? t(' (photo ID)', ' (photo ID)') : ''}</Txt>)}
+          </Card>
+          <Card style={{ gap: 8 }}>
+            <View style={s.row}><ScanFace size={18} color={c.primary} /><Txt variant="label" style={{ flex: 1 }}>{t('Live selfie', 'Live selfie')}</Txt><TextLink onPress={() => set({ step: 2 })}>{t('Retake', 'Kuhai pag-usab')}</TextLink></View>
+            <Txt variant="small">{t('Captured with your consent.', 'Gikuha uban sa imong pagtugot.')}</Txt>
+          </Card>
+          {error ? <Notice tone="error">{error}</Notice> : null}
+        </>
+      ) : null}
+    </Page>
+  );
+}
+
+// ───────────── Burial assistance ─────────────
+
+type BurialDraft = { intakeId: string; deceasedName: string; deathDate: string; relationship: string; purpose: string; documents: DocItem[] };
+const burialDraftKey = (intakeId: string) => `burial:${intakeId}`;
+const burialSuggestions = [
+  { documentType: 'OTHER', documentName: 'Death certificate' },
+  { documentType: 'OTHER', documentName: 'Funeral contract or bill' },
+  { documentType: 'OTHER', documentName: 'Proof of relationship' },
+  { documentType: 'BARANGAY_CERTIFICATE' },
+  { documentType: 'VALID_ID' },
+];
+
+export function BurialRequestScreen() {
+  const { accessToken, registration, t } = useDemo();
+  const params = useLocalSearchParams<{ intakeId?: string }>();
+  const [draft, setDraft] = useState<BurialDraft | null>(null);
+  const [intake, setIntake] = useState<Intake | null>(null);
+  const [missing, setMissing] = useState<Record<string, boolean>>({});
+  const [progress, setProgress] = useState<number | null>(null);
+  const [error, setError] = useState('');
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    if (!accessToken) return;
+    let active = true;
+    void (async () => {
+      const intakeId = params.intakeId || newRequestId();
+      let current: Intake | null = null;
+      if (params.intakeId) { try { current = (await getIntakes(accessToken)).find((item) => item.intakeId === params.intakeId) ?? null; } catch { current = null; } }
+      const saved = await loadDraft<BurialDraft>(burialDraftKey(intakeId));
+      let next: BurialDraft;
+      if (saved) next = saved;
+      else if (current) {
+        const d = current.details;
+        next = { intakeId, deceasedName: d.deceasedName ?? '', deathDate: d.deathDate ?? '', relationship: d.relationship ?? '', purpose: d.purpose ?? '', documents: await restoreFiles(current) };
+      } else next = { intakeId, deceasedName: '', deathDate: '', relationship: '', purpose: '', documents: [] };
+      if (active) { setIntake(current); setDraft(next); setReady(true); }
+    })();
+    return () => { active = false; };
+  }, [accessToken, params.intakeId]);
+  useEffect(() => {
+    if (!draft) return;
+    const timer = setTimeout(() => { void saveDraft(burialDraftKey(draft.intakeId), draft); }, 300);
+    return () => clearTimeout(timer);
+  }, [draft]);
+
+  const title = t('Burial assistance request', 'Request sa burial assistance');
+  if (!IS_SHARED_BACKEND || !accessToken) return <Page title={title}><Notice>{t('Log in first.', 'Log in una.')}</Notice></Page>;
+  if (!ready || !draft) return <Page title={title}><LoadingSkeleton label={t('Loading…', 'Gi-load…')} lines={4} /></Page>;
+  if (intake && intake.status !== 'CORRECTION') {
+    return <Page title={title}><Notice>{intakeStatus(intake.status, t).label}</Notice><Button onPress={() => router.replace('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button></Page>;
+  }
+  const targets = new Set(intake?.correction?.targets ?? []);
+  const set = (value: Partial<BurialDraft>) => { setDraft((previous) => previous && { ...previous, ...value }); setMissing({}); };
+  const unreplaced = draft.documents.filter((item) => item.flagged && !item.replaced);
+
+  const submit = async () => {
+    const today = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+    const next = { deceasedName: !draft.deceasedName.trim(), deathDate: !/^\d{4}-\d{2}-\d{2}$/.test(draft.deathDate) || draft.deathDate > today,
+      relationship: !draft.relationship.trim(), purpose: !draft.purpose.trim(), documents: !draft.documents.length };
+    setMissing(next);
+    if (Object.values(next).some(Boolean) || unreplaced.length) return;
+    setError('');
+    setProgress(0);
+    try {
+      const sent = await submitIntake(accessToken, {
+        kind: 'BURIAL', intakeId: draft.intakeId, ...(intake?.status === 'CORRECTION' ? { revision: intake.revision } : {}),
+        details: { deceasedName: draft.deceasedName.trim(), deathDate: draft.deathDate, relationship: draft.relationship.trim(), purpose: draft.purpose.trim() },
+        documents: draft.documents.map((item) => ({ documentType: item.documentType, documentName: item.documentType === 'OTHER' ? item.documentName : null, file: { uri: item.uri, name: item.name, type: item.mimeType } })),
+      }, setProgress);
+      await rememberSentFiles(sent.intakeId, sent.files.map((file, index) => ({ fileId: file.fileId, savedId: draft.documents[index].savedId })));
+      await clearDraft(burialDraftKey(draft.intakeId));
+      router.replace('/requests');
+    } catch (cause) {
+      setError(errorText(cause, t));
+      setProgress(null);
+    }
+  };
+
+  return (
+    <Page title={title} footer={progress !== null ? <UploadProgress fraction={progress} t={t} />
+      : <Button icon={error ? RefreshCw : Send} onPress={() => void submit()}>{error ? t('Retry', 'Sulayi pag-usab') : intake ? t('Resubmit request', 'Ipadala pag-usab ang request') : t('Submit request', 'Ipadala ang request')}</Button>}>
+      <ScreenIntro icon={HeartHandshake} title={title}
+        subtitle={t('Request help with burial costs for a family member who has died. Your identity as the living applicant is checked with your own registration and selfie; the deceased person is not face-verified.', 'Pangayo og tabang sa gasto sa lubong sa usa ka membro sa pamilya nga namatay. Ang imong identity isip buhing aplikante susihon gamit ang imong kaugalingong rehistro ug selfie; ang namatay dili i-face-verify.')} />
+      {intake?.status === 'CORRECTION' ? <Notice tone="warning">{t('Staff returned this request: ', 'Gibalik sa staff kini nga request: ')}{intake.correction?.note ?? ''}</Notice> : null}
+      <Card style={{ gap: 12 }}>
+        <Txt variant="label">{t('Deceased person', 'Ang namatay')}</Txt>
+        <Field label={t('Full name', 'Tibuok ngalan')} value={draft.deceasedName} onChangeText={(v) => set({ deceasedName: v })} maxLength={150}
+          error={missing.deceasedName ? t('Enter the full name.', 'Isulod ang tibuok ngalan.') : fieldError(targets.has('deceasedName'), t)} />
+        <Field label={t('Date of death (YYYY-MM-DD)', 'Petsa sa kamatayon (YYYY-MM-DD)')} value={draft.deathDate} onChangeText={(v) => set({ deathDate: v.replace(/[^\d-]/g, '').slice(0, 10) })}
+          keyboardType="numbers-and-punctuation" placeholder="2026-11-01"
+          error={missing.deathDate ? t('Enter a valid date, no later than today.', 'Isulod ang husto nga petsa, dili molapas karon.') : fieldError(targets.has('deathDate'), t)} />
+      </Card>
+      <Card style={{ gap: 12 }}>
+        <Txt variant="label">{t('You, the applicant', 'Ikaw, ang aplikante')}</Txt>
+        <Field label={t('Your relationship to the deceased', 'Imong relasyon sa namatay')} value={draft.relationship} onChangeText={(v) => set({ relationship: v })} maxLength={100}
+          placeholder={t('e.g. Son, Daughter, Spouse', 'pananglitan: Anak, Asawa')}
+          error={missing.relationship ? t('Enter your relationship.', 'Isulod ang imong relasyon.') : fieldError(targets.has('relationship'), t)} />
+        <Field label={t('Purpose of the request', 'Katuyoan sa request')} value={draft.purpose} onChangeText={(v) => set({ purpose: v })} maxLength={1500}
+          error={missing.purpose ? t('Describe what the assistance is for.', 'Isulti kung para asa ang tabang.') : fieldError(targets.has('purpose'), t)} />
+      </Card>
+      <Txt variant="label">{t('Supporting documents', 'Mga suportang dokumento')}</Txt>
+      <Txt variant="small">{t('Usually: death certificate, funeral contract or bill, and proof of your relationship.', 'Kasagaran: death certificate, kontrata o bill sa punerarya, ug pamatuod sa imong relasyon.')}</Txt>
+      <DocumentsEditor t={t} items={draft.documents} onChange={(documents) => set({ documents })} suggestions={burialSuggestions} cameraPhoto={registration.idPhoto} />
+      {missing.documents ? <Notice tone="error">{t('Add at least one supporting document.', 'Idugang bisan usa ka suportang dokumento.')}</Notice> : null}
+      {unreplaced.length ? <Notice tone="error">{t('Replace the files marked by staff to resubmit.', 'Ilisi ang mga file nga gimarkahan sa staff aron maipadala pag-usab.')}</Notice> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
+    </Page>
+  );
+}
+
+// ───────────── My requests ─────────────
+
+export function RequestsScreen() {
+  const { accessToken, beneficiary, t } = useDemo();
+  const [intakes, setIntakes] = useState<Intake[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const load = async () => {
+    if (!accessToken) return;
+    setLoading(true);
+    setError('');
+    try { setIntakes(await getIntakes(accessToken)); }
+    catch (cause) { setError(errorText(cause, t)); }
+    finally { setLoading(false); }
+  };
+  useFocusEffect(React.useCallback(() => { void load(); }, [accessToken]));
+
+  const title = t('My requests', 'Akong mga request');
+  if (!IS_SHARED_BACKEND || !accessToken) return <Page title={title}><Notice>{t('Requests are handled by your barangay office.', 'Ang barangay office ang modumala sa mga request.')}</Notice></Page>;
+  const registration = intakes?.find((item) => item.kind === 'REGISTRATION');
+
+  return (
+    <Page title={title}>
+      {!registration && !isLinked(beneficiary) && intakes ? (
+        <Card style={{ gap: 10 }}>
+          <Txt variant="label">{t('Complete your registration', 'Kompletoha ang imong rehistro')}</Txt>
+          <Txt variant="small">{t('Send your details, documents and a live selfie so your barangay can register you.', 'Ipadala ang imong detalye, dokumento ug live selfie aron marehistro ka sa imong barangay.')}</Txt>
+          <Button onPress={() => router.push('/requests/registration')}>{t('Start', 'Sugdi')}</Button>
+        </Card>
+      ) : null}
+      {loading && !intakes ? <LoadingSkeleton label={t('Loading your requests…', 'Gi-load ang imong mga request…')} lines={3} /> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
+      {intakes && !intakes.length && isLinked(beneficiary) ? <EmptyState icon={FileText} title={t('No requests yet', 'Wala pay request')} /> : null}
+      {intakes?.map((item) => {
+        const status = intakeStatus(item.status, t);
+        const burial = item.kind === 'BURIAL';
+        return (
+          <Card key={item.intakeId} style={{ gap: 10, ...(item.status === 'CORRECTION' ? s.flagged : {}) }}>
+            <View style={s.row}>
+              {burial ? <HeartHandshake size={22} color={c.primary} /> : <UserRound size={22} color={c.primary} />}
+              <View style={{ flex: 1 }}>
+                <Txt variant="label">{burial ? t('Burial assistance', 'Burial assistance') : t('Registration', 'Pagparehistro')}</Txt>
+                <Txt variant="small">{burial ? `${item.details.deceasedName ?? ''} · ` : ''}{new Date(item.submittedAt).toLocaleDateString()}</Txt>
+              </View>
+              <Badge tone={status.tone}>{status.label}</Badge>
+            </View>
+            {item.status === 'CORRECTION' ? (
+              <>
+                {item.correction?.note ? <Notice tone="warning">{t('Staff: ', 'Staff: ')}{item.correction.note}</Notice> : null}
+                {item.correction?.targets?.length ? (
+                  <View style={{ gap: 4 }}>
+                    <Txt variant="small">{t('Needs attention:', 'Kinahanglan atimanon:')}</Txt>
+                    {item.correction.targets.map((target) => (
+                      <View key={target} style={s.row}><CircleAlert size={16} color={c.error} /><Txt variant="small" style={{ flex: 1, color: c.error }}>{correctionTargetLabel(item, target, t)}</Txt></View>
+                    ))}
+                  </View>
+                ) : null}
+                <Button onPress={() => router.push(burial ? { pathname: '/requests/burial', params: { intakeId: item.intakeId } } : '/requests/registration')}>{t('Fix and resubmit', 'Tul-ira ug ipadala pag-usab')}</Button>
+              </>
+            ) : null}
+            {item.status === 'SUBMITTED' ? <Txt variant="small">{t('Staff will review it. You will see their decision here.', 'Susihon kini sa staff. Makita nimo dinhi ang ilang desisyon.')}</Txt> : null}
+            {item.status === 'COMPLETED' ? (
+              <Txt variant="small">{burial
+                ? t('Approved: your barangay filed it as a burial assistance referral.', 'Naaprobahan: gi-file kini sa imong barangay isip burial assistance referral.')
+                : t('Approved: your account is connected to your beneficiary record.', 'Naaprobahan: konektado na ang imong account sa imong rekord.')}</Txt>
+            ) : null}
+          </Card>
+        );
+      })}
+      <Button icon={HeartHandshake} variant="outline" onPress={() => router.push('/requests/burial')}>{t('New burial assistance request', 'Bag-ong request sa burial assistance')}</Button>
+      <Button icon={RefreshCw} variant="ghost" loading={loading} onPress={() => void load()}>{t('Refresh', 'I-refresh')}</Button>
+    </Page>
+  );
+}
+
+const s = StyleSheet.create({
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  thumb: { width: 48, height: 48, borderRadius: 8, backgroundColor: c.primarySoft },
+  thumbSmall: { width: 32, height: 32, borderRadius: 6, backgroundColor: c.primarySoft },
+  savedRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 },
+  flagged: { borderWidth: 1.5, borderColor: c.error },
+  track: { height: 8, borderRadius: 4, backgroundColor: c.outline, overflow: 'hidden' },
+  bar: { height: 8, borderRadius: 4, backgroundColor: c.primary },
+  check: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 4 },
+  box: { width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: c.primary, alignItems: 'center', justifyContent: 'center' },
+  boxOn: { backgroundColor: c.primary },
+  selfie: { width: 140, height: 180, borderRadius: 16 },
+});

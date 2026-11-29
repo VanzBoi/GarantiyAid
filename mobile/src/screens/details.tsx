@@ -352,20 +352,25 @@ function ClaimPass() {
       CLAIM_PASS_STAFF_ISSUED: t('Staff issued your pass separately. Ask them for it; this app cannot replace it.', 'Gilain og hatag sa staff ang imong pass. Pangayoa kini sa staff; dili kini mapulihan sa app.'),
       QR_NOT_REQUIRED: t('Your distribution uses another verification method. Follow staff instructions.', 'Lain nga paagi sa verification ang gigamit sa imong distribution. Sunda ang instruksyon sa staff.'),
       QR_CLAIM_CONCURRENT_CHANGE: t('Your QR or claim record changed. Refresh the pass to check again.', 'Nausab ang imong QR o claim record. I-refresh ang pass aron masusi pag-usab.'),
+      IDENTITY_APPROVAL_REQUIRED: t('Your QR pass opens after your identity is approved. Verify your identity with your photo ID and a selfie.', 'Maablihan ang imong QR pass human maaprobahan ang imong identity. I-verify ang imong identity gamit ang photo ID ug selfie.'),
+      LINK_REQUIRED: t('Your barangay office has not linked your registration yet.', 'Wala pa i-link sa imong barangay office ang imong rehistro.'),
     };
+    const identity = error.code === 'IDENTITY_APPROVAL_REQUIRED';
     return (
       <>
         <ScreenIntro
           icon={QrCode}
-          tone={unavailable ? 'amber' : 'error'}
+          tone={unavailable || identity ? 'amber' : 'error'}
           size={60}
-          title={unavailable ? t('No QR pass yet', 'Wala pay QR pass') : t('QR pass unavailable', 'Dili magamit ang QR pass')}
+          title={unavailable || identity ? t('No QR pass yet', 'Wala pay QR pass') : t('QR pass unavailable', 'Dili magamit ang QR pass')}
         />
-        <Notice tone={unavailable ? 'warning' : 'error'}>
+        <Notice tone={unavailable || identity ? 'warning' : 'error'}>
           {messages[error.code] ?? (error.status === 429
             ? t('Too many requests. Wait and refresh the pass later.', 'Daghan ra nga hangyo. Paghulat ug i-refresh ang pass unya.')
             : t('Your QR pass could not be loaded. Check your connection and refresh the pass.', 'Wala ma-load ang QR pass. Susihon ang koneksyon ug i-refresh ang pass.'))}
         </Notice>
+        {identity && <Button onPress={() => router.push('/identity')}>{t('Verify my identity', 'I-verify ang akong identity')}</Button>}
+        {error.code === 'LINK_REQUIRED' && <Button onPress={() => router.push('/office-link')}>{t('Open registration status', 'Ablihi ang status sa rehistro')}</Button>}
         {actions}
       </>
     );
@@ -397,11 +402,20 @@ function ClaimPass() {
         </GradientCard>
         <View style={{ alignItems: 'center', padding: 20, gap: 14 }}>
           <View
-            style={{ padding: 14, backgroundColor: c.card, borderRadius: 20, borderWidth: 1, borderColor: c.outline }}
+            style={{ backgroundColor: '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: c.outline, overflow: 'hidden' }}
             accessibilityLabel={t('Active QR claim pass', 'Aktibong QR claim pass')}
           >
-            <QRCode value={pass.claimCode} size={210} color={c.navy} backgroundColor={c.card} />
+            {/* Drawn like the staff web app's printed passes (raw token, error correction M), in pure black on white
+                with a four-module quiet zone, so phone screens scan reliably with the web scanner and webcams. */}
+            <QRCode value={pass.claimCode.trim()} size={250} color="#000000" backgroundColor="#FFFFFF" ecl="M" quietZone={30} />
           </View>
+          <View style={{ alignItems: 'center', gap: 2 }}>
+            <Txt variant="caption">{t("STAFF CAN'T SCAN? CODE:", 'DILI MA-SCAN? CODE:')}</Txt>
+            <Txt selectable variant="small" style={{ textAlign: 'center', fontFamily: 'monospace', color: c.navy }}>{pass.claimCode.trim()}</Txt>
+          </View>
+          <Txt variant="small" style={{ textAlign: 'center' }}>
+            {t('Turn your screen brightness up when staff scan.', 'Pasigaa ang screen sa imong phone inig scan sa staff.')}
+          </Txt>
           <Divider dashed />
           <View style={[styles.row, { alignSelf: 'stretch', justifyContent: 'space-between' }]}>
             <View style={{ gap: 2 }}>

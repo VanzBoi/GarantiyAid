@@ -767,6 +767,8 @@ function provider(api = {}, storage = {}) {
       updateProfile: async (token, input) => ({ ...beneficiary(token), ...input }),
       getDocuments: async () => [],
       uploadDocument: async () => document('saved'),
+      // Standalone backend: every account can read its records.
+      isLinked: () => true,
       ...api,
     },
     './session-storage': {
@@ -799,6 +801,29 @@ test('logout discards pending wallet and schedule responses', async () => {
   assert.equal(render().overview, null);
   assert.equal(render().walletLoading, false);
   assert.equal(render().overviewLoading, false);
+});
+
+test('a shared-backend account reads its records only once the barangay office links it', async () => {
+  const calls = [];
+  const render = provider({
+    // The shared staff backend answers these with LINK_REQUIRED until the office links the account.
+    isLinked: (account) => account?.linkStatus === 'LINKED',
+    getBeneficiaryOverview: async (token) => { calls.push('overview'); return overview(token); },
+    getWalletOverview: async (token) => { calls.push('wallet'); return wallet(token); },
+    getNotifications: async () => { calls.push('notifications'); return []; },
+    getBiometrics: async () => { calls.push('biometrics'); return { policy: { version: 'v1.0', retentionUntil: '2027-11-01T00:00:00Z' }, consent: null, profile: null }; },
+  });
+  await render().startSession('owner', { ...beneficiary('owner'), linkStatus: 'PENDING' });
+  assert.deepEqual(calls, [], 'Signing in before the link reads nothing that needs it.');
+  assert.equal(render().accessToken, 'owner');
+  await render().refreshAccount({ ...beneficiary('owner'), linkStatus: 'REJECTED', linkNote: 'Fix your address.' });
+  assert.deepEqual(calls, []);
+  assert.equal(render().beneficiary.linkNote, 'Fix your address.');
+  await render().refreshAccount({ ...beneficiary('owner'), linkStatus: 'LINKED', identityStatus: 'REQUIRED' });
+  assert.deepEqual(calls.sort(), ['biometrics', 'notifications', 'overview', 'wallet'], 'Linking loads the schedule, wallet, notices and consent.');
+  await render().refreshAccount({ ...beneficiary('owner'), linkStatus: 'LINKED', identityStatus: 'MATCHED' });
+  assert.equal(calls.length, 4, 'Later profile updates do not reload everything.');
+  assert.equal(render().beneficiary.identityStatus, 'MATCHED');
 });
 
 test('the latest schedule refresh wins without an older response changing loading or errors', async () => {
@@ -859,7 +884,7 @@ test('Home, schedule and enrollment screens render shared records and honest sta
     'react-native': { StyleSheet: { create: (styles) => styles } },
     'expo-router': { useLocalSearchParams: () => ({ page }) },
     'lucide-react-native': components, '../components': components,
-    '../state': { useDemo: () => state, peso: String }, '../api': {},
+    '../state': { useDemo: () => state, peso: String }, '../api': { isLinked: () => true },
     '../format': loadSource('format.ts', {}), '../theme': { colors: {}, fonts: {} },
   };
   const main = loadSource('screens/main.tsx', mocks);
@@ -1352,7 +1377,7 @@ test('wallet empty history appears only after a successful load', () => {
     'lucide-react-native': components,
     '../components': components,
     '../state': { useDemo: () => state, peso: String, signedPeso: String },
-    '../api': {},
+    '../api': { isLinked: () => true },
     '../format': {},
     '../theme': { colors: {}, fonts: {} },
   });
@@ -1388,7 +1413,7 @@ test('wallet distinguishes physical release evidence, pending verification, miss
     react: { createElement: (type, props, ...children) => ({ type, props, children }), useState: initial => [initial, () => {}] },
     'react-native': { StyleSheet: { create: styles => styles } }, 'expo-router': {},
     'lucide-react-native': components, '../components': components,
-    '../state': { useDemo: () => state, peso, signedPeso }, '../api': {},
+    '../state': { useDemo: () => state, peso, signedPeso }, '../api': { isLinked: () => true },
     '../format': loadSource('format.ts', {}), '../theme': { colors: {}, fonts: {} },
   });
   const expand = node => Array.isArray(node) ? node.map(expand) : node && typeof node === 'object'
@@ -1428,7 +1453,7 @@ test('notification screens render saved records, translations, and honest loadin
     react, 'react-native': { StyleSheet: { create: (styles) => styles } },
     'expo-router': { useLocalSearchParams: () => params },
     'lucide-react-native': components, '../components': components,
-    '../state': { useDemo: () => state, peso: String }, '../api': {},
+    '../state': { useDemo: () => state, peso: String }, '../api': { isLinked: () => true },
     '../format': { formatDateTime: (value) => value }, '../theme': { colors: {}, fonts: {} },
   };
   const source = loadSource('screens/details.tsx', {
@@ -1806,7 +1831,7 @@ test('Home shows what kind of beneficiary the person is, from their saved progra
       react: { createElement: (type, props, ...children) => ({ type, props, children }), useState: (v) => [v, () => {}], useRef: () => ({ current: false }), useEffect: () => {} },
       'react-native': { StyleSheet: { create: (styles) => styles } }, 'expo-router': {},
       'lucide-react-native': components, '../components': components,
-      '../state': { useDemo: () => state, peso: String }, '../api': {},
+      '../state': { useDemo: () => state, peso: String }, '../api': { isLinked: () => true },
       '../format': loadSource('format.ts', {}), '../theme': { colors: {}, fonts: {} },
     });
     const text = JSON.stringify(main.HomeScreen());
@@ -1840,7 +1865,7 @@ test('Home follows the registration request until it is linked, and checks again
       'expo-router': { router: { push: () => {} } },
       'lucide-react-native': components, '../components': components,
       '../state': { useDemo: () => state, peso: String },
-      '../api': { getOfficeLink: async () => { fetched++; return officeLink; } },
+      '../api': { isLinked: () => true, getOfficeLink: async () => { fetched++; return officeLink; } },
       '../format': loadSource('format.ts', {}), '../theme': { colors: {}, fonts: {} },
     });
     const text = JSON.stringify(main.HomeScreen());
@@ -1867,4 +1892,30 @@ test('Home follows the registration request until it is linked, and checks again
   assert.equal(linked.fetched(), 1);
   linked.listeners.forEach((listener) => listener('active'));
   assert.equal(linked.fetched(), 2);
+});
+
+test('My requests names each status and the exact fields, files or selfie staff returned, in EN and BS', () => {
+  const stub = new Proxy({}, { get: (_, key) => String(key) });
+  const requests = loadSource('screens/requests.tsx', {
+    react: { useEffect: () => {}, useRef: () => ({}), useState: (value) => [value, () => {}], useCallback: (fn) => fn },
+    'react-native': { StyleSheet: { create: (styles) => styles }, Image: 'Image', Pressable: 'Pressable', View: 'View' },
+    'expo-router': { router: {}, useFocusEffect: () => {}, useLocalSearchParams: () => ({}) }, 'expo-document-picker': {},
+    'lucide-react-native': stub, '../components': stub, '../birth-date-picker': stub, '../api': {}, '../intake-files': {},
+    './identity': stub, '../state': {}, '../theme': { colors: {} },
+  });
+  const en = (english) => english, bs = (_english, bisaya) => bisaya;
+  const status = (value, t) => { const { label, tone } = requests.intakeStatus(value, t); return { label, tone }; };
+  assert.deepEqual(status('SUBMITTED', en), { label: 'Waiting for review', tone: 'warning' });
+  assert.deepEqual(status('CORRECTION', en), { label: 'Needs correction', tone: 'error' });
+  assert.deepEqual(status('COMPLETED', en), { label: 'Approved', tone: 'success' });
+  assert.equal(requests.intakeStatus('CORRECTION', bs).label, 'Kinahanglan tul-iron');
+  const intake = { files: [
+    { fileId: 'f1', documentType: 'VALID_ID', documentName: null, originalFileName: 'id.jpg' },
+    { fileId: 'f2', documentType: 'OTHER', documentName: 'Death certificate', originalFileName: 'death.pdf' },
+  ] };
+  assert.equal(requests.correctionTargetLabel(intake, 'address', en), 'Address');
+  assert.equal(requests.correctionTargetLabel(intake, 'deathDate', bs), 'Petsa sa kamatayon');
+  assert.equal(requests.correctionTargetLabel(intake, 'selfie', en), 'Live selfie');
+  assert.equal(requests.correctionTargetLabel(intake, 'f1', en), 'Valid ID (id.jpg)');
+  assert.equal(requests.correctionTargetLabel(intake, 'f2', en), 'Death certificate (death.pdf)');
 });

@@ -435,7 +435,8 @@ function AccountAddress() {
     setErrors({ address: !validAddress, barangay: !selectedBarangay });
     if (!validAddress || !selectedBarangay) return;
     setRegistration({ address: address.trim(), barangayId: selectedBarangay.id });
-    flow('program');
+    // On the shared staff backend, staff assign programs; there is nothing to choose at sign-up.
+    flow(IS_SHARED_BACKEND ? 'mobile-number' : 'program');
   };
   return (
     <Page
@@ -554,7 +555,8 @@ function PhoneEntry({ login }: { login: boolean }) {
       );
       return;
     }
-    if (!login) {
+    // The shared staff backend signs beneficiaries in with SMS codes only, so it has no password to create.
+    if (!login && !IS_SHARED_BACKEND) {
       const nextErrors = { password: !meetsPasswordRules(password), confirm: password !== confirm };
       setPasswordErrors(nextErrors);
       if (nextErrors.password || nextErrors.confirm) return;
@@ -655,7 +657,7 @@ function PhoneEntry({ login }: { login: boolean }) {
         <Txt accessibilityRole="header" variant="title" style={{ textAlign: 'center' }}>
           {login
             ? t('Welcome back!', 'Maayong pagbalik!')
-            : t('Your number and password', 'Imong numero ug password')}
+            : IS_SHARED_BACKEND ? t('Your mobile number', 'Imong mobile number') : t('Your number and password', 'Imong numero ug password')}
         </Txt>
         <Txt style={{ color: c.muted, textAlign: 'center', maxWidth: 320 }}>
           {login
@@ -663,10 +665,15 @@ function PhoneEntry({ login }: { login: boolean }) {
                 'Log in to view your schedule or claim your assistance.',
                 'Log in aron makita ang iskedyul o ma-claim ang ayuda.',
               )
-            : t(
-                'You will log in with this number and password. We send a code to confirm the number is yours.',
-                'Kini nga numero ug password ang imong gamiton sa pag-log in. Magpadala mi og code aron makumpirma nga imo ang numero.',
-              )}
+            : IS_SHARED_BACKEND
+              ? t(
+                  'You will log in with a code sent to this number. We send one now to confirm the number is yours.',
+                  'Mag-log in ka gamit ang code nga ipadala niini nga numero. Magpadala mi karon aron makumpirma nga imo ang numero.',
+                )
+              : t(
+                  'You will log in with this number and password. We send a code to confirm the number is yours.',
+                  'Kini nga numero ug password ang imong gamiton sa pag-log in. Magpadala mi og code aron makumpirma nga imo ang numero.',
+                )}
         </Txt>
       </View>
       <Card style={{ gap: 14 }}>
@@ -678,7 +685,7 @@ function PhoneEntry({ login }: { login: boolean }) {
         }}
         error={error}
       />
-      {!login && (
+      {!login && !IS_SHARED_BACKEND && (
         <>
           <PasswordInput
             label={t('Create password', 'Paghimo og password')}
@@ -710,9 +717,11 @@ function PhoneEntry({ login }: { login: boolean }) {
       </Card>
       {login && (
         <>
-          <TextLink onPress={() => router.push('/account/password-login')}>
-            {t('Log in with password instead', 'Log in gamit ang password')}
-          </TextLink>
+          {!IS_SHARED_BACKEND && (
+            <TextLink onPress={() => router.push('/account/password-login')}>
+              {t('Log in with password instead', 'Log in gamit ang password')}
+            </TextLink>
+          )}
           <View style={[styles.row, { gap: 12 }]}>
             <View style={s.rule} />
             <Txt variant="small">{t('OTHER OPTIONS', 'UBANG PAAGI')}</Txt>
@@ -776,6 +785,11 @@ function OTP() {
                 // An existing account keeps its own password; never apply a sign-up draft to it.
                 if (registration.password) setRegistration({ password: '' });
                 router.replace('/(tabs)/home');
+              } else if (IS_SHARED_BACKEND) {
+                // Verifying the code opened the account's link request. Next the guided submission sends the details,
+                // documents (the sign-up ID photo is offered first) and a live selfie for the office to review.
+                await startSession(result.accessToken, result.beneficiary);
+                router.replace('/requests/registration');
               } else {
                 // Save the sign-up details first, so Home opens with the chosen program already shown.
                 let passwordSaved = true;

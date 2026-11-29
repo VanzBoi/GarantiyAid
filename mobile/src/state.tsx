@@ -13,6 +13,7 @@ import {
   giveBiometricConsent,
   revokeBiometricConsent,
   saveAssistantMessages,
+  isLinked,
   type BiometricOverview,
   type BiometricConsentInput,
   type Beneficiary,
@@ -94,6 +95,8 @@ type DemoState = {
   authError: boolean;
   startSession: (token: string, beneficiary: Beneficiary) => Promise<void>;
   restoreSession: () => Promise<void>;
+  /** Applies a newer profile; when the account just became linked, loads the records that needed the link. */
+  refreshAccount: (latest: Beneficiary) => Promise<void>;
   name: string;
   setName: (value: string) => void;
   registration: RegistrationInfo;
@@ -358,6 +361,12 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
       if (version === sessionVersion.current) setBiometricsSaving(false);
     }
   };
+  // Schedule, wallet, notices and consent exist only once the account is linked to a beneficiary record
+  // (always on the standalone backend). Before that the shared staff backend answers them with LINK_REQUIRED.
+  const loadLinkedRecords = async (token: string, version: number, account: Beneficiary) => {
+    if (!isLinked(account)) return;
+    await Promise.all([loadOverview(token, version), loadWallet(token, version), loadNotifications(token, version), loadBiometrics(token, version)]);
+  };
   const restoreSession = async () => {
     const version = ++sessionVersion.current;
     setAuthLoading(true);
@@ -373,7 +382,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
       if (version !== sessionVersion.current) return;
       setAccessToken(token);
       applyBeneficiary(beneficiary);
-      await Promise.all([loadOverview(token, version), loadWallet(token, version), loadNotifications(token, version), loadBiometrics(token, version)]);
+      await loadLinkedRecords(token, version, beneficiary);
     } catch (error) {
       if (version !== sessionVersion.current) return;
       if (error instanceof ApiRequestError && error.status === 401) {
@@ -413,7 +422,14 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     setAuthLoading(false);
     setAuthError(false);
     applyBeneficiary(beneficiary);
-    await Promise.all([loadOverview(token, version), loadWallet(token, version), loadNotifications(token, version), loadBiometrics(token, version)]);
+    await loadLinkedRecords(token, version, beneficiary);
+  };
+  const refreshAccount = async (latest: Beneficiary) => {
+    const version = renderedSessionVersion;
+    if (!accessToken || version !== sessionVersion.current) return;
+    const wasLinked = isLinked(beneficiary);
+    applyBeneficiary(latest);
+    if (!wasLinked && isLinked(latest)) await loadLinkedRecords(accessToken, version, latest);
   };
   return (
     <Context.Provider
@@ -451,6 +467,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
         authError,
         startSession,
         restoreSession,
+        refreshAccount,
         name,
         setName,
         registration,

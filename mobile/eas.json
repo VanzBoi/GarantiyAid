@@ -22,6 +22,17 @@
         "EXPO_PUBLIC_API_URL": "https://backend-production-9a4c012a.up.railway.app",
         "ALLOW_HTTP_API": "1"
       }
+    },
+    "shared-apk": {
+      "distribution": "internal",
+      "channel": "shared-apk",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://api-production-7b41.up.railway.app/api/v1/mobile",
+        "TEST_RUNTIME_VERSION": "shared-apk-1"
+      }
     }
   }
 }

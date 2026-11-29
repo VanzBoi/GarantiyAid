@@ -67,6 +67,8 @@ import { peso, signedPeso, useDemo } from '../state';
 import {
   ApiRequestError,
   getOfficeLink,
+  IS_SHARED_BACKEND,
+  isLinked,
   logout,
   type Beneficiary,
   type BeneficiaryOverview,
@@ -177,13 +179,14 @@ export function HomeScreen() {
     documentsLoading,
     refreshDocuments,
     refreshNotifications,
+    refreshAccount,
     accessToken,
     t,
   } = useDemo();
   // Load saved documents once so Home can remind people who still need to upload an ID.
   useEffect(() => {
-    if (accessToken && documents === null && !documentsLoading) void refreshDocuments();
-  }, [accessToken]);
+    if (accessToken && isLinked(beneficiary) && documents === null && !documentsLoading) void refreshDocuments();
+  }, [accessToken, isLinked(beneficiary)]);
   // The registration request at the barangay office (hidden when that connection is not set up).
   const [officeLink, setOfficeLink] = useState<OfficeLink | null>(null);
   const lastOfficeStatus = useRef<string | null>(null);
@@ -191,6 +194,8 @@ export function HomeScreen() {
     if (!accessToken) return;
     void getOfficeLink(accessToken).then((link) => {
       setOfficeLink(link);
+      // Shared staff backend: a newly linked or approved account loads its schedule, wallet and notices.
+      if (link?.available && link.profile) void refreshAccount?.(link.profile);
       const status = link?.available ? link.status : null;
       // A staff decision is saved as a notification by the server while checking; show it right away,
       // including one made while the app was closed (seen on the first check).
@@ -250,7 +255,8 @@ export function HomeScreen() {
       title: t('Set a password', 'Paghimo og password'),
       subtitle: t('Log in faster without waiting for a code.', 'Mas paspas nga pag-log in nga dili maghulat og code.') });
   }
-  if (documents && !documents.some((item) => ['valid_id', 'senior_citizen_id', 'pwd_id'].includes(item.docType))) {
+  // On the shared staff backend the photo ID is part of the identity check below.
+  if (!IS_SHARED_BACKEND && documents && !documents.some((item) => ['valid_id', 'senior_citizen_id', 'pwd_id'].includes(item.docType))) {
     todos.push({ key: 'id', icon: FileText, tone: 'accent', onPress: () => go('enrollment-documents'),
       title: t('Upload your valid ID', 'I-upload ang imong valid ID'),
       subtitle: t('Staff need it to review your enrollment.', 'Kinahanglan kini sa staff sa pagsusi sa enrollment.') });
@@ -264,9 +270,17 @@ export function HomeScreen() {
       rejected: { tone: 'amber' as const, title: t('Registration: correction needed', 'Rehistro: kinahanglan og pagtul-id'),
         subtitle: t('Read the staff’s reason, then correct and resend.', 'Basaha ang rason sa staff, unya tul-ira ug ipadala pag-usab.') },
     }[officeLink.status];
-    todos.push({ key: 'office', icon: Landmark, tone: office.tone, onPress: () => router.push('/office-link'), title: office.title, subtitle: office.subtitle });
+    todos.push({ key: 'office', icon: Landmark, tone: office.tone, onPress: () => router.push(IS_SHARED_BACKEND ? '/requests' : '/office-link'), title: office.title, subtitle: office.subtitle });
   }
-  if (!faceEnrolled) {
+  if (IS_SHARED_BACKEND && isLinked(beneficiary) && beneficiary?.identityStatus !== 'APPROVED') {
+    const waiting = beneficiary?.identityStatus === 'MATCHED';
+    todos.push({ key: 'identity', icon: ScanFace, tone: beneficiary?.identityStatus === 'CORRECTION' ? 'amber' : 'primary', onPress: () => router.push('/identity'),
+      title: waiting ? t('Identity: waiting for approval', 'Identity: naghulat sa pag-aprobar') : t('Verify your identity', 'I-verify ang imong identity'),
+      subtitle: waiting
+        ? t('An administrator is reviewing your ID.', 'Gisusi sa administrator ang imong ID.')
+        : t('Photo ID and a selfie unlock your QR pass.', 'Ang photo ID ug selfie maoy moabli sa imong QR pass.') });
+  }
+  if (!faceEnrolled && !IS_SHARED_BACKEND) {
     todos.push({ key: 'face', icon: ScanFace, tone: 'primary', onPress: () => flow('consent'),
       title: t('Register your face', 'Irehistro ang imong nawong'),
       subtitle: t('Optional · faster identity check on claiming day.', 'Opsyonal · mas dali nga pag-verify sa adlaw sa claim.') });
@@ -872,10 +886,11 @@ export function ProfileScreen() {
       <SectionHeader title={t('Account', 'Account')} />
       <Card style={{ gap: 0, paddingVertical: 4 }}>
         <MenuRow title={t('Personal information', 'Personal nga impormasyon')} subtitle={t('Names and address', 'Ngalan ug adres')} icon={UserRound} onPress={() => go('edit-profile')} />
-        <MenuRow title={t('Email address', 'Email address')} subtitle={beneficiary?.email ?? t('Add and verify', 'Idugang ug i-verify')} icon={Mail} tone="accent" onPress={() => router.push('/account/email')} />
-        <MenuRow title={t('Change password', 'Usba ang password')} subtitle={beneficiary?.hasPassword ? t('Sign-in security', 'Seguridad sa pagsulod') : t('Set a password', 'Paghimo og password')} icon={KeyRound} onPress={() => router.push('/account/password')} />
+        {!IS_SHARED_BACKEND && <MenuRow title={t('Email address', 'Email address')} subtitle={beneficiary?.email ?? t('Add and verify', 'Idugang ug i-verify')} icon={Mail} tone="accent" onPress={() => router.push('/account/email')} />}
+        {!IS_SHARED_BACKEND && <MenuRow title={t('Change password', 'Usba ang password')} subtitle={beneficiary?.hasPassword ? t('Sign-in security', 'Seguridad sa pagsulod') : t('Set a password', 'Paghimo og password')} icon={KeyRound} onPress={() => router.push('/account/password')} />}
         <MenuRow title={t('Registration status', 'Status sa rehistro')} subtitle={t('Your request at the barangay office', 'Imong request sa barangay office')} icon={Landmark} tone="navy" onPress={() => router.push('/office-link')} />
-        <MenuRow title={t('Face login', 'Face login')} subtitle={t('Log in with your face on this phone', 'Log in gamit ang nawong niini nga phone')} icon={ScanFace} tone="accent" onPress={() => router.push('/face-login-settings')} />
+        {IS_SHARED_BACKEND && <MenuRow title={t('My requests', 'Akong mga request')} subtitle={t('Registration and burial assistance', 'Rehistro ug burial assistance')} icon={FileText} tone="accent" onPress={() => router.push('/requests')} />}
+        {!IS_SHARED_BACKEND && <MenuRow title={t('Face login', 'Face login')} subtitle={t('Log in with your face on this phone', 'Log in gamit ang nawong niini nga phone')} icon={ScanFace} tone="accent" onPress={() => router.push('/face-login-settings')} />}
         <MenuRow title={t('Notification settings', 'Mga setting sa pahibalo')} icon={Bell} tone="amber" onPress={() => go('notification-settings')} />
         <MenuRow title={t('Security & Privacy', 'Seguridad ug Privacy')} icon={ShieldCheck} tone="green" onPress={() => go('security-privacy')} last />
       </Card>
