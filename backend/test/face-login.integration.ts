@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import test from "node:test";
-import { app } from "../src/app.ts";
-import { prisma } from "../src/db.ts";
+// This file runs in its own process: keep verification codes in development mode, whatever .env says,
+// so signing in returns the code to the test and never texts the random test numbers.
+process.env.SMS_PROVIDER = "development";
+const { app } = await import("../src/app.ts");
+const { prisma } = await import("../src/db.ts");
 
 // Real camera frames are tens of kilobytes each; use that size so body limits are exercised.
 const fakeJpeg = () => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), randomBytes(60_000)]).toString("base64");
