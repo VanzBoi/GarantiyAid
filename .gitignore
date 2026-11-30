@@ -1,6 +1,7 @@
 .npm-cache/
 .tmp/
 /shared-backend/
+/shared-frontend/
 .codex-doc-review/
 mobile/node_modules/
 mobile/.expo/

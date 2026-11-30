@@ -1161,6 +1161,10 @@ function DocumentUploads() {
               : t('The upload could not be confirmed. Check your connection and try again.', 'Wala makumpirma ang upload. Susihon ang koneksyon ug sulayi pag-usab.');
   return (
     <>
+      {/* The barangay office system takes program applications from the app; see screens/program-apply. */}
+      {IS_SHARED_BACKEND && !replacing && <Button icon={BookOpen} disabled={busy} onPress={() => router.push('/apply')}>
+        {t('Choose a program and apply', 'Pagpili og programa ug pag-apply')}
+      </Button>}
       <Notice>
         {t(
           'Upload a document requested by your facilitator. PDF, JPEG, or PNG, up to 5 MB. Receiving a file does not approve your enrollment.',

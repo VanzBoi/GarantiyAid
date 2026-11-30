@@ -32,6 +32,9 @@ const SHARED_BACKEND_ROUTES: [method: string, path: RegExp][] = [
   ['POST', /^\/beneficiaries\/me\/(biometric-consents\/[^/]+\/revoke|documents\/[^/]+\/replacement|support\/[^/]+\/messages)$/],
   ['GET', /^\/intakes$/],
   ['POST', /^\/intakes$/],
+  ['GET', /^\/programs$/],
+  ['GET', /^\/program-applications$/],
+  ['POST', /^\/program-applications$/],
 ];
 
 export function isSharedBackendRoute(method: string, path: string) {
@@ -683,10 +686,38 @@ export type BurialDetails = { deceasedName: string; deathDate: string; relations
 /** A document listed in a submission; the file itself is sent in the same order. */
 export type IntakeDocument = { documentType: string; documentName?: string | null; file: PhotoFile | { uri: string; name: string; type: string; blob?: Blob } };
 export type IntakeSubmission =
-  | { kind: 'REGISTRATION'; revision?: number; details: RegistrationDetails; documents: IntakeDocument[]; photoIdIndex: number; selfie: PhotoFile }
+  | { kind: 'REGISTRATION'; revision?: number; details: RegistrationDetails; documents: IntakeDocument[]; photoIdIndex: number; selfie: PhotoFile;
+      /** The program applied for; it goes to enrollment review once the office links the account. */
+      programId?: string }
   | { kind: 'BURIAL'; intakeId: string; revision?: number; details: BurialDetails; documents: IntakeDocument[] };
 
 export const INTAKE_SELFIE_CONSENT_VERSION = 'mobile-intake-selfie-v1';
+
+/** A document a program requires, as the document checklist names it. */
+export type ProgramRequirement = { docType: string; documentName: string | null };
+/** A program accepting applications on the barangay office system. */
+export type OpenProgram = { id: string; code: string; name: string; type: string; description: string | null;
+  applicationEndDate: string | null; requirements: ProgramRequirement[] };
+/**
+ * WAITING_LINK: the office has not linked the account yet. WAITING_DOCUMENTS: `missing` lists what to send.
+ * SUBMITTED: an enrollment staff review (`enrollment`). CLOSED: the program stopped accepting applications first.
+ */
+export type ProgramApplicationStatus = 'WAITING_LINK' | 'WAITING_DOCUMENTS' | 'SUBMITTED' | 'CLOSED';
+export type ProgramApplication = { id: string; status: ProgramApplicationStatus; program: OpenProgram; missing: ProgramRequirement[];
+  enrollment: { status: string; reviewNotes: string | null } | null; createdAt: string; updatedAt: string };
+
+export async function getOpenPrograms(accessToken: string) {
+  return (await request<{ data: { programs: OpenProgram[] } }>('/programs', { headers: auth(accessToken) })).data.programs;
+}
+export async function getProgramApplications(accessToken: string) {
+  return (await request<{ data: { applications: ProgramApplication[] } }>('/program-applications', { headers: auth(accessToken) })).data.applications;
+}
+/** Applies for a program; returns every application with the new one's progress. */
+export async function applyForProgram(accessToken: string, programId: string) {
+  return (await request<{ data: { applications: ProgramApplication[] } }>('/program-applications', {
+    method: 'POST', headers: auth(accessToken), body: JSON.stringify({ programId }),
+  })).data.applications;
+}
 
 export async function getIntakes(accessToken: string) {
   return (await request<{ data: { intakes: Intake[] } }>('/intakes', { headers: auth(accessToken) })).data.intakes;
@@ -706,7 +737,8 @@ export async function submitIntake(accessToken: string, input: IntakeSubmission,
   const submission = input.kind === 'REGISTRATION'
     ? { kind: input.kind, ...(input.revision ? { revision: input.revision } : {}), details: input.details,
         documents: documents.map(({ documentType, documentName }) => ({ documentType, ...(documentName ? { documentName } : {}) })),
-        photoIdIndex: input.photoIdIndex, consentVersion: INTAKE_SELFIE_CONSENT_VERSION, consentGiven: true }
+        photoIdIndex: input.photoIdIndex, consentVersion: INTAKE_SELFIE_CONSENT_VERSION, consentGiven: true,
+        ...(input.programId ? { programId: input.programId } : {}) }
     : { kind: input.kind, intakeId: input.intakeId, ...(input.revision ? { revision: input.revision } : {}), details: input.details,
         documents: documents.map(({ documentType, documentName }) => ({ documentType, ...(documentName ? { documentName } : {}) })) };
   const body = new FormData();

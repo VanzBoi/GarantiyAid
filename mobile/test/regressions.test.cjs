@@ -2054,7 +2054,7 @@ test('My requests names each status and the exact fields, files or selfie staff 
     react: { useEffect: () => {}, useRef: () => ({}), useState: (value) => [value, () => {}], useCallback: (fn) => fn },
     'react-native': { StyleSheet: { create: (styles) => styles }, Image: 'Image', Pressable: 'Pressable', View: 'View' },
     'expo-router': { router: {}, useFocusEffect: () => {}, useLocalSearchParams: () => ({}) }, 'expo-document-picker': {},
-    'lucide-react-native': stub, '../components': stub, '../birth-date-picker': stub, '../api': {}, '../intake-files': {},
+    'lucide-react-native': stub, '../components': stub, '../birth-date-picker': stub, '../api': {}, '../intake-files': {}, './program-apply': { applicationStatus: () => ({ label: '', tone: 'info' }), requirementLabel: () => '' },
     './identity': stub, '../state': {}, '../theme': { colors: {} },
   });
   const en = (english) => english, bs = (_english, bisaya) => bisaya;

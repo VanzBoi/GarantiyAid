@@ -3,16 +3,17 @@ import { Image, Pressable, StyleSheet, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
 import {
-  Camera, Check, CircleAlert, FileText, FolderOpen, HeartHandshake, IdCard, Plus, RefreshCw, ScanFace, Send, Trash2, UserRound,
+  BookOpen, Camera, Check, CircleAlert, FileText, FolderOpen, HeartHandshake, IdCard, Plus, RefreshCw, ScanFace, Send, Trash2, UserRound,
 } from 'lucide-react-native';
 import {
   Badge, Button, Card, Chip, EmptyState, Field, LoadingSkeleton, Notice, Page, ScreenIntro, StepProgress, TextLink, Txt, go,
 } from '../components';
 import { BirthDatePicker } from '../birth-date-picker';
 import {
-  ApiRequestError, IS_SHARED_BACKEND, MAX_DOCUMENT_BYTES, getCurrentBeneficiary, getIntakes, isLinked, newRequestId, submitIntake,
-  type Intake, type IntakeDocument,
+  ApiRequestError, IS_SHARED_BACKEND, MAX_DOCUMENT_BYTES, getCurrentBeneficiary, getIntakes, getOpenPrograms, getProgramApplications, isLinked, newRequestId,
+  submitIntake, type Intake, type IntakeDocument, type OpenProgram, type ProgramApplication, type ProgramRequirement,
 } from '../api';
+import { applicationStatus, requirementLabel } from './program-apply';
 import { clearDraft, listSavedFiles, loadDraft, rememberSentFiles, saveDraft, saveFile, sentFiles, type SavedFile } from '../intake-files';
 import { SelfieCamera } from './identity';
 import { useDemo } from '../state';
@@ -62,6 +63,7 @@ function errorText(cause: unknown, t: Translate) {
   if (!(cause instanceof ApiRequestError)) return t('Something went wrong. Try again.', 'Naay sayop. Sulayi pag-usab.');
   if (cause.code === 'NETWORK_ERROR') return t('The upload stopped. Check your connection and tap Retry.', 'Nahunong ang upload. Susiha ang koneksyon ug i-tap ang Sulayi pag-usab.');
   if (cause.code === 'MOBILE_INTAKE_CHANGED') return t('This request changed at the office. Open My requests to see its latest status.', 'Nausab kini nga request sa opisina. Ablihi ang Akong mga request aron makita ang bag-ong status.');
+  if (cause.code === 'PROGRAM_NOT_ACCEPTING_APPLICATIONS') return t('The program you chose stopped accepting applications. Choose another one or none.', 'Ang programa nga imong gipili wala na modawat og aplikasyon. Pagpili og lain o wala.');
   if (cause.code === 'ID_IMAGE_REQUIRED') return t('Mark a photo of your ID (JPEG or PNG) as your photo ID.', 'Markahi ang litrato sa imong ID (JPEG o PNG) isip imong photo ID.');
   if (cause.status === 413) return t('A file is too large. Use files up to 5 MB.', 'Dako kaayo ang usa ka file. Gamita ang file nga hangtod 5 MB.');
   return cause.message || t('Something went wrong. Try again.', 'Naay sayop. Sulayi pag-usab.');
@@ -214,11 +216,20 @@ async function restoreFiles(intake: Intake): Promise<DocItem[]> {
 
 const fieldError = (flagged: boolean, t: Translate) => flagged ? t('Staff asked you to correct this.', 'Gihangyo sa staff nga tul-iron kini.') : undefined;
 
-// ───────────── Registration: Personal details → Documents and ID → Live selfie → Review and submit ─────────────
+// ───────────── Registration: Personal details → Program → Documents and ID → Live selfie → Review and submit ─────────────
 
 type PersonDraft = { firstName: string; middleName: string; lastName: string; birthDate: string; sex: '' | 'FEMALE' | 'MALE' | 'UNKNOWN'; address: string; sitioPurok: string };
-type RegistrationDraft = { step: number; details: PersonDraft; documents: DocItem[]; photoIdKey: string; consent: boolean };
+type RegistrationDraft = { version?: 2; step: number; details: PersonDraft; documents: DocItem[]; photoIdKey: string; consent: boolean;
+  /** The program applied for with this registration; empty for none. */
+  programId: string; programName: string };
 const REGISTRATION_DRAFT = 'registration';
+
+/** A program requirement as a document type of this form ("OTHER" with its name). */
+const requirementType = (requirement: ProgramRequirement): { documentType: string; documentName?: string } => ({
+  documentType: requirement.docType.toUpperCase(), ...(requirement.documentName ? { documentName: requirement.documentName } : {}) });
+const covers = (items: DocItem[], requirement: ProgramRequirement) => items.some((item) => item.documentType === requirement.docType.toUpperCase()
+  && (!requirement.documentName || item.documentName.trim().toLowerCase() === requirement.documentName.trim().toLowerCase()));
+const requirementName = (requirement: ProgramRequirement, t: Translate) => requirement.documentName || typeLabel(requirement.docType.toUpperCase(), t);
 
 export function RegistrationRequestScreen() {
   const { accessToken, beneficiary, registration, refreshAccount, t } = useDemo();
@@ -229,6 +240,14 @@ export function RegistrationRequestScreen() {
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [missing, setMissing] = useState<Record<string, boolean>>({});
+  const [programs, setPrograms] = useState<OpenProgram[] | null>(null);
+  const [programsError, setProgramsError] = useState(false);
+  const loadPrograms = async () => {
+    if (!accessToken) return;
+    setProgramsError(false);
+    try { setPrograms(await getOpenPrograms(accessToken)); } catch { setProgramsError(true); }
+  };
+  useEffect(() => { void loadPrograms(); }, [accessToken]);
 
   // Prefill: a returned request, else a saved draft, else the sign-up details this app already has.
   useEffect(() => {
@@ -237,19 +256,27 @@ export function RegistrationRequestScreen() {
     void (async () => {
       let current: Intake | null = null;
       try { current = (await getIntakes(accessToken)).find((item) => item.kind === 'REGISTRATION') ?? null; } catch { current = null; }
-      const saved = await loadDraft<RegistrationDraft>(REGISTRATION_DRAFT);
+      let saved = await loadDraft<RegistrationDraft>(REGISTRATION_DRAFT);
+      // Drafts saved before the Program step keep their place one step later.
+      if (saved && saved.version !== 2) saved = { ...saved, version: 2, step: saved.step >= 1 ? saved.step + 1 : saved.step, programId: '', programName: '' };
+      // A returned request keeps the program it was sent with.
+      let chosen = { programId: '', programName: '' };
+      try {
+        const waiting = (await getProgramApplications(accessToken)).find((item) => item.status === 'WAITING_LINK');
+        if (waiting) chosen = { programId: waiting.program.id, programName: waiting.program.name };
+      } catch { /* They can choose it again. */ }
       let next: RegistrationDraft;
       if (current?.status === 'CORRECTION' && !(saved && saved.documents.some((item) => item.previousFileId))) {
         const d = current.details;
         const documents = await restoreFiles(current);
-        next = { step: 0, consent: false, documents, photoIdKey: documents.find((item, index) => current!.files[index]?.isPhotoId)?.key ?? '',
+        next = { version: 2, step: 0, consent: false, ...chosen, documents, photoIdKey: documents.find((item, index) => current!.files[index]?.isPhotoId)?.key ?? '',
           details: { firstName: d.firstName ?? '', middleName: d.middleName ?? '', lastName: d.lastName ?? '', birthDate: d.birthDate ?? '',
             sex: (d.sex as PersonDraft['sex']) ?? '', address: d.address ?? '', sitioPurok: d.sitioPurok ?? '' } };
       } else if (saved) {
         next = saved;
       } else {
         const sex = (beneficiary?.sex ?? registration.sex ?? '').toLowerCase();
-        next = { step: 0, consent: false, documents: [], photoIdKey: '', details: {
+        next = { version: 2, step: 0, consent: false, ...chosen, documents: [], photoIdKey: '', details: {
           firstName: beneficiary?.firstName ?? registration.firstName ?? '', middleName: beneficiary?.middleName ?? registration.middleName ?? '',
           lastName: beneficiary?.lastName ?? registration.lastName ?? '', birthDate: beneficiary?.birthDate ?? registration.birthDate ?? '',
           sex: sex === 'female' ? 'FEMALE' : sex === 'male' ? 'MALE' : sex ? 'UNKNOWN' : '', address: beneficiary?.address ?? registration.address ?? '', sitioPurok: '' } };
@@ -302,7 +329,14 @@ export function RegistrationRequestScreen() {
     return !Object.values(next).some(Boolean);
   };
   const canLeaveDocuments = draft.documents.length > 0 && !!photoId && unreplaced.length === 0;
-  const steps = [t('Personal details', 'Personal nga detalye'), t('Documents and ID', 'Mga dokumento ug ID'), t('Live selfie', 'Live selfie'), t('Review and submit', 'Susiha ug ipadala')];
+  const steps = [t('Personal details', 'Personal nga detalye'), t('Program', 'Programa'), t('Documents and ID', 'Mga dokumento ug ID'), t('Live selfie', 'Live selfie'), t('Review and submit', 'Susiha ug ipadala')];
+  // The chosen program, while it accepts applications, and what it requires.
+  const program = programs?.find((item) => item.id === draft.programId) ?? null;
+  const programGone = !!draft.programId && !!programs && !program;
+  const requirements = program?.requirements ?? [];
+  const defaultSuggestions: { documentType: string; documentName?: string }[] = [{ documentType: 'VALID_ID' }, { documentType: 'BARANGAY_CERTIFICATE' }, { documentType: 'PROOF_OF_RESIDENCY' }, { documentType: 'SENIOR_CITIZEN_ID' }, { documentType: 'PWD_ID' }];
+  const suggestions: { documentType: string; documentName?: string }[] = [...requirements.map(requirementType), ...defaultSuggestions]
+    .filter((item, index, all) => all.findIndex((other) => other.documentType === item.documentType && other.documentName === item.documentName) === index);
 
   const submit = async () => {
     if (!photoId || !selfie) return;
@@ -316,6 +350,7 @@ export function RegistrationRequestScreen() {
         details: { firstName: d.firstName.trim(), middleName: d.middleName.trim() || null, lastName: d.lastName.trim(), birthDate: d.birthDate,
           sex: d.sex || 'UNKNOWN', address: d.address.trim(), sitioPurok: d.sitioPurok.trim() || null, barangayId: beneficiary.barangayId },
         documents, photoIdIndex: draft.documents.indexOf(photoId), selfie: { uri: selfie, name: 'selfie.jpg', type: 'image/jpeg' },
+        ...(program ? { programId: program.id } : {}),
       }, setProgress);
       await rememberSentFiles(sent.intakeId, sent.files.map((file, index) => ({ fileId: file.fileId, savedId: draft.documents[index].savedId })));
       await clearDraft(REGISTRATION_DRAFT);
@@ -334,9 +369,10 @@ export function RegistrationRequestScreen() {
   const footer = (
     <View style={{ gap: 8 }}>
       {draft.step === 0 ? <Button onPress={() => { if (validDetails()) set({ step: 1 }); }}>{t('Continue', 'Padayon')}</Button> : null}
-      {draft.step === 1 ? <Button disabled={!canLeaveDocuments} onPress={() => set({ step: 2 })}>{t('Continue', 'Padayon')}</Button> : null}
-      {draft.step === 2 ? <Button disabled={!selfie || !draft.consent} onPress={() => set({ step: 3 })}>{t('Continue', 'Padayon')}</Button> : null}
-      {draft.step === 3 ? (
+      {draft.step === 1 ? <Button disabled={programGone || (!programs && !programsError)} onPress={() => set({ step: 2 })}>{t('Continue', 'Padayon')}</Button> : null}
+      {draft.step === 2 ? <Button disabled={!canLeaveDocuments} onPress={() => set({ step: 3 })}>{t('Continue', 'Padayon')}</Button> : null}
+      {draft.step === 3 ? <Button disabled={!selfie || !draft.consent} onPress={() => set({ step: 4 })}>{t('Continue', 'Padayon')}</Button> : null}
+      {draft.step === 4 ? (
         progress !== null ? <UploadProgress fraction={progress} t={t} />
           : <Button icon={error ? RefreshCw : Send} onPress={() => void submit()}>{error ? t('Retry', 'Sulayi pag-usab') : intake?.status === 'CORRECTION' ? t('Resubmit request', 'Ipadala pag-usab ang request') : t('Submit request', 'Ipadala ang request')}</Button>
       ) : null}
@@ -346,7 +382,7 @@ export function RegistrationRequestScreen() {
 
   return (
     <Page title={title} footer={footer}>
-      <StepProgress step={draft.step + 1} total={4} label={steps[draft.step]} />
+      <StepProgress step={draft.step + 1} total={steps.length} label={steps[draft.step]} />
       {intake?.status === 'CORRECTION' ? (
         <Notice tone="warning">{t('Staff returned your registration: ', 'Gibalik sa staff ang imong rehistro: ')}{intake.correction?.note ?? ''}</Notice>
       ) : null}
@@ -377,17 +413,66 @@ export function RegistrationRequestScreen() {
 
       {draft.step === 1 ? (
         <>
+          <Txt variant="small">{t(
+            'Choose the assistance program you are applying for. When the office links your account and every required document is on your record, your application goes to staff for review.',
+            'Pilia ang programa sa ayuda nga imong gi-apply-an. Inig link sa opisina sa imong account ug kompleto ang gikinahanglang dokumento, mosulod ang imong aplikasyon sa staff para sa pagsusi.')}</Txt>
+          {programsError ? <><Notice tone="error">{t('Programs could not be loaded. You can continue without one and apply later from Documents.', 'Wala ma-load ang mga programa. Makapadayon ka bisan wala, ug mag-apply unya gikan sa Documents.')}</Notice>
+            <Button variant="outline" onPress={() => void loadPrograms()}>{t('Try again', 'Sulayi pag-usab')}</Button></> : null}
+          {!programs && !programsError ? <LoadingSkeleton label={t('Loading programs…', 'Gi-load ang mga programa…')} lines={3} /> : null}
+          {programGone ? <Notice tone="warning">{t(`${draft.programName} is no longer accepting applications. Choose another program or none.`, `Ang ${draft.programName} wala na modawat og aplikasyon. Pagpili og laing programa o wala.`)}</Notice> : null}
+          {programs ? (
+            <View accessibilityRole="radiogroup" style={{ gap: 10 }}>
+              {[null, ...programs].map((option) => {
+                const selected = option ? draft.programId === option.id : !draft.programId || programGone;
+                return (
+                  <Pressable key={option?.id ?? 'none'} accessibilityRole="radio" accessibilityState={{ checked: selected }}
+                    onPress={() => set({ programId: option?.id ?? '', programName: option?.name ?? '' })}>
+                    <Card style={{ gap: 6, ...(selected ? s.chosen : {}) }}>
+                      <View style={s.row}>
+                        <View style={[s.radio, selected && s.radioOn]}>{selected ? <Check size={14} color={c.onPrimary} /> : null}</View>
+                        <Txt variant="label" style={{ flex: 1 }}>{option ? option.name : t('No program yet', 'Wala pay programa')}</Txt>
+                      </View>
+                      {option?.description ? <Txt variant="small">{option.description}</Txt> : null}
+                      <Txt variant="small">{!option ? t('Register only. You can apply later from Documents.', 'Rehistro lang. Makaapply ka unya gikan sa Documents.')
+                        : option.requirements.length ? `${t('Needs', 'Kinahanglan')}: ${option.requirements.map((item) => requirementName(item, t)).join(', ')}`
+                          : t('No documents required.', 'Walay gikinahanglang dokumento.')}</Txt>
+                    </Card>
+                  </Pressable>
+                );
+              })}
+              {programs.length === 0 ? <Notice>{t('No program is accepting applications right now. You can apply later from Documents.', 'Walay programa nga nagdawat og aplikasyon karon. Makaapply ka unya gikan sa Documents.')}</Notice> : null}
+            </View>
+          ) : null}
+        </>
+      ) : null}
+
+      {draft.step === 2 ? (
+        <>
+          {program && requirements.length ? (
+            <Card style={{ gap: 8 }}>
+              <View style={s.row}><BookOpen size={18} color={c.primary} /><Txt variant="label" style={{ flex: 1 }}>{t(`Required for ${program.name}`, `Gikinahanglan sa ${program.name}`)}</Txt></View>
+              {requirements.map((requirement) => {
+                const have = covers(draft.documents, requirement);
+                return <View key={`${requirement.docType}:${requirement.documentName ?? ''}`} style={s.row}>
+                  {have ? <Check size={16} color={c.green} /> : <CircleAlert size={16} color={c.muted} />}
+                  <Txt variant="small" style={{ flex: 1 }}>{requirementName(requirement, t)}</Txt>
+                </View>;
+              })}
+              {requirements.some((requirement) => !covers(draft.documents, requirement))
+                ? <Txt variant="small">{t('You can also send missing documents from the app after the office links your account.', 'Makapadala ka pud sa kulang nga dokumento gikan sa app human i-link sa opisina ang imong account.')}</Txt> : null}
+            </Card>
+          ) : null}
           <Txt variant="small">{t('Add your photo ID and any documents your barangay asked for. Mark the photo of your ID that shows your face.', 'Idugang ang imong photo ID ug ang mga dokumento nga gipangayo sa barangay. Markahi ang litrato sa ID nga makita ang imong nawong.')}</Txt>
           {lostFiles ? <Notice tone="warning">{t('Some files from your first submission are not on this phone. Add them again before resubmitting.', 'Ang ubang file sa una nimong pagpadala wala niini nga phone. Idugang kini pag-usab sa dili pa ipadala.')}</Notice> : null}
           <DocumentsEditor t={t} items={draft.documents} onChange={(documents) => set({ documents, photoIdKey: documents.some((item) => item.key === draft.photoIdKey) ? draft.photoIdKey : '' })}
             photoIdKey={draft.photoIdKey} onPhotoId={(key) => set({ photoIdKey: key })} cameraPhoto={registration.idPhoto}
-            suggestions={[{ documentType: 'VALID_ID' }, { documentType: 'BARANGAY_CERTIFICATE' }, { documentType: 'PROOF_OF_RESIDENCY' }, { documentType: 'SENIOR_CITIZEN_ID' }, { documentType: 'PWD_ID' }]} />
+            suggestions={suggestions} />
           {!photoId ? <Notice>{t('Mark one JPEG or PNG photo of your ID as the photo ID.', 'Markahi ang usa ka JPEG o PNG nga litrato sa ID isip photo ID.')}</Notice> : null}
           {unreplaced.length ? <Notice tone="error">{t('Replace the files marked by staff to continue.', 'Ilisi ang mga file nga gimarkahan sa staff aron makapadayon.')}</Notice> : null}
         </>
       ) : null}
 
-      {draft.step === 2 ? (
+      {draft.step === 3 ? (
         <>
           {targets.has('selfie') ? <Notice tone="error">{t('Staff asked you to take a new selfie.', 'Gihangyo sa staff nga mokuha ka og bag-ong selfie.')}</Notice> : null}
           <Card style={{ gap: 10 }}>
@@ -408,7 +493,7 @@ export function RegistrationRequestScreen() {
         </>
       ) : null}
 
-      {draft.step === 3 ? (
+      {draft.step === 4 ? (
         <>
           <Card style={{ gap: 8 }}>
             <View style={s.row}><UserRound size={18} color={c.primary} /><Txt variant="label" style={{ flex: 1 }}>{t('Personal details', 'Personal nga detalye')}</Txt><TextLink onPress={() => set({ step: 0 })}>{t('Edit', 'Usba')}</TextLink></View>
@@ -417,12 +502,16 @@ export function RegistrationRequestScreen() {
             <Txt variant="small">{[d.address, d.sitioPurok].filter(Boolean).join(', ')}</Txt>
           </Card>
           <Card style={{ gap: 8 }}>
-            <View style={s.row}><IdCard size={18} color={c.primary} /><Txt variant="label" style={{ flex: 1 }}>{t('Documents and ID', 'Mga dokumento ug ID')}</Txt><TextLink onPress={() => set({ step: 1 })}>{t('Edit', 'Usba')}</TextLink></View>
+            <View style={s.row}><IdCard size={18} color={c.primary} /><Txt variant="label" style={{ flex: 1 }}>{t('Documents and ID', 'Mga dokumento ug ID')}</Txt><TextLink onPress={() => set({ step: 2 })}>{t('Edit', 'Usba')}</TextLink></View>
             {draft.documents.map((item) => <Txt key={item.key} variant="small">• {item.documentName || typeLabel(item.documentType, t)}{item.key === draft.photoIdKey ? t(' (photo ID)', ' (photo ID)') : ''}</Txt>)}
           </Card>
           <Card style={{ gap: 8 }}>
-            <View style={s.row}><ScanFace size={18} color={c.primary} /><Txt variant="label" style={{ flex: 1 }}>{t('Live selfie', 'Live selfie')}</Txt><TextLink onPress={() => set({ step: 2 })}>{t('Retake', 'Kuhai pag-usab')}</TextLink></View>
+            <View style={s.row}><ScanFace size={18} color={c.primary} /><Txt variant="label" style={{ flex: 1 }}>{t('Live selfie', 'Live selfie')}</Txt><TextLink onPress={() => set({ step: 3 })}>{t('Retake', 'Kuhai pag-usab')}</TextLink></View>
             <Txt variant="small">{t('Captured with your consent.', 'Gikuha uban sa imong pagtugot.')}</Txt>
+          </Card>
+          <Card style={{ gap: 8 }}>
+            <View style={s.row}><BookOpen size={18} color={c.primary} /><Txt variant="label" style={{ flex: 1 }}>{t('Program', 'Programa')}</Txt><TextLink onPress={() => set({ step: 1 })}>{t('Edit', 'Usba')}</TextLink></View>
+            <Txt variant="small">{program ? program.name : t('No program yet', 'Wala pay programa')}</Txt>
           </Card>
           {error ? <Notice tone="error">{error}</Notice> : null}
         </>
@@ -547,12 +636,15 @@ export function BurialRequestScreen() {
 export function RequestsScreen() {
   const { accessToken, beneficiary, t } = useDemo();
   const [intakes, setIntakes] = useState<Intake[] | null>(null);
+  const [applications, setApplications] = useState<ProgramApplication[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const load = async () => {
     if (!accessToken) return;
     setLoading(true);
     setError('');
+    // Program applications are shown when they load; the requests list does not wait on them.
+    void getProgramApplications(accessToken).then(setApplications, () => {});
     try { setIntakes(await getIntakes(accessToken)); }
     catch (cause) { setError(errorText(cause, t)); }
     finally { setLoading(false); }
@@ -611,6 +703,28 @@ export function RequestsScreen() {
           </Card>
         );
       })}
+      {applications.map((application) => {
+        const status = applicationStatus(application, t);
+        return (
+          <Card key={application.id} style={{ gap: 10, ...(application.status === 'WAITING_DOCUMENTS' ? s.flagged : {}) }}>
+            <View style={s.row}>
+              <BookOpen size={22} color={c.primary} />
+              <View style={{ flex: 1 }}>
+                <Txt variant="label">{application.program.name}</Txt>
+                <Txt variant="small">{t('Program application', 'Aplikasyon sa programa')}</Txt>
+              </View>
+              <Badge tone={status.tone}>{status.label}</Badge>
+            </View>
+            {application.status === 'WAITING_DOCUMENTS' ? (
+              <>
+                <Txt variant="small">{t('Missing: ', 'Kulang: ')}{application.missing.map((item) => requirementLabel(item, t)).join(', ')}</Txt>
+                <Button onPress={() => router.push('/apply')}>{t('Send the documents', 'Ipadala ang mga dokumento')}</Button>
+              </>
+            ) : null}
+          </Card>
+        );
+      })}
+      <Button icon={BookOpen} variant="outline" onPress={() => router.push('/apply')}>{t('Apply for a program', 'Pag-apply og programa')}</Button>
       <Button icon={HeartHandshake} variant="outline" onPress={() => router.push('/requests/burial')}>{t('New burial assistance request', 'Bag-ong request sa burial assistance')}</Button>
       <Button icon={RefreshCw} variant="ghost" loading={loading} onPress={() => void load()}>{t('Refresh', 'I-refresh')}</Button>
     </Page>
@@ -629,5 +743,8 @@ const s = StyleSheet.create({
   check: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 4 },
   box: { width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: c.primary, alignItems: 'center', justifyContent: 'center' },
   boxOn: { backgroundColor: c.primary },
+  radio: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: c.primary, alignItems: 'center', justifyContent: 'center' },
+  radioOn: { backgroundColor: c.primary },
+  chosen: { borderColor: c.primary, backgroundColor: c.primarySoft },
   selfie: { width: 140, height: 180, borderRadius: 16 },
 });

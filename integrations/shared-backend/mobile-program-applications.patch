@@ -1,0 +1,499 @@
+diff --git a/prisma/migrations/20261201010000_mobile_program_applications/migration.sql b/prisma/migrations/20261201010000_mobile_program_applications/migration.sql
+new file mode 100644
+index 0000000..c37bfcd
+--- /dev/null
++++ b/prisma/migrations/20261201010000_mobile_program_applications/migration.sql
+@@ -0,0 +1,26 @@
++-- Beneficiaries can apply for a program from the mobile app; such enrollments have no staff submitter.
++ALTER TABLE "enrollments" ALTER COLUMN "submitted_by" DROP NOT NULL;
++ALTER TABLE "enrollments" ADD COLUMN "source" VARCHAR(20) NOT NULL DEFAULT 'STAFF';
++-- Staff submissions always name the submitter; a mobile one may gain a staff submitter when staff resubmit it.
++ALTER TABLE "enrollments" ADD CONSTRAINT "enrollments_source_check"
++  CHECK ("source" IN ('STAFF', 'MOBILE') AND ("source" = 'MOBILE' OR "submitted_by" IS NOT NULL));
++
++CREATE TABLE "mobile_program_applications" (
++    "application_id" UUID NOT NULL,
++    "account_id" UUID NOT NULL,
++    "program_id" UUID NOT NULL,
++    "status" VARCHAR(20) NOT NULL DEFAULT 'WAITING_LINK',
++    "enrollment_id" UUID,
++    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
++    "updated_at" TIMESTAMPTZ(6) NOT NULL,
++    CONSTRAINT "mobile_program_applications_pkey" PRIMARY KEY ("application_id"),
++    CONSTRAINT "mobile_program_applications_status_check" CHECK ("status" IN ('WAITING_LINK', 'WAITING_DOCUMENTS', 'SUBMITTED', 'CLOSED'))
++);
++
++CREATE UNIQUE INDEX "mobile_program_applications_enrollment_id_key" ON "mobile_program_applications"("enrollment_id");
++CREATE UNIQUE INDEX "mobile_program_applications_account_id_program_id_key" ON "mobile_program_applications"("account_id", "program_id");
++CREATE INDEX "mobile_program_applications_status_idx" ON "mobile_program_applications"("status");
++
++ALTER TABLE "mobile_program_applications" ADD CONSTRAINT "mobile_program_applications_account_id_fkey" FOREIGN KEY ("account_id") REFERENCES "mobile_beneficiary_accounts"("account_id") ON DELETE RESTRICT ON UPDATE CASCADE;
++ALTER TABLE "mobile_program_applications" ADD CONSTRAINT "mobile_program_applications_program_id_fkey" FOREIGN KEY ("program_id") REFERENCES "programs"("program_id") ON DELETE RESTRICT ON UPDATE CASCADE;
++ALTER TABLE "mobile_program_applications" ADD CONSTRAINT "mobile_program_applications_enrollment_id_fkey" FOREIGN KEY ("enrollment_id") REFERENCES "enrollments"("enrollment_id") ON DELETE RESTRICT ON UPDATE CASCADE;
+diff --git a/prisma/schema.prisma b/prisma/schema.prisma
+index b250619..2c31bbd 100644
+--- a/prisma/schema.prisma
++++ b/prisma/schema.prisma
+@@ -455,6 +455,7 @@ model Program {
+   criteria      ProgramCriterion[]
+   enrollments   Enrollment[]
+   distributions Distribution[]
++  mobileApplications MobileProgramApplication[]
+ 
+   @@index([status])
+   @@map("programs")
+@@ -570,6 +571,7 @@ model BeneficiaryMobileSession {
+ 
+ model MobileBeneficiaryAccount {
+   intakes MobileIntake[]
++  programApplications MobileProgramApplication[]
+   phoneLogin BeneficiaryMobileAccount?
+   identityStatus String @default("REQUIRED") @map("identity_status") @db.VarChar(30)
+   identityDocumentId String? @map("identity_document_id") @db.Uuid
+@@ -623,11 +625,34 @@ model MobileIntake {
+   @@map("mobile_intakes")
+ }
+ 
++/// A program a beneficiary chose in the mobile app. It becomes a PENDING enrollment by itself once the account is
++/// linked and every required document is on the beneficiary record; staff still review and approve that enrollment.
++model MobileProgramApplication {
++  applicationId String    @id @default(uuid()) @map("application_id") @db.Uuid
++  accountId     String    @map("account_id") @db.Uuid
++  programId     String    @map("program_id") @db.Uuid
++  /// WAITING_LINK, WAITING_DOCUMENTS, SUBMITTED or CLOSED (the program stopped accepting applications first).
++  status        String    @default("WAITING_LINK") @db.VarChar(20)
++  enrollmentId  String?   @unique @map("enrollment_id") @db.Uuid
++  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
++  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
++
++  account    MobileBeneficiaryAccount @relation(fields: [accountId], references: [accountId], onDelete: Restrict)
++  program    Program                  @relation(fields: [programId], references: [programId], onDelete: Restrict)
++  enrollment Enrollment?              @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Restrict)
++
++  @@unique([accountId, programId])
++  @@index([status])
++  @@map("mobile_program_applications")
++}
++
+ model Enrollment {
+   enrollmentId        String           @id @default(uuid()) @map("enrollment_id") @db.Uuid
+   beneficiaryId       String           @map("beneficiary_id") @db.Uuid
+   programId           String           @map("program_id") @db.Uuid
+-  submittedById       String           @map("submitted_by") @db.Uuid
++  /// Null when the beneficiary applied from the mobile app (source MOBILE).
++  submittedById       String?          @map("submitted_by") @db.Uuid
++  source              String           @default("STAFF") @db.VarChar(20)
+   enrollmentDate      DateTime         @default(now()) @map("enrollment_date") @db.Date
+   status              EnrollmentStatus @default(PENDING)
+   reviewedById        String?          @map("reviewed_by") @db.Uuid
+@@ -639,7 +664,8 @@ model Enrollment {
+ 
+   beneficiary Beneficiary              @relation(fields: [beneficiaryId], references: [beneficiaryId])
+   program     Program                  @relation(fields: [programId], references: [programId])
+-  submittedBy User                     @relation("EnrollmentSubmitter", fields: [submittedById], references: [userId])
++  submittedBy User?                    @relation("EnrollmentSubmitter", fields: [submittedById], references: [userId])
++  mobileApplication MobileProgramApplication?
+   reviewedBy  User?                    @relation("EnrollmentReviewer", fields: [reviewedById], references: [userId])
+   allocations DistributionAllocation[]
+ 
+diff --git a/src/modules/beneficiaries/mobileAccount.routes.js b/src/modules/beneficiaries/mobileAccount.routes.js
+index b3a0317..5e7afa0 100644
+--- a/src/modules/beneficiaries/mobileAccount.routes.js
++++ b/src/modules/beneficiaries/mobileAccount.routes.js
+@@ -15,6 +15,7 @@ import { beneficiaryAccessScope, BENEFICIARY_CREATE_ROLES } from "./beneficiary.
+ import { assertNoPotentialDuplicateBeneficiary, beneficiarySelect, createBeneficiaryRecord } from "./beneficiary.service.js";
+ import { createBeneficiarySchema } from "./beneficiary.schemas.js";
+ import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
++import { advanceProgramApplications, notifyEnrollmentReviewers } from "../mobile/mobileProgram.service.js";
+ import { assertIntakeMatch, burialIntakeDecisionSchema, compareIntakeFace, completeRegistrationIntake, finishIntake, getStaffIntake, intakeCorrectionSchema, intakeDetailsSelect, intakeStaffScope, intakeToResponse, readIntakeSelfie, reviewBurialIntake } from "../mobile/mobileIntake.service.js";
+ 
+ const requestSchema = createBeneficiarySchema.pick({ firstName: true, middleName: true, lastName: true, birthDate: true }).extend({
+@@ -38,8 +39,12 @@ const accountSelect = {
+   accountId: true, status: true, revision: true, firstName: true, middleName: true, lastName: true,
+   birthDate: true, barangayId: true, beneficiaryId: true, reviewNote: true, reviewedAt: true, createdAt: true,
+ };
++// The programs the applicant chose in the app, so staff see what the link will send to enrollment review.
++const programApplicationSelect = { orderBy: { createdAt: "asc" }, select: { applicationId: true, status: true, enrollmentId: true, createdAt: true,
++  program: { select: { programId: true, programCode: true, programName: true, requiredDocumentTypes: true, otherRequiredDocumentNames: true, otherRequiredDocumentName: true } },
++  enrollment: { select: { status: true } } } };
+ const staffAccountSelect = { ...accountSelect, identityStatus: true, identityNote: true, identityDocumentId: true, beneficiary: { select: beneficiarySelect },
+-  intakes: { where: { kind: "REGISTRATION" }, select: { intakeId: true, status: true, submittedAt: true } } };
++  intakes: { where: { kind: "REGISTRATION" }, select: { intakeId: true, status: true, submittedAt: true } }, programApplications: programApplicationSelect };
+ const conflict = () => new AppError(409, "MOBILE_LINK_CONFLICT", "This request or beneficiary link has changed. Refresh the requests before continuing.");
+ 
+ export const mobileAccountRoutes = Router();
+@@ -140,7 +145,7 @@ staffMobileAccountRoutes.get("/intakes", validateQuery(listSchema), asyncHandler
+ }));
+ 
+ staffMobileAccountRoutes.get("/intakes/:intakeId", validateParams(intakeParams), asyncHandler(async (req, res) => {
+-  const { account, ...intake } = await getStaffIntake(req.validatedParams.intakeId, req.staffUser, { ...intakeDetailsSelect, account: { select: accountSelect } });
++  const { account, ...intake } = await getStaffIntake(req.validatedParams.intakeId, req.staffUser, { ...intakeDetailsSelect, account: { select: { ...accountSelect, programApplications: programApplicationSelect } } });
+   res.json({ success: true, data: { intake: { ...intakeToResponse(intake, true), account } } });
+ }));
+ 
+@@ -188,6 +193,7 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
+   const scope = beneficiaryAccessScope(req.staffUser);
+   const ipAddress = clientIpAddress(req);
+   try {
++    let enrollmentsCreated = [];
+     const account = await prisma.$transaction(async tx => {
+       let { beneficiaryId } = req.validatedBody;
+       const existing = await tx.mobileBeneficiaryAccount.findFirst({ where: { accountId, ...scope }, select: {
+@@ -226,12 +232,16 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
+       if (updated.count !== 1) throw conflict();
+       if (intake && linking) await completeRegistrationIntake(tx, intake, beneficiaryId);
+       if (intake && !linking) await finishIntake(tx, intake, "CORRECTION", { note: decision === "RECOVERY" ? "Contact the barangay office for account recovery." : note, targets: targets ?? [] });
++      // With the documents now on the record, programs chosen in the app with every requirement go to enrollment review;
++      // the others wait for the missing documents, which the beneficiary can send from the app.
++      if (linking) enrollmentsCreated = await advanceProgramApplications(tx, accountId);
+       await tx.auditLog.create({ data: {
+         userId: req.auth.userId, action: linking ? "MOBILE_ACCOUNT_LINKED" : decision === "RECOVERY" ? "MOBILE_ACCOUNT_RECOVERY_REFERRED" : "MOBILE_LINK_REJECTED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
+         ipAddress, details: { beneficiaryId: beneficiaryId ?? null, revision: revision + 1, note },
+       } });
+       return tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId }, select: accountSelect });
+     }, { isolationLevel: "Serializable" });
++    await notifyEnrollmentReviewers(enrollmentsCreated);
+     res.json({ success: true, data: { account } });
+   } catch (error) {
+     if (error.code === "P2034") throw conflict();
+diff --git a/src/modules/enrollments/enrollment.service.js b/src/modules/enrollments/enrollment.service.js
+index b247ba7..3dcf84d 100644
+--- a/src/modules/enrollments/enrollment.service.js
++++ b/src/modules/enrollments/enrollment.service.js
+@@ -17,6 +17,7 @@ export const enrollmentSelect = {
+   beneficiaryId: true,
+   programId: true,
+   submittedById: true,
++  source: true,
+   enrollmentDate: true,
+   status: true,
+   reviewedById: true,
+@@ -78,7 +79,8 @@ export async function getEnrollmentOrThrow(enrollmentId, staffUser, database = p
+   return enrollment;
+ }
+ 
+-export function assertRequiredDocuments(program, documents, { acceptedOnly = false } = {}) {
++/** The program's required document types (and named OTHER documents) not yet on the beneficiary record. */
++export function missingRequiredDocuments(program, documents, { acceptedOnly = false } = {}) {
+   const allowedReviewStatuses = acceptedOnly
+     ? new Set(["ACCEPTED"])
+     : new Set(["SUBMITTED", "ACCEPTED"]);
+@@ -91,6 +93,11 @@ export function assertRequiredDocuments(program, documents, { acceptedOnly = fal
+   const missingDocumentTypes = program.requiredDocumentTypes.filter(
+     documentType => documentType === "OTHER" && names.length ? missingOtherDocumentNames.length > 0 : !available.some(document => document.documentType === documentType),
+   );
++  return { missingDocumentTypes, missingOtherDocumentNames };
++}
++
++export function assertRequiredDocuments(program, documents, { acceptedOnly = false } = {}) {
++  const { missingDocumentTypes, missingOtherDocumentNames } = missingRequiredDocuments(program, documents, { acceptedOnly });
+ 
+   if (missingDocumentTypes.length > 0) {
+     throw new AppError(
+diff --git a/src/modules/mobile/mobile.routes.js b/src/modules/mobile/mobile.routes.js
+index b1224f7..bc50a84 100644
+--- a/src/modules/mobile/mobile.routes.js
++++ b/src/modules/mobile/mobile.routes.js
+@@ -26,6 +26,7 @@ import { uploadBiometricCapture } from "../biometrics/biometric.upload.js";
+ import { submitIdentity } from "./mobileIdentity.service.js";
+ import { uploadMobileIntakeFiles } from "../documents/beneficiaryDocument.upload.js";
+ import { listOwnedIntakes, submitMobileIntake } from "./mobileIntake.service.js";
++import { applyForProgram, listOpenPrograms, listProgramApplications } from "./mobileProgram.service.js";
+ 
+ const mobileRoutes = Router();
+ mobileRoutes.use((_req,res,next) => { res.set("Cache-Control","private, no-store"); next(); });
+@@ -48,7 +49,7 @@ mobileRoutes.post("/auth/otp/verify", mobileAuthenticationRateLimiter, validateB
+   res.json({ success: true, data: await verifyMobileOtp(req.validatedBody) });
+ }));
+ 
+-mobileRoutes.use(["/beneficiaries/me", "/auth/logout", "/intakes"], asyncHandler(async (req, _res, next) => {
++mobileRoutes.use(["/beneficiaries/me", "/auth/logout", "/intakes", "/programs", "/program-applications"], asyncHandler(async (req, _res, next) => {
+   req.mobileSession = await authenticateMobile(req.get("authorization"));
+   next();
+ }));
+@@ -58,6 +59,16 @@ mobileRoutes.get("/intakes", asyncHandler(async (req, res) => {
+ mobileRoutes.post("/intakes", biometricRateLimiter, uploadMobileIntakeFiles, asyncHandler(async (req, res) => {
+   res.json({ success: true, data: { intake: await submitMobileIntake(req.mobileSession, req.body?.submission, req.files) } });
+ }));
++// Programs open for applications, and the ones this account chose. Available before the link, for the registration request.
++mobileRoutes.get("/programs", asyncHandler(async (_req, res) => {
++  res.set("Cache-Control", "private, no-store").json({ success: true, data: { programs: await listOpenPrograms() } });
++}));
++mobileRoutes.get("/program-applications", asyncHandler(async (req, res) => {
++  res.set("Cache-Control", "private, no-store").json({ success: true, data: { applications: await listProgramApplications(req.mobileSession) } });
++}));
++mobileRoutes.post("/program-applications", validateBody(z.object({ programId: z.uuid() }).strict()), asyncHandler(async (req, res) => {
++  res.status(201).set("Cache-Control", "private, no-store").json({ success: true, data: { applications: await applyForProgram(req.mobileSession, req.validatedBody.programId) } });
++}));
+ mobileRoutes.get("/beneficiaries/me", (req, res) => {
+   res.json({ success: true, data: mobileProfile(req.mobileSession.account) });
+ });
+diff --git a/src/modules/mobile/mobileDocuments.controller.js b/src/modules/mobile/mobileDocuments.controller.js
+index c4db441..9140a05 100644
+--- a/src/modules/mobile/mobileDocuments.controller.js
++++ b/src/modules/mobile/mobileDocuments.controller.js
+@@ -5,6 +5,7 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
+ import { prepareUploadedDocument, removeUploadedFile } from "../documents/beneficiaryDocument.controller.js";
+ import { assertBeneficiaryDocumentReplacementTransition, resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
+ import { lockMobileSession } from "./mobile.service.js";
++import { advanceProgramApplications, notifyEnrollmentReviewers, programRequirements } from "./mobileProgram.service.js";
+ 
+ // Only beneficiary-facing metadata; never expose file paths, hashes, or staff identities.
+ const mobileDocumentSelect = {
+@@ -31,13 +32,8 @@ export const listMobileDocumentRequirements = asyncHandler(async (req, res) => {
+     const programs = await tx.program.findMany({ where, select: { programId: true, programCode: true, programName: true,
+       status: true, requiredDocumentTypes: true, otherRequiredDocumentNames: true, otherRequiredDocumentName: true },
+       orderBy: [{ programName: "asc" }, { programId: "asc" }], skip: (page - 1) * pageSize, take: pageSize });
+-    return { programs: programs.map(program => {
+-      const names = program.otherRequiredDocumentNames.length ? program.otherRequiredDocumentNames
+-        : program.otherRequiredDocumentName ? [program.otherRequiredDocumentName] : [];
+-      return { id: program.programId, code: program.programCode, name: program.programName, status: program.status.toLowerCase(),
+-        requirements: program.requiredDocumentTypes.flatMap(type => type === "OTHER" && names.length
+-          ? names.map(documentName => ({ docType: "other", documentName })) : [{ docType: type.toLowerCase(), documentName: null }]) };
+-    }), pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } };
++    return { programs: programs.map(program => ({ id: program.programId, code: program.programCode, name: program.programName,
++      status: program.status.toLowerCase(), requirements: programRequirements(program) })), pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } };
+   }, { isolationLevel: "RepeatableRead" });
+   res.set("Cache-Control", "private, no-store").json({ success: true, data: result });
+ });
+@@ -97,9 +93,12 @@ export const uploadMobileDocument = asyncHandler(async (req, res) => {
+         entityAffected: "BENEFICIARY_DOCUMENT", recordId: document.documentId,
+         details: { source: "MOBILE_APP", beneficiaryId, documentType: document.documentType, ...(replacementId ? { replacesDocumentId: replacementId } : {}) },
+       } });
+-      return { document, created: true };
++      // A missing requirement may have just arrived: a waiting program application can now go to enrollment review.
++      const enrollments = account.link?.accountId ? await advanceProgramApplications(tx, account.link.accountId) : [];
++      return { document, created: true, enrollments };
+     });
+     keepFile = result.created;
++    await notifyEnrollmentReviewers(result.enrollments ?? []);
+     res.status(result.created ? 201 : 200).json({ success: true, data: mobileDocument(result.document) });
+   } finally {
+     if (!keepFile) await removeUploadedFile(req.file);
+diff --git a/src/modules/mobile/mobileIntake.service.js b/src/modules/mobile/mobileIntake.service.js
+index d0ecb27..0cc8eb3 100644
+--- a/src/modules/mobile/mobileIntake.service.js
++++ b/src/modules/mobile/mobileIntake.service.js
+@@ -16,6 +16,7 @@ import { beneficiaryDocumentMetadataSchema } from "../documents/beneficiaryDocum
+ import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
+ import { createStaffNotification, publishStaffNotificationCreated } from "../staffNotifications/staffNotification.service.js";
+ import { lockMobileSession } from "./mobile.service.js";
++import { chooseProgramAtRegistration } from "./mobileProgram.service.js";
+ 
+ const day = 24 * 60 * 60 * 1000;
+ const imageTypes = ["image/jpeg", "image/png"];
+@@ -28,7 +29,9 @@ const burialDetails = createBurialSchema.pick({ deceasedName: true, deathDate: t
+ const receiptOffice = createBurialSchema.pick({ receivingOffice: true, receivingAddress: true, sendingOffice: true, signatoryName: true, signatoryPosition: true });
+ const intakeSchema = z.discriminatedUnion("kind", [
+   z.object({ kind: z.literal("REGISTRATION"), revision: revision.optional(), details: createBeneficiarySchema,
+-    documents, photoIdIndex: z.int().min(0).max(5), consentVersion: z.literal("mobile-intake-selfie-v1"), consentGiven: z.literal(true) }).strict(),
++    documents, photoIdIndex: z.int().min(0).max(5), consentVersion: z.literal("mobile-intake-selfie-v1"), consentGiven: z.literal(true),
++    // The assistance program the applicant chose; it becomes an enrollment for review once the account is linked.
++    programId: z.uuid().optional() }).strict(),
+   z.object({ kind: z.literal("BURIAL"), intakeId: z.uuid(), revision: revision.optional(), details: burialDetails, documents }).strict(),
+ ]);
+ export const intakeCorrectionSchema = z.object({ note: z.string().trim().min(5).max(2000), targets: z.array(z.string().trim().min(1).max(100)).max(20).default([]) }).strict();
+@@ -95,7 +98,7 @@ export async function submitMobileIntake(session, raw, uploads) {
+         faceCheck = { result: "NOT_CHECKED", source: "PHOTO_ID" };
+       } finally { buffer.fill(0); }
+     }
+-    const fingerprint = idempotencyRequestHash({ kind: input.kind, details, documents: files.map(({ checksum, documentType, documentName, isPhotoId }) => ({ checksum, documentType, documentName, isPhotoId })), selfieHash: selfieHash ?? null });
++    const fingerprint = idempotencyRequestHash({ kind: input.kind, details, ...(input.programId ? { programId: input.programId } : {}), documents: files.map(({ checksum, documentType, documentName, isPhotoId }) => ({ checksum, documentType, documentName, isPhotoId })), selfieHash: selfieHash ?? null });
+     const outcome = await prisma.$transaction(async tx => {
+       const account = await lockMobileSession(tx, session);
+       if (account.link.accountId !== accountId || (!registration && intakeId === accountId)) throw conflict();
+@@ -112,6 +115,7 @@ export async function submitMobileIntake(session, raw, uploads) {
+         const changed = await tx.mobileBeneficiaryAccount.updateMany({ where: { accountId, revision: account.link.revision, status: { not: "LINKED" } },
+           data: { firstName, middleName: middleName ?? null, lastName, birthDate, status: "PENDING", reviewNote: null, revision: { increment: 1 } } });
+         if (changed.count !== 1) throw conflict();
++        if (input.programId) await chooseProgramAtRegistration(tx, accountId, input.programId);
+       }
+       const values = { details, files, fingerprint, faceCheck, selfie, selfieExpiresAt, status: "SUBMITTED", correction: {}, submittedAt: new Date() };
+       let intake;
+diff --git a/src/modules/mobile/mobileProgram.service.js b/src/modules/mobile/mobileProgram.service.js
+new file mode 100644
+index 0000000..a334edf
+--- /dev/null
++++ b/src/modules/mobile/mobileProgram.service.js
+@@ -0,0 +1,160 @@
++import prisma from "../../lib/prisma.js";
++import { AppError } from "../../utils/AppError.js";
++import { assertProgramAcceptsEnrollment, missingRequiredDocuments } from "../enrollments/enrollment.service.js";
++import { createStaffNotification, publishStaffNotificationCreated } from "../staffNotifications/staffNotification.service.js";
++import { lockMobileSession } from "./mobile.service.js";
++
++// A beneficiary chooses a program in the mobile app, at registration or later from Documents. The choice waits for the
++// barangay to link the account and for every required document; then it becomes a PENDING enrollment that staff review.
++
++const programFields = {
++  programId: true, programCode: true, programName: true, programType: true, description: true, status: true,
++  applicationStartDate: true, applicationEndDate: true, requiredDocumentTypes: true, otherRequiredDocumentNames: true, otherRequiredDocumentName: true,
++};
++const OPEN = ["WAITING_LINK", "WAITING_DOCUMENTS"];
++
++const dateOnly = value => value ? value.toISOString().slice(0, 10) : null;
++
++/** Each required document as the mobile document checklist names it. */
++export function programRequirements(program) {
++  const names = program.otherRequiredDocumentNames?.length ? program.otherRequiredDocumentNames
++    : program.otherRequiredDocumentName ? [program.otherRequiredDocumentName] : [];
++  return program.requiredDocumentTypes.flatMap(type => type === "OTHER" && names.length
++    ? names.map(documentName => ({ docType: "other", documentName })) : [{ docType: type.toLowerCase(), documentName: null }]);
++}
++
++function mobileProgram(program) {
++  return { id: program.programId, code: program.programCode, name: program.programName, type: program.programType,
++    description: program.description ?? null, applicationEndDate: dateOnly(program.applicationEndDate), requirements: programRequirements(program) };
++}
++
++function accepting(program) {
++  try { assertProgramAcceptsEnrollment(program); return true; } catch { return false; }
++}
++
++/** Programs that accept applications today. */
++export async function listOpenPrograms() {
++  const programs = await prisma.program.findMany({ where: { status: "ACTIVE" }, select: programFields, orderBy: [{ programName: "asc" }, { programId: "asc" }] });
++  return programs.filter(accepting).map(mobileProgram);
++}
++
++function missingList(program, documents) {
++  const { missingDocumentTypes, missingOtherDocumentNames } = missingRequiredDocuments(program, documents);
++  return missingDocumentTypes.flatMap(type => type === "OTHER" && missingOtherDocumentNames.length
++    ? missingOtherDocumentNames.map(documentName => ({ docType: "other", documentName })) : [{ docType: type.toLowerCase(), documentName: null }]);
++}
++
++/**
++ * Moves this account's open applications forward: closed programs close, and once the account is linked to an active
++ * beneficiary with every required document, the application becomes a PENDING enrollment with no staff submitter.
++ * Returns the enrollments it created so the caller can notify reviewers after committing.
++ */
++export async function advanceProgramApplications(tx, accountId) {
++  const applications = await tx.mobileProgramApplication.findMany({ where: { accountId, status: { in: OPEN } },
++    select: { applicationId: true, status: true, program: { select: programFields } } });
++  if (!applications.length) return [];
++  const account = await tx.mobileBeneficiaryAccount.findUnique({ where: { accountId },
++    select: { status: true, beneficiaryId: true, beneficiary: { select: { status: true, barangayId: true } } } });
++  const beneficiaryId = account?.status === "LINKED" && account.beneficiary?.status === "ACTIVE" ? account.beneficiaryId : null;
++  const documents = beneficiaryId ? await tx.beneficiaryDocument.findMany({ where: { beneficiaryId },
++    select: { documentType: true, documentName: true, reviewStatus: true } }) : [];
++  const created = [];
++  for (const { applicationId, status: current, program } of applications) {
++    let status, enrollmentId = null;
++    if (!accepting(program)) status = "CLOSED";
++    else if (!beneficiaryId) status = "WAITING_LINK";
++    else {
++      const existing = await tx.enrollment.findUnique({ where: { beneficiaryId_programId: { beneficiaryId, programId: program.programId } },
++        select: { enrollmentId: true, mobileApplication: { select: { applicationId: true } } } });
++      if (existing) {
++        // Staff already enrolled this beneficiary; the application follows that enrollment.
++        status = "SUBMITTED";
++        enrollmentId = existing.mobileApplication && existing.mobileApplication.applicationId !== applicationId ? null : existing.enrollmentId;
++      } else if (missingList(program, documents).length) {
++        status = "WAITING_DOCUMENTS";
++      } else {
++        ({ enrollmentId } = await tx.enrollment.create({ data: { beneficiaryId, programId: program.programId, source: "MOBILE" }, select: { enrollmentId: true } }));
++        await tx.auditLog.create({ data: { actorType: "BENEFICIARY", action: "ENROLLMENT_SUBMITTED", entityAffected: "ENROLLMENT", recordId: enrollmentId,
++          details: { beneficiaryId, programId: program.programId, status: "PENDING", source: "MOBILE_APP", applicationId } } });
++        created.push({ enrollmentId, programName: program.programName, barangayId: account.beneficiary.barangayId });
++        status = "SUBMITTED";
++      }
++    }
++    if (status !== current || enrollmentId) {
++      await tx.mobileProgramApplication.update({ where: { applicationId }, data: { status, ...(enrollmentId ? { enrollmentId } : {}) } });
++    }
++  }
++  return created;
++}
++
++/** Tells reviewers about enrollments that mobile applications created. Call after the transaction commits. */
++export async function notifyEnrollmentReviewers(created) {
++  if (!created.length) return;
++  const reviewers = await prisma.user.findMany({ where: { isActive: true, archivedAt: null, role: { in: ["SYSTEM_ADMIN", "DSWD_STAFF"] } }, select: { userId: true } });
++  const notifications = [];
++  for (const { enrollmentId, programName } of created) {
++    for (const { userId } of reviewers) {
++      notifications.push(await createStaffNotification({ userId, notificationType: "MOBILE_ENROLLMENT_SUBMITTED",
++        title: "Mobile program application", message: `A beneficiary applied for ${programName} from the mobile app. Review the enrollment.`.slice(0, 1000),
++        targetPath: `/enrollments?status=PENDING&enrollment=${enrollmentId}`, deduplicationKey: `mobile-enrollment:${enrollmentId}` }));
++    }
++  }
++  await Promise.allSettled(notifications.map(notification => publishStaffNotificationCreated(notification)));
++}
++
++/** Records the program chosen with a registration request; it waits for the link decision and replaces an earlier choice. */
++export async function chooseProgramAtRegistration(tx, accountId, programId) {
++  const program = await tx.program.findUnique({ where: { programId }, select: programFields });
++  if (!program || !accepting(program)) throw new AppError(409, "PROGRAM_NOT_ACCEPTING_APPLICATIONS", "Choose a program that is accepting applications.");
++  await tx.mobileProgramApplication.deleteMany({ where: { accountId, status: "WAITING_LINK", programId: { not: programId } } });
++  await tx.mobileProgramApplication.upsert({ where: { accountId_programId: { accountId, programId } },
++    create: { accountId, programId, status: "WAITING_LINK" }, update: {} });
++}
++
++async function ownedApplications(database, accountId) {
++  const [applications, account] = await Promise.all([
++    database.mobileProgramApplication.findMany({ where: { accountId }, orderBy: [{ createdAt: "desc" }, { applicationId: "asc" }],
++      select: { applicationId: true, status: true, createdAt: true, updatedAt: true, program: { select: programFields }, enrollment: { select: { status: true, reviewNotes: true } } } }),
++    database.mobileBeneficiaryAccount.findUnique({ where: { accountId }, select: { status: true, beneficiaryId: true } }),
++  ]);
++  const documents = account?.status === "LINKED" && account.beneficiaryId ? await database.beneficiaryDocument.findMany({
++    where: { beneficiaryId: account.beneficiaryId }, select: { documentType: true, documentName: true, reviewStatus: true } }) : [];
++  return applications.map(application => ({
++    id: application.applicationId, status: application.status, program: mobileProgram(application.program),
++    // Before the link the office has not seen the documents yet; every requirement is still listed.
++    missing: application.status === "WAITING_DOCUMENTS" ? missingList(application.program, documents)
++      : application.status === "WAITING_LINK" ? programRequirements(application.program) : [],
++    enrollment: application.enrollment ? { status: application.enrollment.status.toLowerCase(), reviewNotes: application.enrollment.reviewNotes ?? null } : null,
++    createdAt: application.createdAt, updatedAt: application.updatedAt,
++  }));
++}
++
++export async function listProgramApplications(session) {
++  const accountId = session.account.link?.accountId;
++  if (!accountId) return [];
++  return ownedApplications(prisma, accountId);
++}
++
++/** Applies for a program from the app. Linked accounts with every document go straight to enrollment review. */
++export async function applyForProgram(session, programId) {
++  const { created, applications } = await prisma.$transaction(async tx => {
++    const account = await lockMobileSession(tx, session);
++    const accountId = account.link?.accountId;
++    if (!accountId) throw new AppError(409, "LINK_REQUEST_REQUIRED", "Send your registration to the barangay office first.");
++    const program = await tx.program.findUnique({ where: { programId }, select: programFields });
++    if (!program || !accepting(program)) throw new AppError(409, "PROGRAM_NOT_ACCEPTING_APPLICATIONS", "This program is not accepting applications.");
++    const existing = await tx.mobileProgramApplication.findUnique({ where: { accountId_programId: { accountId, programId } }, select: { status: true } });
++    // Applying again reopens a closed application; anything else stays as it is.
++    if (!existing) await tx.mobileProgramApplication.create({ data: { accountId, programId } });
++    else if (existing.status === "CLOSED") await tx.mobileProgramApplication.update({ where: { accountId_programId: { accountId, programId } }, data: { status: "WAITING_LINK", enrollmentId: null } });
++    const created = await advanceProgramApplications(tx, accountId);
++    if (!existing) await tx.auditLog.create({ data: { actorType: "BENEFICIARY", action: "MOBILE_PROGRAM_APPLIED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
++      details: { programId, source: "MOBILE_APP" } } });
++    return { created, applications: await ownedApplications(tx, accountId) };
++  }, { isolationLevel: "Serializable" }).catch(error => {
++    if (["P2002", "P2034"].includes(error.code)) throw new AppError(409, "MOBILE_APPLICATION_CHANGED", "Your applications changed. Refresh and try again.");
++    throw error;
++  });
++  await notifyEnrollmentReviewers(created);
++  return applications;
++}
+diff --git a/test/mobileAccount.test.js b/test/mobileAccount.test.js
+index 80d3bf5..99697cd 100644
+--- a/test/mobileAccount.test.js
++++ b/test/mobileAccount.test.js
+@@ -125,6 +125,8 @@ test("approval links the imported person without overwriting identity, documents
+       findUniqueOrThrow: async () => account,
+     },
+     beneficiary: { findFirst: async ({ where }) => { assert.deepEqual(where, { beneficiaryId, status: "ACTIVE", barangayId }); return { beneficiaryId, barangayId }; } },
++    // No program was chosen in the app, so linking creates no enrollment.
++    mobileProgramApplication: { findMany: async ({ where }) => { assert.equal(where.accountId, accountId); return []; } },
+     auditLog: { create: async ({ data }) => audits.push(data) },
+   };
+   replace(t, prisma, "$transaction", callback => callback(tx));
+@@ -164,6 +166,7 @@ test("staff registration and linking share one serializable transaction and cann
+         },
+         findUniqueOrThrow: async () => account,
+       },
++      mobileProgramApplication: { findMany: async () => [] },
+       auditLog: { create: async ({ data }) => audits.push(data) },
+     });
+   });
