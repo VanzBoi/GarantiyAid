@@ -6,7 +6,7 @@ import { Camera, ChevronRight, LogIn, ScanFace, ShieldCheck } from 'lucide-react
 import {
   Badge, Button, Card, Checklist, flow, IconCircle, Logo, Notice, Page, PasswordInput, PhoneField, ScreenIntro, styles, TextLink, Txt,
 } from '../components';
-import { ApiRequestError, disableFaceLogin, enableFaceLogin, isUnavailableOnServer, passwordLogin, type FaceLoginResult } from '../api';
+import { ApiRequestError, IS_SHARED_BACKEND, disableFaceLogin, enableFaceLogin, isUnavailableOnServer, passwordLogin, type FaceLoginResult } from '../api';
 import { useAutomaticFace } from '../automatic-face';
 import { clearFaceLoginDevice, getFaceLoginDevice, storeFaceLoginDevice, type FaceLoginDevice } from '../session-storage';
 import { useDemo } from '../state';
@@ -98,6 +98,8 @@ export function LoginScreen() {
       </Card>
       <TextLink onPress={() => router.replace('/flow/login-code')}>{t('Log in with a code instead', 'Log in gamit ang code')}</TextLink>
 
+      {/* The barangay office system has no face login. */}
+      {!IS_SHARED_BACKEND && <>
       <View style={[styles.row, { gap: 12 }]}>
         <View style={s.rule} />
         <Txt variant="small">{t('OTHER OPTION', 'UBANG PAAGI')}</Txt>
@@ -120,6 +122,7 @@ export function LoginScreen() {
         </View>
         <ChevronRight size={20} color={c.subtle} />
       </Pressable>
+      </>}
       <Notice>
         {t('No password yet? Tap Forgot password. We will send a code to your number so you can create one.',
           'Wala pay password? I-tap ang Nakalimot sa password. Magpadala mi og code sa imong numero aron makahimo ka.')}
