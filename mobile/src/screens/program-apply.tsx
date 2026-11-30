@@ -30,9 +30,17 @@ export function enrollmentStatus(status: string, t: Translate) {
   return { label: t('Sent for review', 'Napadala para sa pagsusi'), tone: 'info' as const };
 }
 
-function errorText(cause: unknown, t: Translate) {
+export function errorText(cause: unknown, t: Translate) {
   if (!(cause instanceof ApiRequestError)) return t('Something went wrong. Try again.', 'Naay sayop. Sulayi pag-usab.');
-  if (cause.code === 'MISSING_REQUIRED_DOCUMENTS') return t('The office does not have every required document yet. Send the ones marked below.', 'Wala pa sa opisina ang tanang gikinahanglang dokumento. Ipadala ang mga gimarkahan sa ubos.');
+  if (cause.code === 'MISSING_REQUIRED_DOCUMENTS') {
+    // Name exactly what the office still lacks, as it counted the record.
+    const types = Array.isArray(cause.details?.missingDocumentTypes) ? cause.details.missingDocumentTypes as string[] : [];
+    const names = Array.isArray(cause.details?.missingOtherDocumentNames) ? cause.details.missingOtherDocumentNames as string[] : [];
+    const missing = [...types.filter((type) => type !== 'OTHER' || !names.length).map((type) => formatDocumentType(type.toLowerCase(), t)), ...names];
+    return missing.length
+      ? t(`The office still needs: ${missing.join(', ')}. Send them, then apply again.`, `Kulang pa sa opisina: ${missing.join(', ')}. Ipadala kini, unya pag-apply pag-usab.`)
+      : t('The office does not have every required document yet. Send the missing ones, then apply again.', 'Wala pa sa opisina ang tanang gikinahanglang dokumento. Ipadala ang kulang, unya pag-apply pag-usab.');
+  }
   if (cause.code.startsWith('PROGRAM_')) return t('This program is not accepting applications right now.', 'Dili modawat og aplikasyon kini nga programa karon.');
   if (cause.code === 'LINK_REQUIRED') return t('The barangay office has not linked your account yet.', 'Wala pa i-link sa barangay office ang imong account.');
   if (cause.code === 'NETWORK_ERROR') return t('Check your connection and try again.', 'Susiha ang koneksyon ug sulayi pag-usab.');
@@ -188,10 +196,11 @@ export function ProgramApplyScreen() {
             })}
             {linked ? (
               <>
-                <Button icon={Send} loading={busy === applyKey} disabled={missing.length > 0 || (!!busy && busy !== applyKey)} onPress={() => void apply(program)}>
+                {/* The office decides whether the documents are complete; a mismatch here must not block applying. */}
+                <Button icon={Send} loading={busy === applyKey} disabled={!!busy && busy !== applyKey} onPress={() => void apply(program)}>
                   {returned ? t('Resubmit application', 'Ipadala pag-usab ang aplikasyon') : t('Apply for this program', 'Pag-apply niini nga programa')}
                 </Button>
-                {missing.length > 0 ? <Txt variant="small" style={{ textAlign: 'center' }}>{t('Send the missing documents first.', 'Ipadala una ang kulang nga dokumento.')}</Txt> : null}
+                {missing.length > 0 ? <Txt variant="small" style={{ textAlign: 'center' }}>{t('Send the documents not marked ✓ first, or apply to check with the office.', 'Ipadala una ang mga dokumento nga walay ✓, o pag-apply aron masusi sa opisina.')}</Txt> : null}
               </>
             ) : null}
             {error?.key === applyKey ? <Notice tone="error">{error.text}</Notice> : null}

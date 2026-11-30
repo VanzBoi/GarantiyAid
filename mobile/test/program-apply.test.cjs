@@ -70,3 +70,16 @@ test('the app lists open programs from every page of requirements and applies th
   assert.equal(api.intakeProgram({ details: { program: { programId: 'p1', programCode: 'A', programName: 'Cash', application: { status: 'MISSING_REQUIRED_DOCUMENTS', message: '' } } } }).programName, 'Cash');
   assert.equal(api.intakeProgram({ details: { firstName: 'Ana' } }), null);
 });
+
+test('when the office refuses an application it names each missing document, so the beneficiary knows what to send', () => {
+  class ApiRequestError extends Error { constructor(code, message, status, fields, details) { super(message); Object.assign(this, { code, status, fields, details }); } }
+  const local = load('screens/program-apply.tsx', {
+    react: {}, 'react-native': { StyleSheet: { create: (styles) => styles } }, 'expo-document-picker': {}, 'lucide-react-native': stub,
+    '../components': stub, '../api': { ApiRequestError }, '../format': load('format.ts', {}), '../state': {}, '../theme': { colors: {} },
+  });
+  const missing = (details) => local.errorText(new ApiRequestError('MISSING_REQUIRED_DOCUMENTS', 'x', 409, undefined, details), en);
+  assert.match(missing({ missingDocumentTypes: ['BARANGAY_CERTIFICATE', 'OTHER'], missingOtherDocumentNames: ['Certificate of indigency'] }),
+    /^The office still needs: .+, Certificate of indigency\. Send them, then apply again\.$/);
+  assert.doesNotMatch(missing({ missingDocumentTypes: ['BARANGAY_CERTIFICATE', 'OTHER'], missingOtherDocumentNames: ['Certificate of indigency'] }), /Other/i);
+  assert.match(missing(undefined), /Send the missing ones, then apply again\./);
+});
