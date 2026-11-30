@@ -96,6 +96,7 @@ export function LoginScreen() {
         </View>
         {errors.form ? <Notice tone="error">{errors.form}</Notice> : null}
       </Card>
+      <TextLink onPress={() => router.replace('/flow/login-code')}>{t('Log in with a code instead', 'Log in gamit ang code')}</TextLink>
 
       <View style={[styles.row, { gap: 12 }]}>
         <View style={s.rule} />

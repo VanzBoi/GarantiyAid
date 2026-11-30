@@ -32,8 +32,8 @@ import {
 import { peso, signedPeso, useDemo } from '../state';
 import { formatDateTime } from '../format';
 import { colors as c } from '../theme';
+import type { Translate } from '../format';
 
-type Translate = (en: string, bs: string) => string;
 export const WALLET_QR_PREFIX = 'GARANTIYAID-WALLET:';
 const CREDIT_LIMIT = 5000;
 const TRANSFER_LIMIT = 5000;

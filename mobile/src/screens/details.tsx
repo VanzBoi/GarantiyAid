@@ -61,7 +61,7 @@ import {
   Txt,
 } from '../components';
 import { appointment as a, peso, signedPeso, useDemo } from '../state';
-import { colors as c, fonts } from '../theme';
+import { colors as c } from '../theme';
 import { ApiRequestError, getBarangays, issueClaimPass, requestOtp, MAX_DOCUMENT_BYTES, IS_SHARED_BACKEND, type Barangay, type Beneficiary, type ProfileUpdate, type BeneficiaryDocument, type DocumentType, type ClaimPass as ClaimPassData } from '../api';
 import {
   formatDate,

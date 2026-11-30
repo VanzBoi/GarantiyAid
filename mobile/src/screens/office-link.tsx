@@ -7,8 +7,8 @@ import { Badge, Button, Card, DetailRow, go, Notice, Page, ScreenIntro, TextLink
 import { ApiRequestError, getOfficeBarangays, getOfficeLink, IS_SHARED_BACKEND, requestOfficeLink, type Barangay, type OfficeLink } from '../api';
 import { formatDate } from '../format';
 import { useDemo } from '../state';
+import type { Translate } from '../format';
 
-type Translate = (en: string, bs: string) => string;
 
 function errorText(cause: unknown, t: Translate) {
   if (!(cause instanceof ApiRequestError)) return t('Something went wrong. Try again.', 'Naay sayop. Sulayi pag-usab.');

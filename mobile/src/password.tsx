@@ -2,8 +2,8 @@ import React from 'react';
 import { View } from 'react-native';
 import { Txt } from './components';
 import { colors as c } from './theme';
+import type { Translate } from './format';
 
-type Translate = (en: string, bs: string) => string;
 
 /** Password strength shown while typing; the server enforces 8+ characters with a letter and a number. */
 export function passwordStrength(value: string) {

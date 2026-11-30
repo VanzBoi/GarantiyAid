@@ -58,7 +58,6 @@ import {
   SectionHeader,
   SheetModal,
   styles,
-  Timeline,
   TransactionCard,
   Txt,
   type TimelineStep,
@@ -90,8 +89,8 @@ import {
 } from '../format';
 import { enrollmentState, programByCode, programShortName } from '../programs';
 import { colors as c, fonts } from '../theme';
+import type { Translate } from '../format';
 
-type Translate = (en: string, bs: string) => string;
 
 /**
  * Claim progress derived only from saved records: the account, enrollment decisions,
@@ -900,7 +899,7 @@ export function ProfileScreen() {
       <Card style={{ gap: 0, paddingVertical: 4 }}>
         <MenuRow title={t('Personal information', 'Personal nga impormasyon')} subtitle={t('Names and address', 'Ngalan ug adres')} icon={UserRound} onPress={() => go('edit-profile')} />
         {!IS_SHARED_BACKEND && <MenuRow title={t('Email address', 'Email address')} subtitle={beneficiary?.email ?? t('Add and verify', 'Idugang ug i-verify')} icon={Mail} tone="accent" onPress={() => router.push('/account/email')} />}
-        {!IS_SHARED_BACKEND && <MenuRow title={t('Change password', 'Usba ang password')} subtitle={beneficiary?.hasPassword ? t('Sign-in security', 'Seguridad sa pagsulod') : t('Set a password', 'Paghimo og password')} icon={KeyRound} onPress={() => router.push('/account/password')} />}
+        {<MenuRow title={t('Change password', 'Usba ang password')} subtitle={beneficiary?.hasPassword ? t('Sign-in security', 'Seguridad sa pagsulod') : t('Set a password', 'Paghimo og password')} icon={KeyRound} onPress={() => router.push('/account/password')} />}
         <MenuRow title={t('Registration status', 'Status sa rehistro')} subtitle={t('Your request at the barangay office', 'Imong request sa barangay office')} icon={Landmark} tone="navy" onPress={() => router.push('/office-link')} />
         {IS_SHARED_BACKEND && <MenuRow title={t('My requests', 'Akong mga request')} subtitle={t('Registration and burial assistance', 'Rehistro ug burial assistance')} icon={FileText} tone="accent" onPress={() => router.push('/requests')} />}
         {!IS_SHARED_BACKEND && <MenuRow title={t('Face login', 'Face login')} subtitle={t('Log in with your face on this phone', 'Log in gamit ang nawong niini nga phone')} icon={ScanFace} tone="accent" onPress={() => router.push('/face-login-settings')} />}

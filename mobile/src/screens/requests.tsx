@@ -6,7 +6,7 @@ import {
   BookOpen, Camera, Check, CircleAlert, FileText, FolderOpen, HeartHandshake, IdCard, Plus, RefreshCw, ScanFace, Send, Trash2, UserRound,
 } from 'lucide-react-native';
 import {
-  Badge, Button, Card, Chip, EmptyState, Field, LoadingSkeleton, Notice, Page, ScreenIntro, StepProgress, TextLink, Txt, go,
+  Badge, Button, Card, Chip, EmptyState, Field, LoadingSkeleton, Notice, Page, ScreenIntro, StepProgress, TextLink, Txt, flow,
 } from '../components';
 import { BirthDatePicker } from '../birth-date-picker';
 import {
@@ -18,8 +18,8 @@ import { clearDraft, listSavedFiles, loadDraft, rememberSentFiles, saveDraft, sa
 import { SelfieCamera } from './identity';
 import { useDemo } from '../state';
 import { colors as c } from '../theme';
+import type { Translate } from '../format';
 
-type Translate = (en: string, bs: string) => string;
 
 // ───────────── Labels shared by the list and the forms ─────────────
 
@@ -171,7 +171,7 @@ function DocumentsEditor({ items, onChange, t, photoIdKey, onPhotoId, suggestion
         </View>
         {nextType === 'OTHER' ? <Field label={t('Document name', 'Ngalan sa dokumento')} value={nextName} onChangeText={setNextName} maxLength={150} /> : null}
         <Button icon={FolderOpen} variant="outline" disabled={busy || needsName} loading={busy} onPress={() => void pick()}>{t('Choose a file', 'Pagpili og file')}</Button>
-        <Button icon={Camera} variant="outline" disabled={busy || needsName} onPress={() => go('id-camera')}>{t('Take a photo', 'Kuhai og litrato')}</Button>
+        <Button icon={Camera} variant="outline" disabled={busy || needsName} onPress={() => flow('id-camera', documentTypes.find((type) => type.value === nextType)?.photoId ? {} : { kind: 'document' })}>{t('Take a photo', 'Kuhai og litrato')}</Button>
         {unused.length ? (
           <>
             <TextLink onPress={() => setShowSaved(!showSaved)}>{showSaved ? t('Hide files on this phone', 'Tagoa ang mga file niini nga phone') : t(`Use a file you added before (${unused.length})`, `Gamita ang file nga imong gidugang kaniadto (${unused.length})`)}</TextLink>
@@ -266,7 +266,7 @@ export function RegistrationRequestScreen() {
       if (current?.status === 'CORRECTION' && !(saved && saved.documents.some((item) => item.previousFileId))) {
         const d = current.details;
         const documents = await restoreFiles(current);
-        next = { version: 2, step: 0, consent: false, ...chosen, documents, photoIdKey: documents.find((item, index) => current!.files[index]?.isPhotoId)?.key ?? '',
+        next = { version: 2, step: 0, consent: false, ...chosen, documents, photoIdKey: documents.find((_, index) => current!.files[index]?.isPhotoId)?.key ?? '',
           details: { firstName: d.firstName ?? '', middleName: d.middleName ?? '', lastName: d.lastName ?? '', birthDate: d.birthDate ?? '',
             sex: (d.sex as PersonDraft['sex']) ?? '', address: d.address ?? '', sitioPurok: d.sitioPurok ?? '' } };
       } else if (saved) {

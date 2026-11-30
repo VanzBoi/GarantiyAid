@@ -23,8 +23,8 @@ import {
 import { ApiRequestError, type BiometricOverview } from '../api';
 import { useDemo } from '../state';
 import { formatDateTime } from '../format';
+import type { Translate } from '../format';
 
-type Translate = (en: string, bs: string) => string;
 
 function enrollmentLabel(data: BiometricOverview, t: Translate) {
   if (!data.profile) return data.selfCapture ? t('Not captured yet', 'Wala pa makuha') : t('Awaiting staff capture', 'Nagpaabot sa pagkuha sa staff');

@@ -92,8 +92,23 @@ test('a phone sign-up becomes a linked, identity-approved beneficiary whose QR p
   assert.equal(link.reviewNote, 'Please write your full street address.');
   const corrected = await api.updateProfile(token, { firstName: 'Maria', middleName: null, lastName: 'Sample', address: '12 Sample Street, Purok 3', barangayId });
   assert.equal(corrected.linkStatus, 'PENDING', 'A correction resends the same request.');
+  // The office links only after the registration request brings the photo ID and a live selfie, and the selfie
+  // matches. The face service is a local fixture that reports a live match.
+  env.biometricProcessorMode = 'REMOTE'; env.biometricServiceUrl = 'https://face-fixture.invalid';
+  const transport = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url !== 'https://face-fixture.invalid/represent') return transport(url, options);
+    return Response.json({ results: [{ embedding: [1, ...Array(511).fill(0)], is_real: true }] });
+  });
+  const jpeg = Buffer.alloc(2048, 1); jpeg.set([0xff, 0xd8, 0xff]);
+  const photo = (name) => ({ uri: `blob:${name}`, name, type: 'image/jpeg', blob: new Blob([jpeg], { type: 'image/jpeg' }) });
+  const sent = await api.submitIntake(token, { kind: 'REGISTRATION', photoIdIndex: 0, selfie: photo('selfie.jpg'),
+    details: { firstName: 'Maria', middleName: null, lastName: 'Sample', birthDate: '1990-01-12', sex: 'FEMALE', address: '12 Sample Street, Purok 3', sitioPurok: null, barangayId },
+    documents: [{ documentType: 'VALID_ID', file: photo('id-front.jpg') }] });
+  const check = await staffCall(`/mobile-account-requests/intakes/${sent.intakeId}/face-check`, admin.token, { revision: sent.revision, beneficiaryId });
+  assert.equal(check.result, 'MATCHED');
   const { revision } = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: account.linkId } });
-  await staffCall(`${review}/decision`, admin.token, { decision: 'LINK', revision, beneficiaryId, confirmedIdentity: true, note: 'Compared the fixture record.' });
+  await staffCall(`${review}/decision`, admin.token, { decision: 'LINK', revision, intakeRevision: check.revision, beneficiaryId, confirmedIdentity: true, note: 'Compared the fixture record.' });
   link = await api.getOfficeLink(token);
   assert.equal(link.status, 'linked');
   assert.equal(link.profile.id, beneficiaryId);
@@ -101,19 +116,11 @@ test('a phone sign-up becomes a linked, identity-approved beneficiary whose QR p
   assert.equal((await api.getBeneficiaryOverview(token)).nextSchedule.distributionId, distributionId);
   await assert.rejects(api.issueClaimPass(token), (error) => error.status === 403 && error.code === 'IDENTITY_APPROVAL_REQUIRED');
 
-  // Identity: photo ID, consent, selfie. The face service is a local fixture that reports a match.
-  const jpeg = Buffer.alloc(2048, 1); jpeg.set([0xff, 0xd8, 0xff]);
+  // Identity: photo ID, consent, selfie.
   const idPhoto = new Blob([jpeg], { type: 'image/jpeg' });
   const document = await api.uploadDocument(token, { uri: 'blob:id', name: 'id-front.jpg', size: jpeg.length, file: idPhoto }, 'valid_id');
   const biometrics = await api.getBiometrics(token);
   const consented = await api.giveBiometricConsent(token, { consentVersion: biometrics.policy.version, retentionUntil: biometrics.policy.retentionUntil, expectedConsentId: null });
-  env.biometricProcessorMode = 'REMOTE'; env.biometricServiceUrl = 'https://face-fixture.invalid';
-  const transport = globalThis.fetch;
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    if (url !== 'https://face-fixture.invalid/represent') return transport(url, options);
-    const embedding = Array(128).fill(0); embedding[0] = 1;
-    return Response.json({ results: [{ embedding }] });
-  });
   const identity = await api.submitIdentity(token, { documentId: document.id, consentId: consented.consent.id,
     selfie: { uri: 'blob:selfie', name: 'selfie.jpg', type: 'image/jpeg', blob: new Blob([jpeg], { type: 'image/jpeg' }) } });
   assert.equal(identity.identityStatus, 'MATCHED');

@@ -30,8 +30,8 @@ import { useDemo } from '../state';
 import { meetsPasswordRules, StrengthMeter } from '../password';
 import { getFaceLoginDevice } from '../session-storage';
 import { colors as c, fonts } from '../theme';
+import type { Translate } from '../format';
 
-type Translate = (en: string, bs: string) => string;
 
 export { meetsPasswordRules, passwordStrength } from '../password';
 
@@ -87,7 +87,7 @@ export function PasswordLoginScreen() {
         {error ? <Notice tone="error">{error}</Notice> : null}
       </Card>
       <Notice>{t('No password yet? Sign in with a code, then set one in Profile › Change password.', 'Wala pay password? Sulod gamit ang code, dayon paghimo sa Profile › Usba ang password.')}</Notice>
-      <TextLink onPress={() => router.replace('/flow/login')}>{t('Use a login code instead', 'Gamita hinuon ang login code')}</TextLink>
+      <TextLink onPress={() => router.replace('/flow/login-code')}>{t('Use a login code instead', 'Gamita hinuon ang login code')}</TextLink>
     </Page>
   );
 }

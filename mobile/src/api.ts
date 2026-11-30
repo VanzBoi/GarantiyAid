@@ -25,7 +25,8 @@ export class ApiRequestError extends Error {
  */
 const SHARED_BACKEND_ROUTES: [method: string, path: RegExp][] = [
   ['GET', /^\/(auth\/)?barangays$/],
-  ['POST', /^\/auth\/(register|otp\/request|otp\/verify|logout)$/],
+  ['POST', /^\/auth\/(register|otp\/request|otp\/verify|logout|password\/login|password\/reset\/request|password\/reset)$/],
+  ['PUT', /^\/beneficiaries\/me\/password$/],
   ['GET', /^\/beneficiaries\/me(\/(biometrics|document-requirements|documents|notifications|overview|support|wallet))?$/],
   ['PATCH', /^\/beneficiaries\/me$/],
   ['GET', /^\/beneficiaries\/me\/(documents\/[^/]+\/content|support\/[^/]+)$/],

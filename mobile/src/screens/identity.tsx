@@ -3,15 +3,16 @@ import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-n
 import { router } from 'expo-router';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Camera, FileText, IdCard, QrCode, RefreshCw, ScanFace, ShieldCheck } from 'lucide-react-native';
-import { Badge, Button, Card, Notice, Page, ScreenIntro, Txt, go } from '../components';
+import { Badge, Button, Card, Notice, Page, ScreenIntro, Txt, flow, go } from '../components';
+import { cropSelfie } from '../image-crop';
 import {
   ApiRequestError, IS_SHARED_BACKEND, getCurrentBeneficiary, isLinked, submitIdentity, type BeneficiaryDocument,
 } from '../api';
 import { documentTypeForId } from '../id-types';
 import { useDemo } from '../state';
 import { colors as c } from '../theme';
+import type { Translate } from '../format';
 
-type Translate = (en: string, bs: string) => string;
 
 /** Photo IDs the identity check accepts: an ID with a portrait, saved as JPEG or PNG, not rejected or replaced. */
 export function usableIdDocuments(documents: BeneficiaryDocument[] | null) {
@@ -158,12 +159,12 @@ export function IdentityScreen() {
             <>
               <Txt variant="small">{t('Your ID photo is on this phone and has not been sent yet.', 'Naa niini nga phone ang litrato sa imong ID ug wala pa kini mapadala.')}</Txt>
               <Button loading={uploading} onPress={() => void uploadSignUpPhoto()}>{t('Send this ID photo', 'Ipadala kini nga litrato sa ID')}</Button>
-              <Button variant="ghost" disabled={uploading} onPress={() => go('id-camera')}>{t('Take a new photo', 'Kuhai og bag-ong litrato')}</Button>
+              <Button variant="ghost" disabled={uploading} onPress={() => flow('id-camera')}>{t('Take a new photo', 'Kuhai og bag-ong litrato')}</Button>
             </>
           ) : (
             <>
               <Txt variant="small">{t('Take a clear photo of the front of your ID, where your face is.', 'Kuhai og klaro nga litrato ang atubangan sa imong ID, diin naa ang imong nawong.')}</Txt>
-              <Button icon={Camera} onPress={() => go('id-camera')}>{t('Take ID photo', 'Kuhai og litrato ang ID')}</Button>
+              <Button icon={Camera} onPress={() => flow('id-camera')}>{t('Take ID photo', 'Kuhai og litrato ang ID')}</Button>
             </>
           )
         ) : null}
@@ -223,7 +224,13 @@ export function SelfieCamera({ t, busy, error, onCancel, onPhoto }: { t: Transla
     try {
       const picture = await camera.current?.takePictureAsync({ quality: 0.7, exif: false, shutterSound: false });
       if (!picture) throw new Error('CAMERA_EMPTY');
-      onPhoto(picture.uri);
+      // Only the head and shoulders are kept, not the room behind.
+      const selfie = await cropSelfie(picture.uri);
+      if (!selfie) {
+        setFailed(t('Your face was not found. Face the camera in good light and try again.', 'Wala makit-i ang imong nawong. Atubangi ang camera sa hayag nga lugar ug sulayi pag-usab.'));
+        return;
+      }
+      onPhoto(selfie);
     } catch {
       setFailed(t('The photo could not be taken. Try again.', 'Wala makuha ang litrato. Sulayi pag-usab.'));
     }

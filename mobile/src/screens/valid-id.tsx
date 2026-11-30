@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Linking, Platform, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as DocumentPicker from 'expo-document-picker';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -16,11 +16,12 @@ import { idTypeByCode, documentTypeForId } from '../id-types';
 import { idReaderAvailable, readIdPhoto } from '../id-reader';
 import type { ScannedId } from '../id-scan';
 import { IS_SHARED_BACKEND, MAX_DOCUMENT_BYTES, uploadDocument } from '../api';
+import { cropToRegion, frameInPhoto } from '../image-crop';
 import { useDemo, type RegistrationInfo } from '../state';
 import { colors as c, fonts, radius } from '../theme';
+import type { Translate } from '../format';
 
 export const REGISTRATION_STEPS = 6;
-export type Translate = (en: string, bs: string) => string;
 /** "Step 2 of 6 · Personal details", shared by every registration screen. */
 export function registrationStepLabel(step: number, t: Translate) {
   const names = [
@@ -28,12 +29,13 @@ export function registrationStepLabel(step: number, t: Translate) {
     t('Personal details', 'Personal nga detalye'),
     t('Address', 'Adres'),
     t('Program', 'Programa'),
-    IS_SHARED_BACKEND ? t('Mobile number', 'Mobile number') : t('Number & password', 'Numero ug password'),
+    t('Number & password', 'Numero ug password'),
     t('Verify code', 'I-verify ang code'),
   ];
   return t(`Step ${step} of ${REGISTRATION_STEPS} · ${names[step - 1]}`, `Lakang ${step} sa ${REGISTRATION_STEPS} · ${names[step - 1]}`);
 }
 const CARD_RATIO = 1.586; // ISO/IEC 7810 ID-1, the size of most Philippine IDs.
+const PAGE_RATIO = 1.414; // A4 and most certificates, held upright.
 type Photo = NonNullable<RegistrationInfo['idPhoto']>;
 type Reading = 'idle' | 'reading' | 'done' | 'unavailable' | 'failed';
 
@@ -293,8 +295,13 @@ function idPictureSize(sizes: string[]) {
   return parsed[0]?.size;
 }
 
+/**
+ * Camera for the front of an ID, or with `kind: 'document'` for a page such as a certificate. The saved photo keeps
+ * only what was inside the frame, not the table or room around it.
+ */
 export function IdCameraScreen() {
   const { registration, setRegistration, t } = useDemo();
+  const document = useLocalSearchParams<{ kind?: string }>().kind === 'document';
   const [permission, requestPermission] = useCameraPermissions();
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -303,8 +310,9 @@ export function IdCameraScreen() {
   const [error, setError] = useState('');
   const camera = useRef<CameraView>(null);
   const { width, height } = useWindowDimensions();
-  const frameWidth = Math.min(width - 40, 380);
-  const frameHeight = frameWidth / CARD_RATIO;
+  // A page is tall: it uses most of the screen height, leaving room for the controls above and below.
+  const frameHeight = document ? Math.min((width - 56) * PAGE_RATIO, height * 0.58) : Math.min(width - 40, 380) / CARD_RATIO;
+  const frameWidth = document ? frameHeight / PAGE_RATIO : Math.min(width - 40, 380);
   const type = idTypeByCode(registration.idType);
 
   if (!permission?.granted) {
@@ -333,13 +341,16 @@ export function IdCameraScreen() {
     try {
       const picture = await camera.current?.takePictureAsync({ quality: 0.8, exif: false, shutterSound: false });
       if (!picture) throw new Error('CAMERA_EMPTY');
+      const uri = await cropToRegion(picture.uri, frameInPhoto(picture, { width, height },
+        { left: (width - frameWidth) / 2, top: (height - frameHeight) / 2, width: frameWidth, height: frameHeight }));
       let size: number | undefined;
-      try { size = new (await import('expo-file-system')).File(picture.uri).size; } catch { size = undefined; }
+      try { size = new (await import('expo-file-system')).File(uri).size; } catch { size = undefined; }
       if (size && size > MAX_DOCUMENT_BYTES) {
         setError(t('The photo is too large. Move a little farther and try again.', 'Dako kaayo ang litrato. Layo gamay ug sulayi pag-usab.'));
         return;
       }
-      setRegistration({ idPhoto: { uri: picture.uri, name: `${registration.idType || 'valid-id'}-front.jpg`, mimeType: 'image/jpeg', size } });
+      const name = document ? `document-${Date.now()}.jpg` : `${registration.idType || 'valid-id'}-front.jpg`;
+      setRegistration({ idPhoto: { uri, name, mimeType: 'image/jpeg', size } });
       setTorch(false);
       router.back();
     } catch {
@@ -383,8 +394,8 @@ export function IdCameraScreen() {
             <ArrowLeft size={22} color={c.onPrimary} />
           </Pressable>
           <View style={{ flex: 1 }}>
-            <Txt accessibilityRole="header" variant="heading" style={{ color: c.onPrimary }}>{t('Scan the front of your ID', 'I-scan ang atubangan sa ID')}</Txt>
-            {type && <Txt variant="small" numberOfLines={1} style={{ color: '#C9D8F2' }}>{t(type.en, type.bs)}</Txt>}
+            <Txt accessibilityRole="header" variant="heading" style={{ color: c.onPrimary }}>{document ? t('Photograph the document', 'Kuhai og litrato ang dokumento') : t('Scan the front of your ID', 'I-scan ang atubangan sa ID')}</Txt>
+            {!document && type && <Txt variant="small" numberOfLines={1} style={{ color: '#C9D8F2' }}>{t(type.en, type.bs)}</Txt>}
           </View>
           <Pressable accessibilityRole="switch" accessibilityState={{ checked: torch }} accessibilityLabel={t('Flashlight', 'Flashlight')} onPress={() => setTorch((on) => !on)} style={[s.roundButton, torch && { backgroundColor: c.accent }]}>
             {torch ? <Flashlight size={22} color={c.onPrimary} /> : <FlashlightOff size={22} color={c.onPrimary} />}
@@ -392,10 +403,12 @@ export function IdCameraScreen() {
         </View>
         <View style={s.cameraBottom}>
           <Txt variant="label" style={{ color: c.onPrimary, textAlign: 'center' }}>
-            {t('Fit the whole ID inside the frame', 'Isulod ang tibuok ID sulod sa frame')}
+            {document ? t('Fit the whole page inside the frame', 'Isulod ang tibuok panid sulod sa frame') : t('Fit the whole ID inside the frame', 'Isulod ang tibuok ID sulod sa frame')}
           </Txt>
           <Txt variant="small" style={{ color: '#C9D8F2', textAlign: 'center' }}>
-            {t('Lay it flat on a dark surface. Avoid glare on the photo and text.', 'Ibutang sa patag ug ngitngit nga lugar. Likayi ang silaw sa litrato ug sulat.')}
+            {document
+              ? t('Lay it flat in good light. Only what is inside the frame is saved.', 'Ibutang sa patag sa hayag nga lugar. Ang sulod ra sa frame ang matipig.')
+              : t('Lay it flat on a dark surface. Avoid glare on the photo and text. Only what is inside the frame is saved.', 'Ibutang sa patag ug ngitngit nga lugar. Likayi ang silaw sa litrato ug sulat. Ang sulod ra sa frame ang matipig.')}
           </Txt>
           {!!error && <Notice tone="error">{error}</Notice>}
           <Pressable

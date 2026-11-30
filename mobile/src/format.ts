@@ -1,3 +1,6 @@
+/** Picks the English or Bisaya text for the current language. */
+export type Translate = (en: string, bs: string) => string;
+
 const manilaTimeZone = 'Asia/Manila';
 
 export function formatDate(date: string) {

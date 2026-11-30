@@ -746,9 +746,10 @@ test('a failed SMS gateway is named as the cause, also on the too-soon retry, an
   }
 });
 
-test('on the barangay office system, log in texts a code, and an unverified sign-up is finished by its sign-up code', async () => {
+test('on the barangay office system, log in is number and password, a texted code still works, and an unverified sign-up is finished by its sign-up code', async () => {
   for (const verified of [true, false]) {
     let cursor = 0, navigation;
+    const params = { step: 'login' };
     const slots = [], requests = [];
     const state = { phone: '', setPhone: (phone) => { state.phone = phone; }, t: (en) => en, setRegistration: () => {}, registration: {} };
     const useState = (initial) => {
@@ -761,7 +762,7 @@ test('on the barangay office system, log in texts a code, and an unverified sign
       react: { createElement: (type, props, ...children) => ({ type, props, children }),
         useState, useRef: (initial) => useState({ current: initial })[0], useEffect: () => {} },
       'react-native': { StyleSheet: { create: (styles) => styles }, TextInput: 'TextInput' },
-      'expo-router': { useLocalSearchParams: () => ({ step: 'login' }), router: {} },
+      'expo-router': { useLocalSearchParams: () => ({ step: params.step }), router: {} },
       'expo-camera': {}, 'expo-status-bar': {}, 'lucide-react-native': components,
       '../components': components, '../theme': { colors: {}, fonts: {} },
       '../state': { useDemo: () => state }, '../password': {},
@@ -778,10 +779,14 @@ test('on the barangay office system, log in texts a code, and an unverified sign
     });
     const nodes = (node) => Array.isArray(node) ? node.flatMap(nodes)
       : node && typeof node === 'object' ? [node, ...nodes(node.children ?? [])] : [];
+    // Log in opens the number and password screen; "Log in with a code instead" opens the code screen.
+    assert.equal(source.EntryFlow().type, 'LoginScreen');
+    params.step = 'login-code';
     const render = () => { cursor = 0; const screen = source.EntryFlow(); assert.notEqual(screen.type, 'LoginScreen'); return screen.type(screen.props); };
     const page = render();
-    // No password field, password link or face login: the office system signs in with a texted code only.
-    assert.equal(nodes(page).some((node) => ['PasswordInput', 'TextLink'].includes(node.type) && /password/i.test(JSON.stringify(node.children))), false);
+    // The code screen links back to password log in and shows no face login, which the office system lacks.
+    assert.ok(nodes(page).some((node) => node.type === 'TextLink' && /password/i.test(JSON.stringify(node.children))));
+    assert.equal(nodes(page).some((node) => /Face/.test(JSON.stringify(node.children ?? ''))), false);
     assert.equal(nodes(page).some((node) => node.type === 'PasswordInput'), false);
     nodes(page).find((node) => node.type === 'PhoneField').props.onChangeText('9171234567');
     await nodes(render().props.footer).find((node) => node.type === 'Button').props.onPress();
@@ -1289,9 +1294,9 @@ test('on the barangay office system, features it does not serve are unavailable 
   });
   // Each of these is answered with 401 by the office system, which would otherwise end the session.
   for (const call of [
-    () => source.passwordLogin('9171234567', 'Sample2026'), () => source.getPushDevice('s'), () => source.getNotificationPreferences('s'),
+    () => source.getPushDevice('s'), () => source.getNotificationPreferences('s'),
     () => source.askAssistant('s', [], 'en'), () => source.getAssistantMessages('s'), () => source.createWallet('s'),
-    () => source.getFaceChallenge('s', 'enroll'), () => source.requestPasswordReset('9171234567'),
+    () => source.getFaceChallenge('s', 'enroll'),
   ]) {
     await assert.rejects(call(), (error) => source.isUnavailableOnServer(error) && error.status === 404);
   }

@@ -10,8 +10,8 @@ import {
 import { formatDocumentType } from '../format';
 import { useDemo } from '../state';
 import { colors as c } from '../theme';
+import type { Translate } from '../format';
 
-type Translate = (en: string, bs: string) => string;
 
 const normalize = (value: string | null | undefined) => value?.trim().toLowerCase().replace(/\s+/g, ' ') ?? '';
 export const requirementLabel = (requirement: ProgramRequirement, t: Translate) => requirement.documentName || formatDocumentType(requirement.docType, t);

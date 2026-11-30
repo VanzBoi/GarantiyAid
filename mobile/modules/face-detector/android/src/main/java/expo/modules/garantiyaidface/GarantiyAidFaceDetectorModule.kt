@@ -28,6 +28,29 @@ class GarantiyAidFaceDetectorModule : Module() {
       .setMinFaceSize(0.15f).build())
   }
   private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+  // Finds the face to keep in a still selfie; accuracy matters more than speed for one photo.
+  private val stillDetector by lazy {
+    FaceDetection.getClient(FaceDetectorOptions.Builder()
+      .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+      .setMinFaceSize(0.1f).build())
+  }
+
+  /** Saves a cropped photo as a new JPEG in the app cache and returns its file URI. */
+  private fun saveCacheJpeg(bitmap: Bitmap, prefix: String): String {
+    val context = appContext.reactContext ?: throw IllegalStateException("Context unavailable")
+    val file = File.createTempFile(prefix, ".jpg", context.cacheDir)
+    file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+    return Uri.fromFile(file).toString()
+  }
+
+  /** Crops an upright bitmap to a region given as fractions of its width and height. */
+  private fun cropFraction(bitmap: Bitmap, left: Double, top: Double, width: Double, height: Double): Bitmap {
+    val x = (left.coerceIn(0.0, 1.0) * bitmap.width).toInt()
+    val y = (top.coerceIn(0.0, 1.0) * bitmap.height).toInt()
+    val w = (width.coerceIn(0.0, 1.0) * bitmap.width).toInt().coerceIn(1, bitmap.width - x)
+    val h = (height.coerceIn(0.0, 1.0) * bitmap.height).toInt().coerceIn(1, bitmap.height - y)
+    return Bitmap.createBitmap(bitmap, x, y, w, h)
+  }
 
   /** Decodes an app-owned cache image (camera or picker copy) upright. Never reads remote or shared files. */
   private fun uprightCacheBitmap(uri: String, maxSide: Int = 0): Bitmap {
@@ -126,6 +149,31 @@ class GarantiyAidFaceDetectorModule : Module() {
         .addOnFailureListener { promise.reject("FACE_ANALYSIS_FAILED", "Could not analyze camera image", it) }
         .addOnCompleteListener { bitmap.recycle() }
     }
-    OnDestroy { detector.close(); textRecognizer.close(); speechGeneration++; speech?.stop(); speech?.shutdown() }
+    // Keeps only the part of a photo inside the on-screen frame (an ID card or a document), without the background.
+    AsyncFunction("cropImage") { uri: String, left: Double, top: Double, width: Double, height: Double ->
+      val bitmap = uprightCacheBitmap(uri)
+      val cropped = cropFraction(bitmap, left, top, width, height)
+      try { saveCacheJpeg(cropped, "crop-") } finally { if (cropped !== bitmap) cropped.recycle(); bitmap.recycle() }
+    }
+    // Keeps the head and shoulders of the largest face in a selfie. Resolves null when no face is found.
+    AsyncFunction("cropToFace") { uri: String, promise: Promise ->
+      val bitmap = uprightCacheBitmap(uri, 1600)
+      stillDetector.process(InputImage.fromBitmap(bitmap, 0))
+        .addOnSuccessListener { faces ->
+          val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+          if (face == null) { bitmap.recycle(); promise.resolve(null); return@addOnSuccessListener }
+          val box = face.boundingBox
+          val width = box.width() * 2.0
+          val height = box.height() * 2.4
+          val left = box.exactCenterX() - width / 2
+          val top = box.exactCenterY() - height * 0.45
+          val cropped = cropFraction(bitmap, left / bitmap.width, top / bitmap.height, width / bitmap.width, height / bitmap.height)
+          try { promise.resolve(saveCacheJpeg(cropped, "selfie-")) }
+          catch (error: Exception) { promise.reject("FACE_CROP_FAILED", "Could not save the selfie", error) }
+          finally { if (cropped !== bitmap) cropped.recycle(); bitmap.recycle() }
+        }
+        .addOnFailureListener { bitmap.recycle(); promise.reject("FACE_ANALYSIS_FAILED", "Could not find a face in the selfie", it) }
+    }
+    OnDestroy { detector.close(); stillDetector.close(); textRecognizer.close(); speechGeneration++; speech?.stop(); speech?.shutdown() }
   }
 }
