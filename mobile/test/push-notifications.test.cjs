@@ -176,17 +176,18 @@ test('only GarantiyAid alert payloads with a notification id are accepted', () =
 
 test('push device API calls keep the token out of URLs and send it once in the JSON body', async () => {
   const requests = [];
+  // Push devices are a standalone API route; the barangay office system does not serve them yet.
   const source = loadSource('api.ts', { 'react-native': { Platform: { OS: 'android' } } }, {
-    process: { env: { EXPO_PUBLIC_API_URL: 'http://10.0.2.2:4000/api/v1/mobile' } }, AbortController, setTimeout, clearTimeout,
+    process: { env: { EXPO_PUBLIC_API_URL: 'http://10.0.2.2:4000' } }, AbortController, setTimeout, clearTimeout,
     fetch: async (url, init) => { requests.push({ url, init }); return { status: 200, ok: true, json: async () => ({ data: { status: 'on' } }) }; },
   });
   await source.getPushDevice('session');
   await source.registerPushDevice('session', { token: TOKEN, platform: 'android', language: 'en' });
   await source.removePushDevice('session');
   assert.deepEqual(requests.map(({ url, init }) => [init.method ?? 'GET', url]), [
-    ['GET', 'http://10.0.2.2:4000/api/v1/mobile/beneficiaries/me/push-device'],
-    ['PUT', 'http://10.0.2.2:4000/api/v1/mobile/beneficiaries/me/push-device'],
-    ['DELETE', 'http://10.0.2.2:4000/api/v1/mobile/beneficiaries/me/push-device'],
+    ['GET', 'http://10.0.2.2:4000/beneficiaries/me/push-device'],
+    ['PUT', 'http://10.0.2.2:4000/beneficiaries/me/push-device'],
+    ['DELETE', 'http://10.0.2.2:4000/beneficiaries/me/push-device'],
   ]);
   assert.ok(requests.every(({ url, init }) => !url.includes('PushToken') && init.headers.Authorization === 'Bearer session'));
   assert.deepEqual(JSON.parse(requests[1].init.body), { token: TOKEN, platform: 'android', language: 'en' });

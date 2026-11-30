@@ -20,7 +20,7 @@ import { useDemo, type RegistrationInfo } from '../state';
 import { colors as c, fonts, radius } from '../theme';
 
 export const REGISTRATION_STEPS = 6;
-type Translate = (en: string, bs: string) => string;
+export type Translate = (en: string, bs: string) => string;
 /** "Step 2 of 6 · Personal details", shared by every registration screen. */
 export function registrationStepLabel(step: number, t: Translate) {
   const names = [
@@ -28,7 +28,7 @@ export function registrationStepLabel(step: number, t: Translate) {
     t('Personal details', 'Personal nga detalye'),
     t('Address', 'Adres'),
     t('Program', 'Programa'),
-    t('Number & password', 'Numero ug password'),
+    IS_SHARED_BACKEND ? t('Mobile number', 'Mobile number') : t('Number & password', 'Numero ug password'),
     t('Verify code', 'I-verify ang code'),
   ];
   return t(`Step ${step} of ${REGISTRATION_STEPS} · ${names[step - 1]}`, `Lakang ${step} sa ${REGISTRATION_STEPS} · ${names[step - 1]}`);

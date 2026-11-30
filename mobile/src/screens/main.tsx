@@ -520,7 +520,9 @@ export function HomeScreen() {
         <QuickAction style={s.gridItem} label={t('Claim status', 'Kahimtang sa claim')} icon={ListChecks} tone="green" onPress={() => go('claim-status')} />
         <QuickAction style={s.gridItem} label={t('My programs', 'Akong programa')} icon={BookOpen} tone="navy" onPress={() => go('programs')} />
         <QuickAction style={s.gridItem} label={t('Documents', 'Mga dokumento')} icon={FileText} tone="accent" onPress={() => go('enrollment-documents')} />
-        <QuickAction style={s.gridItem} label={t('Scan QR', 'I-scan ang QR')} icon={ScanLine} tone="primary" onPress={() => router.push('/scan')} />
+        {IS_SHARED_BACKEND
+          ? <QuickAction style={s.gridItem} label={t('My requests', 'Akong mga request')} icon={Landmark} tone="primary" onPress={() => router.push('/requests')} />
+          : <QuickAction style={s.gridItem} label={t('Scan QR', 'I-scan ang QR')} icon={ScanLine} tone="primary" onPress={() => router.push('/scan')} />}
       </View>
 
       {wallet ? (
@@ -700,23 +702,34 @@ export function WalletScreen() {
               </Txt>
             ) : null}
             <Badge tone="light">{t('Simulation only · no real funds', 'Simulation lamang · walay tinuod nga kuwarta')}</Badge>
-            {wallet && !wallet.wallet ? (
+            {/* The barangay office system keeps wallet records only; it has no simulated wallet to create or use. */}
+            {wallet && !wallet.wallet && !IS_SHARED_BACKEND ? (
               <Button variant="white" icon={Plus} onPress={() => router.push('/wallet-action/create')}>
                 {t('Create wallet', 'Paghimo og wallet')}
               </Button>
             ) : null}
           </GradientCard>
           <View style={s.grid}>
-            <QuickAction style={s.gridItem} label={t('Add credit', 'Dugang credit')} icon={Plus} tone="green"
-              disabled={!wallet?.wallet?.walletNumber} caption={wallet?.wallet && !wallet.wallet.walletNumber ? t('Not on this server', 'Wala niini nga server') : undefined}
-              onPress={() => router.push('/wallet-action/credit')} />
-            <QuickAction style={s.gridItem} label={t('Transfer', 'Ibalhin')} icon={Send} tone="accent"
-              disabled={!wallet?.wallet?.walletNumber} caption={wallet?.wallet && !wallet.wallet.walletNumber ? t('Not on this server', 'Wala niini nga server') : undefined}
-              onPress={() => router.push('/wallet-action/transfer')} />
+            {!IS_SHARED_BACKEND && (
+              <>
+                <QuickAction style={s.gridItem} label={t('Add credit', 'Dugang credit')} icon={Plus} tone="green"
+                  disabled={!wallet?.wallet?.walletNumber} caption={wallet?.wallet && !wallet.wallet.walletNumber ? t('Not on this server', 'Wala niini nga server') : undefined}
+                  onPress={() => router.push('/wallet-action/credit')} />
+                <QuickAction style={s.gridItem} label={t('Transfer', 'Ibalhin')} icon={Send} tone="accent"
+                  disabled={!wallet?.wallet?.walletNumber} caption={wallet?.wallet && !wallet.wallet.walletNumber ? t('Not on this server', 'Wala niini nga server') : undefined}
+                  onPress={() => router.push('/wallet-action/transfer')} />
+              </>
+            )}
             <QuickAction style={s.gridItem} label={t('History', 'Kasaysayan')} icon={History} onPress={() => go('transactions')} />
-            <QuickAction style={s.gridItem} label={t('My wallet QR', 'Akong wallet QR')} icon={QrCode} tone="navy"
-              disabled={!wallet?.wallet?.walletNumber} onPress={() => router.push('/wallet-action/qr')} />
-            <QuickAction style={s.gridItem} label={t('Scan QR', 'I-scan ang QR')} icon={ScanLine} tone="primary" onPress={() => router.push('/scan')} />
+            {IS_SHARED_BACKEND
+              ? <QuickAction style={s.gridItem} label={t('QR claim pass', 'QR claim pass')} icon={QrCode} tone="navy" onPress={() => go('qr-pass')} />
+              : (
+                <>
+                  <QuickAction style={s.gridItem} label={t('My wallet QR', 'Akong wallet QR')} icon={QrCode} tone="navy"
+                    disabled={!wallet?.wallet?.walletNumber} onPress={() => router.push('/wallet-action/qr')} />
+                  <QuickAction style={s.gridItem} label={t('Scan QR', 'I-scan ang QR')} icon={ScanLine} tone="primary" onPress={() => router.push('/scan')} />
+                </>
+              )}
             <QuickAction style={s.gridItem} label={t('Claim status', 'Kahimtang sa claim')} icon={ListChecks} tone="green" onPress={() => go('claim-status')} />
           </View>
           <Notice>

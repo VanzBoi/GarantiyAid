@@ -17,7 +17,32 @@ export class ApiRequestError extends Error {
   }
 }
 
+/**
+ * Routes the shared staff backend serves under /api/v1/mobile. It answers any other path with 401, which the app
+ * would take as an expired session and sign the person out, so other features are reported unavailable locally.
+ */
+const SHARED_BACKEND_ROUTES: [method: string, path: RegExp][] = [
+  ['GET', /^\/(auth\/)?barangays$/],
+  ['POST', /^\/auth\/(register|otp\/request|otp\/verify|logout)$/],
+  ['GET', /^\/beneficiaries\/me(\/(biometrics|document-requirements|documents|notifications|overview|support|wallet))?$/],
+  ['PATCH', /^\/beneficiaries\/me$/],
+  ['GET', /^\/beneficiaries\/me\/(documents\/[^/]+\/content|support\/[^/]+)$/],
+  ['PATCH', /^\/beneficiaries\/me\/notifications\/[^/]+\/read$/],
+  ['POST', /^\/beneficiaries\/me\/(biometric-consents|claim-pass|documents|identity|support)$/],
+  ['POST', /^\/beneficiaries\/me\/(biometric-consents\/[^/]+\/revoke|documents\/[^/]+\/replacement|support\/[^/]+\/messages)$/],
+  ['GET', /^\/intakes$/],
+  ['POST', /^\/intakes$/],
+];
+
+export function isSharedBackendRoute(method: string, path: string) {
+  const route = path.split('?')[0];
+  return SHARED_BACKEND_ROUTES.some(([allowed, pattern]) => allowed === method.toUpperCase() && pattern.test(route));
+}
+
 async function request<T>(path: string, init?: RequestInit, timeoutMs = 10_000): Promise<T> {
+  if (IS_SHARED_BACKEND && !isSharedBackendRoute(init?.method ?? 'GET', path)) {
+    throw new ApiRequestError('NOT_FOUND', 'This feature is not available on the barangay office system yet.', 404);
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {

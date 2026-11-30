@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { BiometricConsentScreen, BiometricEnrollmentScreen } from './biometrics';
-import { IdCameraScreen, REGISTRATION_STEPS, registrationStepLabel, saveRegistrationId, ValidIdStep } from './valid-id';
+import { IdCameraScreen, REGISTRATION_STEPS, registrationStepLabel, saveRegistrationId, ValidIdStep, type Translate } from './valid-id';
 import { ProgramStep, saveRegistrationProgram } from './program-step';
 import { LoginScreen } from './login';
 import { StatusBar } from 'expo-status-bar';
@@ -516,7 +516,8 @@ function AccountAddress() {
 export function EntryFlow() {
   const { step } = useLocalSearchParams<{ step: string }>();
   // Log in is number + password (or face login); sign-up codes still verify a new number.
-  if (step === 'login') return <LoginScreen />;
+  // The shared staff backend has no passwords: people log in with a code texted to their number.
+  if (step === 'login') return IS_SHARED_BACKEND ? <PhoneEntry key={step} login /> : <LoginScreen />;
   if (step === 'mobile-number') return <PhoneEntry key={step} login={false} />;
   if (step === 'valid-id') return <ValidIdStep />;
   if (step === 'id-camera') return <IdCameraScreen />;
@@ -535,6 +536,33 @@ export function EntryFlow() {
   );
 }
 
+const CODE_RESEND_WAIT_SECONDS = 60;
+
+/**
+ * Explains a failed code request. The server allows one code a minute, so a retry right after its SMS
+ * gateway failed is refused as "too soon"; that retry keeps showing the gateway failure, which is the real cause.
+ */
+function codeRequestMessage(requestError: unknown, t: Translate, deliveryFailedRecently: boolean) {
+  const code = requestError instanceof ApiRequestError ? requestError.code : undefined;
+  if (code === 'OTP_DELIVERY_FAILED' || (code === 'OTP_TOO_SOON' && deliveryFailedRecently)) {
+    return t(
+      "The text with your code could not be sent. The office's SMS service is not working right now; your number is fine. Try again in a minute, or tell the barangay office if it keeps happening.",
+      'Wala maipadala ang text nga naay imong code. Naay problema karon ang SMS service sa opisina; walay problema ang imong numero. Sulayi pag-usab human sa usa ka minuto, o sultihi ang barangay office kon magbalik-balik.',
+    );
+  }
+  if (code === 'OTP_TOO_SOON') {
+    return t(
+      'A code was already sent to this number in the last minute. Check your messages, or wait to ask for a new one.',
+      'Naay code nga gipadala na niini nga numero sulod sa miaging minuto. Tan-awa ang imong messages, o hulat usa mangayo og bag-o.',
+    );
+  }
+  return requestError instanceof ApiRequestError ? requestError.message : null;
+}
+
+function isCodeWaitError(requestError: unknown) {
+  return requestError instanceof ApiRequestError && (requestError.code === 'OTP_DELIVERY_FAILED' || requestError.code === 'OTP_TOO_SOON');
+}
+
 function PhoneEntry({ login }: { login: boolean }) {
   const { phone, setPhone, registration, setRegistration, t } = useDemo();
   const [value, setValue] = useState(phone);
@@ -543,9 +571,16 @@ function PhoneEntry({ login }: { login: boolean }) {
   const [passwordErrors, setPasswordErrors] = useState<{ password?: boolean; confirm?: boolean }>({});
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [waitSeconds, setWaitSeconds] = useState(0);
   const sendingCode = useRef(false);
+  const deliveryFailedAt = useRef(0);
+  useEffect(() => {
+    if (!waitSeconds) return;
+    const timer = setTimeout(() => setWaitSeconds((seconds) => Math.max(0, seconds - 1)), 1000);
+    return () => clearTimeout(timer);
+  }, [waitSeconds]);
   const send = async () => {
-    if (sendingCode.current) return;
+    if (sendingCode.current || waitSeconds) return;
     if (!/^9\d{9}$/.test(value)) {
       setError(
         t(
@@ -569,7 +604,14 @@ function PhoneEntry({ login }: { login: boolean }) {
       let developmentOtp: string | undefined;
       let purpose: 'login' | 'register' = login ? 'login' : 'register';
       if (login) {
-        developmentOtp = (await requestOtp(value, 'login')).developmentOtp;
+        try {
+          developmentOtp = (await requestOtp(value, 'login')).developmentOtp;
+        } catch (loginError) {
+          // Signed up but never entered the code: verify the number first, which finishes the sign-up.
+          if (!(loginError instanceof ApiRequestError) || loginError.code !== 'ACCOUNT_NOT_VERIFIED') throw loginError;
+          purpose = 'register';
+          developmentOtp = (await requestOtp(value, purpose)).developmentOtp;
+        }
       } else {
         if (!registration.barangayId) {
           setError(
@@ -617,30 +659,35 @@ function PhoneEntry({ login }: { login: boolean }) {
         ...(developmentOtp ? { developmentOtp } : {}),
       });
     } catch (requestError) {
+      const deliveryFailedRecently = Date.now() - deliveryFailedAt.current < CODE_RESEND_WAIT_SECONDS * 1000;
+      if (requestError instanceof ApiRequestError && requestError.code === 'OTP_DELIVERY_FAILED') deliveryFailedAt.current = Date.now();
+      if (isCodeWaitError(requestError)) setWaitSeconds(CODE_RESEND_WAIT_SECONDS);
       setError(
-        requestError instanceof ApiRequestError
-          ? requestError.message
-          : t('Could not send a code. Try again.', 'Wala maipadala ang code. Sulayi pag-usab.'),
+        codeRequestMessage(requestError, t, deliveryFailedRecently)
+          ?? t('Could not send a code. Try again.', 'Wala maipadala ang code. Sulayi pag-usab.'),
       );
     } finally {
       sendingCode.current = false;
       setLoading(false);
     }
   };
+  const waitLabel = `0:${String(waitSeconds).padStart(2, '0')}`;
   return (
     <Page
       footer={
         <>
-          <Button onPress={send} loading={loading}>
-            {login
-              ? t('Send Login Code', 'Ipadala ang Login Code')
-              : t('Send Code', 'Ipadala ang Code')}
+          <Button onPress={send} loading={loading} disabled={waitSeconds > 0}>
+            {waitSeconds
+              ? t(`Try again in ${waitLabel}`, `Sulayi pag-usab sa ${waitLabel}`)
+              : login
+                ? t('Send Login Code', 'Ipadala ang Login Code')
+                : t('Send Code', 'Ipadala ang Code')}
           </Button>
-          {login ? (
+          {login ? (IS_SHARED_BACKEND ? null : (
             <TextLink onPress={() => router.push('/reset-password')}>
               {t('Trouble signing in? Recover account', 'Dili maka-log in? Irecover ang account')}
             </TextLink>
-          ) : (
+          )) : (
             <Txt variant="small" style={{ textAlign: 'center' }}>
               {t(
                 'By continuing, you agree to receive account verification messages when this app is connected.',
@@ -661,10 +708,15 @@ function PhoneEntry({ login }: { login: boolean }) {
         </Txt>
         <Txt style={{ color: c.muted, textAlign: 'center', maxWidth: 320 }}>
           {login
-            ? t(
-                'Log in to view your schedule or claim your assistance.',
-                'Log in aron makita ang iskedyul o ma-claim ang ayuda.',
-              )
+            ? IS_SHARED_BACKEND
+              ? t(
+                  'Enter your mobile number. We will text you a 6-digit code to log in.',
+                  'Isulod ang imong mobile number. Padad-an ka namo og 6 ka numero nga code para maka-log in.',
+                )
+              : t(
+                  'Log in to view your schedule or claim your assistance.',
+                  'Log in aron makita ang iskedyul o ma-claim ang ayuda.',
+                )
             : IS_SHARED_BACKEND
               ? t(
                   'You will log in with a code sent to this number. We send one now to confirm the number is yours.',
@@ -717,28 +769,31 @@ function PhoneEntry({ login }: { login: boolean }) {
       </Card>
       {login && (
         <>
+          {/* The barangay office system has only code login, so it shows no password or face options. */}
           {!IS_SHARED_BACKEND && (
-            <TextLink onPress={() => router.push('/account/password-login')}>
-              {t('Log in with password instead', 'Log in gamit ang password')}
-            </TextLink>
+            <>
+              <TextLink onPress={() => router.push('/account/password-login')}>
+                {t('Log in with password instead', 'Log in gamit ang password')}
+              </TextLink>
+              <View style={[styles.row, { gap: 12 }]}>
+                <View style={s.rule} />
+                <Txt variant="small">{t('OTHER OPTIONS', 'UBANG PAAGI')}</Txt>
+                <View style={s.rule} />
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityHint={t('Explains why face login is not available yet.', 'Nagpasabot nganong dili pa magamit ang face login.')}
+                onPress={() => router.push('/face-login')}
+                style={({ pressed }) => [s.faceLogin, pressed && { backgroundColor: c.primarySoft }]}
+              >
+                <IconCircle icon={ScanFace} size={44} square tone="neutral" />
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Txt variant="label">{t('Login with Face', 'Log in pinaagi sa Nawong')}</Txt>
+                  <Badge tone="neutral">{t('Not available yet', 'Dili pa magamit')}</Badge>
+                </View>
+              </Pressable>
+            </>
           )}
-          <View style={[styles.row, { gap: 12 }]}>
-            <View style={s.rule} />
-            <Txt variant="small">{t('OTHER OPTIONS', 'UBANG PAAGI')}</Txt>
-            <View style={s.rule} />
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityHint={t('Explains why face login is not available yet.', 'Nagpasabot nganong dili pa magamit ang face login.')}
-            onPress={() => router.push('/face-login')}
-            style={({ pressed }) => [s.faceLogin, pressed && { backgroundColor: c.primarySoft }]}
-          >
-            <IconCircle icon={ScanFace} size={44} square tone="neutral" />
-            <View style={{ flex: 1, gap: 4 }}>
-              <Txt variant="label">{t('Login with Face', 'Log in pinaagi sa Nawong')}</Txt>
-              <Badge tone="neutral">{t('Not available yet', 'Dili pa magamit')}</Badge>
-            </View>
-          </Pressable>
           <View style={[styles.row, { justifyContent: 'center', gap: 2 }]}>
             <Txt variant="small">{t("Don't have an account?", 'Wala pay account?')}</Txt>
             <TextLink onPress={() => flow('valid-id')}>{t('Register', 'Magparehistro')}</TextLink>
@@ -900,10 +955,10 @@ function OTP() {
             setSeconds(60);
             setCode('');
           } catch (requestError) {
+            if (isCodeWaitError(requestError)) setSeconds(CODE_RESEND_WAIT_SECONDS);
             setError(
-              requestError instanceof ApiRequestError
-                ? requestError.message
-                : t('Could not resend the code. Try again.', 'Wala maipadala pag-usab ang code.'),
+              codeRequestMessage(requestError, t, false)
+                ?? t('Could not resend the code. Try again.', 'Wala maipadala pag-usab ang code.'),
             );
           } finally {
             setLoading(false);

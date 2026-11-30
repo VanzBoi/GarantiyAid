@@ -666,6 +666,132 @@ test('existing accounts finish signup through the correct login or registration 
   }
 });
 
+test('a failed SMS gateway is named as the cause, also on the too-soon retry, and the send button counts down', async () => {
+  let cursor = 0;
+  const slots = [], requests = [];
+  let otpFailure = 'OTP_TOO_SOON';
+  const state = {
+    phone: '9912920956', setPhone: () => {}, t: (en) => en, setRegistration: () => {},
+    registration: { firstName: 'Test', lastName: 'Beneficiary', birthDate: '2000-02-29',
+      sex: 'Female', address: '12 Test Street', barangayId: 'test-area', password: 'Sample2026' },
+  };
+  const useState = (initial) => {
+    const index = cursor++;
+    if (!(index in slots)) slots[index] = initial;
+    return [slots[index], (value) => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
+  };
+  const components = new Proxy({}, { get: (_, key) => key === 'flow' ? () => { throw new Error('must not leave the number step'); } : String(key) });
+  const source = loadSource('screens/entry.tsx', {
+    react: { createElement: (type, props, ...children) => ({ type, props, children }),
+      useState, useRef: (initial) => useState({ current: initial })[0], useEffect: () => {} },
+    'react-native': { StyleSheet: { create: (styles) => styles }, TextInput: 'TextInput' },
+    'expo-router': { useLocalSearchParams: () => ({ step: 'mobile-number' }), router: {} },
+    'expo-camera': {}, 'expo-status-bar': {}, 'lucide-react-native': components,
+    '../components': components, '../theme': { colors: {}, fonts: {} },
+    '../state': { useDemo: () => state },
+    '../password': { meetsPasswordRules: () => true, StrengthMeter: 'StrengthMeter' },
+    './login': { LoginScreen: 'LoginScreen' }, './program-step': { ProgramStep: () => null },
+    './valid-id': { REGISTRATION_STEPS: 6, registrationStepLabel: (step) => `Step ${step}`, ValidIdStep: () => null, IdCameraScreen: () => null },
+    '../api': {
+      ApiRequestError,
+      registerBeneficiary: async () => {
+        requests.push('create');
+        // The first send creates the account but its SMS fails; later sends find the account.
+        throw new ApiRequestError(requests.length === 1 ? 503 : 409, undefined, requests.length === 1 ? 'OTP_DELIVERY_FAILED' : 'PHONE_ALREADY_REGISTERED');
+      },
+      requestOtp: async () => { requests.push('resend'); throw new ApiRequestError(429, undefined, otpFailure); },
+    },
+  });
+  const nodes = (node) => Array.isArray(node) ? node.flatMap(nodes)
+    : node && typeof node === 'object' ? [node, ...nodes(node.children ?? [])] : [];
+  const render = () => {
+    cursor = 0;
+    const screen = source.EntryFlow();
+    const page = screen.type(screen.props);
+    return { button: nodes(page.props.footer).find((node) => node.type === 'Button'), field: nodes(page).find((node) => node.type === 'PhoneField') };
+  };
+  const gatewayFailure = /office's SMS service is not working/;
+  const finishCountdown = () => { slots[slots.indexOf(60)] = 0; };
+
+  await render().button.props.onPress();
+  let view = render();
+  assert.match(view.field.props.error, gatewayFailure);
+  assert.equal(view.button.props.disabled, true);
+  assert.deepEqual(view.button.children, ['Try again in 0:60']);
+  await view.button.props.onPress(); // Tapping during the countdown asks for nothing.
+  assert.deepEqual(requests, ['create']);
+
+  // The retry is refused as too soon only because the failed code still counts; the real cause stays shown.
+  finishCountdown();
+  await render().button.props.onPress();
+  view = render();
+  assert.deepEqual(requests, ['create', 'create', 'resend']);
+  assert.match(view.field.props.error, gatewayFailure);
+  assert.equal(view.button.props.disabled, true);
+
+  // Without a recent gateway failure, too soon means a code was already sent.
+  finishCountdown();
+  slots.find((slot) => slot && typeof slot === 'object' && slot.current > 0).current = 0;
+  await render().button.props.onPress();
+  assert.match(render().field.props.error, /already sent to this number in the last minute/);
+
+  // A gateway failure on its own is also explained, and an unrelated error keeps the server's message.
+  for (const [code, expected] of [['OTP_DELIVERY_FAILED', gatewayFailure], ['ACCOUNT_INACTIVE', /^Request failed$/]]) {
+    finishCountdown();
+    otpFailure = code;
+    await render().button.props.onPress();
+    view = render();
+    assert.match(view.field.props.error, expected);
+    assert.equal(view.button.props.disabled, code === 'OTP_DELIVERY_FAILED');
+  }
+});
+
+test('on the barangay office system, log in texts a code, and an unverified sign-up is finished by its sign-up code', async () => {
+  for (const verified of [true, false]) {
+    let cursor = 0, navigation;
+    const slots = [], requests = [];
+    const state = { phone: '', setPhone: (phone) => { state.phone = phone; }, t: (en) => en, setRegistration: () => {}, registration: {} };
+    const useState = (initial) => {
+      const index = cursor++;
+      if (!(index in slots)) slots[index] = initial;
+      return [slots[index], (value) => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
+    };
+    const components = new Proxy({}, { get: (_, key) => key === 'flow' ? (step, values) => { navigation = { step, ...values }; } : String(key) });
+    const source = loadSource('screens/entry.tsx', {
+      react: { createElement: (type, props, ...children) => ({ type, props, children }),
+        useState, useRef: (initial) => useState({ current: initial })[0], useEffect: () => {} },
+      'react-native': { StyleSheet: { create: (styles) => styles }, TextInput: 'TextInput' },
+      'expo-router': { useLocalSearchParams: () => ({ step: 'login' }), router: {} },
+      'expo-camera': {}, 'expo-status-bar': {}, 'lucide-react-native': components,
+      '../components': components, '../theme': { colors: {}, fonts: {} },
+      '../state': { useDemo: () => state }, '../password': {},
+      './login': { LoginScreen: 'LoginScreen' }, './program-step': {},
+      './valid-id': { REGISTRATION_STEPS: 6, registrationStepLabel: () => '', ValidIdStep: () => null, IdCameraScreen: () => null },
+      '../api': {
+        ApiRequestError, IS_SHARED_BACKEND: true,
+        requestOtp: async (phone, purpose) => {
+          requests.push(purpose);
+          if (!verified && purpose === 'login') throw new ApiRequestError(403, undefined, 'ACCOUNT_NOT_VERIFIED');
+          return {};
+        },
+      },
+    });
+    const nodes = (node) => Array.isArray(node) ? node.flatMap(nodes)
+      : node && typeof node === 'object' ? [node, ...nodes(node.children ?? [])] : [];
+    const render = () => { cursor = 0; const screen = source.EntryFlow(); assert.notEqual(screen.type, 'LoginScreen'); return screen.type(screen.props); };
+    const page = render();
+    // No password field, password link or face login: the office system signs in with a texted code only.
+    assert.equal(nodes(page).some((node) => ['PasswordInput', 'TextLink'].includes(node.type) && /password/i.test(JSON.stringify(node.children))), false);
+    assert.equal(nodes(page).some((node) => node.type === 'PasswordInput'), false);
+    nodes(page).find((node) => node.type === 'PhoneField').props.onChangeText('9171234567');
+    await nodes(render().props.footer).find((node) => node.type === 'Button').props.onPress();
+    assert.deepEqual(requests, verified ? ['login'] : ['login', 'register']);
+    assert.equal(navigation.step, 'otp');
+    assert.equal(navigation.intent, verified ? 'login' : 'register');
+    assert.equal(state.phone, '9171234567');
+  }
+});
+
 test('account recovery requests the existing login code, prevents duplicate sends, and navigates only after success', async () => {
   for (const mode of ['development', 'sms', 'leave']) {
     let cursor = 0, cleanup, navigation, calls = 0, waiting = deferred();
@@ -1152,6 +1278,34 @@ test('shared backend requests preserve the mobile prefix and translate validatio
   });
   await assert.rejects(source.updateProfile('mobile-session', { firstName: '123' }),
     (error) => error.status === 400 && error.fields.firstName === 'Use letters');
+});
+
+test('on the barangay office system, features it does not serve are unavailable without a request, never a 401 sign-out', async () => {
+  const requests = [];
+  const source = loadSource('api.ts', { 'react-native': { Platform: { OS: 'android' } } }, {
+    process: { env: { EXPO_PUBLIC_API_URL: 'https://office.example/api/v1/mobile' } }, AbortController, setTimeout, clearTimeout,
+    fetch: async (url, init) => { requests.push(`${init.method ?? 'GET'} ${url.replace('https://office.example/api/v1/mobile', '')}`);
+      return { status: 200, ok: true, json: async () => ({ data: {} }) }; },
+  });
+  // Each of these is answered with 401 by the office system, which would otherwise end the session.
+  for (const call of [
+    () => source.passwordLogin('9171234567', 'Sample2026'), () => source.getPushDevice('s'), () => source.getNotificationPreferences('s'),
+    () => source.askAssistant('s', [], 'en'), () => source.getAssistantMessages('s'), () => source.createWallet('s'),
+    () => source.requestProgram('s', { programCode: 'TUPAD' }), () => source.getFaceChallenge('s', 'enroll'), () => source.requestPasswordReset('9171234567'),
+  ]) {
+    await assert.rejects(call(), (error) => source.isUnavailableOnServer(error) && error.status === 404);
+  }
+  assert.deepEqual(requests, []);
+  // What it does serve still goes out, with query strings and encoded IDs.
+  await source.requestOtp('9171234567', 'login');
+  await source.getCurrentBeneficiary('s');
+  await source.getSupportRequests('s', 2);
+  await source.getSupportRequest('s', 'thread/1');
+  await source.markNotificationRead('s', 'n1');
+  await source.issueClaimPass('s');
+  assert.deepEqual(requests, ['POST /auth/otp/request', 'GET /beneficiaries/me', 'GET /beneficiaries/me/support?page=2',
+    'GET /beneficiaries/me/support/thread%2F1', 'PATCH /beneficiaries/me/notifications/n1/read', 'POST /beneficiaries/me/claim-pass']);
+  assert.equal(source.isSharedBackendRoute('DELETE', '/beneficiaries/me'), false);
 });
 
 test('a pre-upload document list cannot hide a confirmed upload', async () => {
