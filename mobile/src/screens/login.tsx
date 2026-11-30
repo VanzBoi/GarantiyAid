@@ -57,7 +57,11 @@ export function LoginScreen() {
           ? t('The mobile number or password is incorrect.', 'Sayop ang numero o password.')
           : cause instanceof ApiRequestError && cause.code === 'TOO_MANY_ATTEMPTS'
             ? t('Too many incorrect tries. Wait 15 minutes or reset your password.', 'Daghan na kaayong sayop. Paghulat og 15 minutos o i-reset ang password.')
-            : cause instanceof ApiRequestError ? cause.message
+            : cause instanceof ApiRequestError && cause.code === 'RATE_LIMIT_EXCEEDED'
+              ? t('Too many log in attempts from this connection. Wait a few minutes and try again.', 'Daghan kaayong pagsulay sa pag-log in. Paghulat og pipila ka minuto ug sulayi pag-usab.')
+            : cause instanceof ApiRequestError && cause.code === 'ACCOUNT_INACTIVE'
+              ? t('This beneficiary account is inactive. Contact your barangay facilitator.', 'Dili aktibo kini nga beneficiary account. Kontaka ang imong barangay facilitator.')
+            : cause instanceof ApiRequestError && cause.code !== 'NETWORK_ERROR' ? cause.message
               : t('Could not log in. Check your internet and try again.', 'Wala makalog in. Susiha ang internet ug sulayi pag-usab.'),
       });
     } finally {

@@ -111,9 +111,11 @@ export function claimProgress(
   // The current claim defines this cycle; history only applies when no claim is in progress.
   // 'claimed' (shared backend) and 'completed' (standalone backend) both mean assistance was received.
   const isDone = (status: string) => status === 'claimed' || status === 'completed';
+  // Without a current claim, a finished claim counts when no other event is scheduled, or when it is for the
+  // scheduled event itself (the schedule shown can be older than the release that closed it).
   const claimed = current
     ? isDone(current.status) ? current : undefined
-    : schedule ? undefined : wallet?.claims?.find((claim) => isDone(claim.status));
+    : wallet?.claims?.find((claim) => isDone(claim.status) && (!schedule || claim.distributionId === schedule.distributionId));
   const inProgress = current && ['pending', 'verified'].includes(current.status);
   const registered = !!beneficiary || !!overview;
   return [
@@ -173,6 +175,7 @@ export function HomeScreen() {
     overviewError,
     refreshOverview,
     wallet,
+    refreshWallet,
     notifications,
     documents,
     documentsLoading,
@@ -204,12 +207,17 @@ export function HomeScreen() {
     }, () => { /* Offline: keep what was shown. */ });
   };
   useEffect(checkOfficeLink, [accessToken]);
-  // Each time Home is opened again, pick up staff decisions (registration, program approved, schedule published).
+  // Each time Home is opened again, pick up staff decisions (registration, program approved, schedule published,
+  // a scanned QR pass or released assistance) and the notices staff sent.
   const lastRefresh = useRef(Date.now());
   const refreshDecisions = () => {
     if (!accessToken || Date.now() - lastRefresh.current < 30_000) return;
     lastRefresh.current = Date.now();
     void refreshOverview();
+    if (isLinked(beneficiary)) {
+      void refreshWallet();
+      void refreshNotifications();
+    }
     checkOfficeLink();
   };
   useFocusEffect(useCallback(refreshDecisions, [accessToken]));
@@ -662,8 +670,18 @@ export function ReceiptBody({ entry, t }: { entry: WalletTransaction; t: Transla
 }
 
 export function WalletScreen() {
-  const { wallet, walletLoading, walletError, refreshWallet, t } = useDemo();
+  const { wallet, walletLoading, walletError, refreshWallet, refreshOverview, t } = useDemo();
   const [selected, setSelected] = useState<WalletTransaction | null>(null);
+  // Claim records change at the distribution (QR scanned, assistance released), so read them again when the tab
+  // is opened, at most every 15 seconds; the schedule they close is read with them.
+  const lastRead = useRef(0);
+  const refresh = useRef(() => Promise.all([refreshWallet(), refreshOverview()]));
+  refresh.current = () => Promise.all([refreshWallet(), refreshOverview()]);
+  useFocusEffect(useCallback(() => {
+    if (Date.now() - lastRead.current < 15_000) return;
+    lastRead.current = Date.now();
+    void refresh.current();
+  }, []));
   const entries = wallet?.transactions ?? [];
   const currentClaim = wallet?.currentClaim;
   const claims = (wallet?.claims ?? []).filter(claim => claim.id !== currentClaim?.id);

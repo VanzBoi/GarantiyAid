@@ -9,7 +9,13 @@ const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
 const { tmpdir } = require('node:os');
 
-test('the real mobile API shares accounts, schedules, QR verification, releases, ledger history, documents, and logout with staff', async () => {
+// Written for the earlier mobile API patches (registration that creates the beneficiary, notification preferences and
+// in-app notices). The staff backend replaced that module; shared-claim-pass covers QR, release, history and logout.
+const preferencesOnBackend = fs.readFileSync(path.resolve(__dirname, '../../shared-backend/src/modules/mobile/mobile.routes.js'), 'utf8')
+  .includes('notification-preferences');
+test('the real mobile API shares accounts, schedules, QR verification, releases, ledger history, documents, and logout with staff', {
+  skip: !preferencesOnBackend && 'The staff backend has no notification preferences (mobile-notification-preferences.patch not applied).',
+}, async () => {
   const shared = path.resolve(__dirname, '../../shared-backend');
   assert.ok(fs.existsSync(path.join(shared, '.env')), 'Prepare the shared-backend checkout, private .env, and migrated test database using docs/shared-backend-integration.md.');
   require(path.join(shared, 'node_modules/dotenv')).config({ path: path.join(shared, '.env'), quiet: true });

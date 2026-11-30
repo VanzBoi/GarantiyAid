@@ -1529,7 +1529,7 @@ test('wallet empty history appears only after a successful load', () => {
   const source = loadSource('screens/main.tsx', {
     react: {
       createElement: (type, props, ...children) => ({ type, props, children }),
-      useState: (initial) => [initial, () => {}],
+      useState: (initial) => [initial, () => {}], useRef: (current) => ({ current }), useCallback: (fn) => fn,
     },
     'react-native': { StyleSheet: { create: (styles) => styles } },
     'expo-router': {},
@@ -1569,7 +1569,8 @@ test('wallet distinguishes physical release evidence, pending verification, miss
     }] } };
   const components = new Proxy({}, { get: (_, key) => String(key) });
   const source = loadSource('screens/main.tsx', {
-    react: { createElement: (type, props, ...children) => ({ type, props, children }), useState: initial => [initial, () => {}] },
+    react: { createElement: (type, props, ...children) => ({ type, props, children }), useState: initial => [initial, () => {}],
+      useRef: current => ({ current }), useCallback: fn => fn },
     'react-native': { StyleSheet: { create: styles => styles } }, 'expo-router': {},
     'lucide-react-native': components, '../components': components,
     '../state': { useDemo: () => state, peso, signedPeso }, '../api': { isLinked: () => true },
@@ -1651,8 +1652,10 @@ test('notification screens render saved records, translations, and honest loadin
 
 function claimPassScreen(issueClaimPass) {
   const slots = [], pendingEffects = [], timers = new Map();
-  let cursor = 0, timerId = 0, now = Date.now(), resets = 0, destination;
-  const state = { accessToken: 'owner', t: (en) => en,
+  let cursor = 0, timerId = 0, now = Date.now(), resets = 0, destination, focusEffect;
+  let walletReads = 0;
+  const state = { accessToken: 'owner', t: (en) => en, wallet: null,
+    refreshWallet: async () => { walletReads++; }, refreshOverview: async () => {},
     reset: async () => { resets++; state.accessToken = ''; } };
   const useState = (initial) => {
     const index = cursor++;
@@ -1661,15 +1664,16 @@ function claimPassScreen(issueClaimPass) {
   };
   const components = new Proxy({}, { get: (_, key) => String(key) });
   const source = loadSource('screens/details.tsx', {
-    react: { createElement: (type, props, ...children) => ({ type, props, children }), useState,
+    react: { createElement: (type, props, ...children) => ({ type, props, children }), useState, useCallback: (fn) => fn,
       useRef: (initial) => useState({ current: initial })[0],
       useEffect: (effect, deps) => {
         const index = cursor++, previous = slots[index];
         if (previous && deps.every((value, i) => Object.is(value, previous.deps[i]))) return;
         pendingEffects.push(() => { previous?.cleanup?.(); slots[index] = { deps, cleanup: effect() }; });
       } },
-    'react-native': {}, 'expo-router': { useLocalSearchParams: () => ({ page: 'qr-pass' }),
-      router: { replace: (route) => { destination = route; } } },
+    'react-native': { AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } },
+    'expo-router': { useLocalSearchParams: () => ({ page: 'qr-pass' }), useFocusEffect: (effect) => { focusEffect = effect; },
+      router: { replace: (route) => { destination = route; }, navigate: (route) => { destination = route; } } },
     'expo-document-picker': {}, 'react-native-qrcode-svg': 'QRCode', 'lucide-react-native': components,
     '../components': components, '../state': { useDemo: () => state },
     '../theme': { colors: {}, fonts: {} }, '../format': loadSource('format.ts', {}), './main': { s: {} },
@@ -1690,10 +1694,11 @@ function claimPassScreen(issueClaimPass) {
     code: () => nodes(render()).find(node => node.type === 'QRCode')?.props.value,
     advance: (milliseconds) => { now += milliseconds; for (const check of timers.values()) check(); },
     unmount: () => { for (const slot of slots) slot?.cleanup?.(); },
-    result: () => ({ resets, destination, timers: timers.size }),
+    result: () => ({ resets, destination, timers: timers.size, walletReads }),
+    focus: () => focusEffect?.(),
     pass: (code = 'synthetic-qr-credential') => ({ id: 'pass', claimCode: code, status: 'active',
       issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 60000).toISOString(),
-      schedule: { id: 'schedule', date: '2026-11-10', slotStart: '2026-11-10T00:00:00+08:00',
+      schedule: { id: 'schedule', distributionId: 'event', date: '2026-11-10', slotStart: '2026-11-10T00:00:00+08:00',
         slotEnd: '2026-11-10T00:30:00+08:00', queueNumber: 47, location: 'Assigned session venue', program: { name: 'Saved program' } } }),
   };
 }
@@ -2005,11 +2010,12 @@ test('Home shows what kind of beneficiary the person is, from their saved progra
 
 test('Home follows the registration request until it is linked, and checks again when the app returns', async () => {
   const render = (officeLink, language = 'en') => {
-    let notificationRefreshes = 0;
+    let notificationRefreshes = 0, walletRefreshes = 0;
     const state = {
       name: 'Maria Santos', faceEnrolled: true, notifications: [], overviewLoading: false, overviewError: false,
       beneficiary: { id: 'owner', isVerified: true, hasPassword: true }, documents: [{ docType: 'valid_id' }], accessToken: 'session',
       refreshOverview: async () => {}, refreshDocuments: async () => {}, refreshNotifications: async () => { notificationRefreshes++; },
+      refreshWallet: async () => { walletRefreshes++; },
       t: (en, bs) => language === 'en' ? en : bs,
       overview: { nextSchedule: null, enrollments: [] },
     };
@@ -2028,7 +2034,7 @@ test('Home follows the registration request until it is linked, and checks again
       '../format': loadSource('format.ts', {}), '../theme': { colors: {}, fonts: {} },
     });
     const text = JSON.stringify(main.HomeScreen());
-    return { text, fetched: () => fetched, listeners, notificationRefreshes: () => notificationRefreshes };
+    return { text, fetched: () => fetched, listeners, notificationRefreshes: () => notificationRefreshes, walletRefreshes: () => walletRefreshes };
   };
   const base = { available: true, barangayId: null, reviewNote: null, reviewedAt: null, recordActive: null };
   const none = render({ ...base, status: 'none' });
@@ -2051,6 +2057,8 @@ test('Home follows the registration request until it is linked, and checks again
   assert.equal(linked.fetched(), 1);
   linked.listeners.forEach((listener) => listener('active'));
   assert.equal(linked.fetched(), 2);
+  assert.equal(linked.walletRefreshes(), 1, 'A QR scan or release while away shows when the app returns');
+  assert.equal(linked.notificationRefreshes(), 2);
 });
 
 test('My requests names each status and the exact fields, files or selfie staff returned, in EN and BS', () => {
@@ -2077,4 +2085,48 @@ test('My requests names each status and the exact fields, files or selfie staff 
   assert.equal(requests.correctionTargetLabel(intake, 'selfie', en), 'Live selfie');
   assert.equal(requests.correctionTargetLabel(intake, 'f1', en), 'Valid ID (id.jpg)');
   assert.equal(requests.correctionTargetLabel(intake, 'f2', en), 'Death certificate (death.pdf)');
+});
+
+test('an open QR pass checks for the staff scan while focused and then shows the recorded result, never a local guess', async () => {
+  let response = deferred();
+  const screen = claimPassScreen(async () => response.promise);
+  screen.render();
+  response.resolve(screen.pass());
+  await new Promise(setImmediate);
+  assert.equal(screen.code(), 'synthetic-qr-credential');
+  // Focused and in front: one timer for expiry, one that reads the claim records.
+  const stop = screen.focus();
+  assert.equal(screen.result().timers, 2);
+  screen.advance(15000);
+  assert.ok(screen.result().walletReads >= 1);
+  assert.equal(screen.code(), 'synthetic-qr-credential', 'No record yet: the pass stays');
+  // A claim for another event changes nothing.
+  screen.state.wallet = { currentClaim: null, claims: [{ distributionId: 'other', status: 'claimed', program: { name: 'Other' }, date: '2026-11-01' }] };
+  assert.equal(screen.code(), 'synthetic-qr-credential');
+  screen.state.wallet = { currentClaim: { distributionId: 'event', status: 'verified', verifiedAt: '2026-11-10T00:05:00Z', claimedAt: null }, claims: [] };
+  assert.equal(screen.code(), undefined, 'The used pass is no longer shown');
+  assert.ok(screen.content().includes('Your QR pass was scanned'));
+  assert.ok(screen.content().includes('Wait for them to release'));
+  screen.state.wallet = { currentClaim: null, claims: [{ distributionId: 'event', status: 'claimed', deliveryMode: 'physical_goods', verifiedAt: '2026-11-10T00:05:00Z', claimedAt: '2026-11-10T00:09:00Z' }] };
+  assert.ok(screen.content().includes('Assistance received'));
+  assert.ok(screen.content().includes('released'));
+  screen.state.t = (_en, bs) => bs;
+  assert.ok(screen.content().includes('Nadawat na ang ayuda'));
+  stop?.();
+  assert.equal(screen.result().timers, 1, 'Leaving the screen stops the check');
+});
+
+test('no QR pass after a claim shows the latest recorded claim instead of only "no schedule"', async () => {
+  let response = deferred();
+  const screen = claimPassScreen(async () => response.promise);
+  screen.render();
+  screen.state.wallet = { currentClaim: null, claims: [{ distributionId: 'event', status: 'claimed', deliveryMode: 'simulated_wallet',
+    program: { name: 'Saved cash program' }, date: '2026-11-10' }] };
+  response.reject(new ApiRequestError(404, undefined, 'CLAIM_PASS_UNAVAILABLE'));
+  await new Promise(setImmediate);
+  const text = screen.content();
+  assert.ok(text.includes('Your latest claim'));
+  assert.ok(text.includes('Saved cash program'));
+  assert.ok(text.includes('View claim status'));
+  assert.ok(screen.result().walletReads >= 1, 'The claim records are read again');
 });

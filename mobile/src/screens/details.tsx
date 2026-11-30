@@ -4,9 +4,9 @@ import { DocumentChecklist } from './document-checklist';
 import { DocumentPreview } from './document-preview';
 import { BiometricPrivacy } from './biometrics';
 import { BarangayPicker } from '../barangay-picker';
-import React, { useEffect, useRef, useState } from 'react';
-import { Pressable, View } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Pressable, View } from 'react-native';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
 import QRCode from 'react-native-qrcode-svg';
 import {
@@ -72,6 +72,7 @@ import {
   formatTimeSlot,
   formatTransactionType,
   formatClaimStatus,
+  scannedClaim,
   transactionSource,
 } from '../format';
 import { claimProgress, ReceiptBody } from './main';
@@ -279,8 +280,11 @@ function Schedule() {
   );
 }
 
+/** How often an open QR pass checks whether staff have scanned it (the server has no push for this). */
+const SCAN_CHECK_MS = 15_000;
+
 function ClaimPass() {
-  const { accessToken, reset, t } = useDemo();
+  const { accessToken, reset, t, wallet, refreshWallet, refreshOverview } = useDemo();
   const [pass, setPass] = useState<ClaimPassData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiRequestError | null>(null);
@@ -314,6 +318,8 @@ function ClaimPass() {
           ? caught
           : new ApiRequestError('REQUEST_FAILED', 'The claim pass could not be issued.'),
       );
+      // No pass after a claim: read the claim records, which show what happened.
+      if (caught instanceof ApiRequestError && ['CLAIM_PASS_UNAVAILABLE', 'CLAIM_PASS_PROCESSED'].includes(caught.code)) void refreshWallet();
     } finally {
       if (current()) {
         busyToken.current = '';
@@ -333,6 +339,25 @@ function ClaimPass() {
     const timer = setInterval(check, 1000);
     return () => clearInterval(timer);
   }, [pass]);
+  // Once staff scan the pass, its claim record turns verified, then claimed when the assistance is released. While the
+  // pass is on screen and the app is in front, the claim records are read again until the release is recorded.
+  const scanned = pass ? scannedClaim(wallet, pass.schedule.distributionId) : undefined;
+  const reloadClaims = useRef(refreshWallet);
+  reloadClaims.current = refreshWallet;
+  useFocusEffect(useCallback(() => {
+    if (!pass || (scanned && scanned.status !== 'verified')) return;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const start = () => { timer ??= setInterval(() => void reloadClaims.current(), SCAN_CHECK_MS); };
+    const stop = () => { if (timer) clearInterval(timer); timer = null; };
+    if (AppState.currentState === 'active') start();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') { void reloadClaims.current(); start(); } else stop();
+    });
+    return () => { stop(); subscription.remove(); };
+  }, [pass, scanned?.status]));
+  // The schedule's status changes with the scan, so Home and Schedule are read again too.
+  useEffect(() => { if (scanned) void refreshOverview(); }, [scanned?.status]);
+  const openClaimStatus = () => { void refreshWallet(); void refreshOverview(); router.navigate('/(tabs)/wallet'); };
   const actions = <>
     <Button variant="outline" onPress={() => void load()}>{t('Refresh pass', 'I-refresh ang pass')}</Button>
     <Button variant="outline" onPress={() => go('schedule')}>
@@ -356,8 +381,20 @@ function ClaimPass() {
       LINK_REQUIRED: t('Your barangay office has not linked your registration yet.', 'Wala pa i-link sa imong barangay office ang imong rehistro.'),
     };
     const identity = error.code === 'IDENTITY_APPROVAL_REQUIRED';
+    // After a claim is released the event has no schedule left, so the server reports no pass. Show that claim, so a
+    // person who just claimed does not read it as a missing schedule.
+    const lastClaim = unavailable || error.code === 'CLAIM_PASS_PROCESSED'
+      ? wallet?.claims?.find((claim) => ['verified', 'claimed', 'completed'].includes(claim.status)) : undefined;
     return (
       <>
+        {lastClaim && <Card>
+          <View style={[styles.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }]}>
+            <Txt variant="label" style={{ flexShrink: 1 }}>{t('Your latest claim', 'Imong pinakabag-ong claim')}</Txt>
+            <Badge tone={lastClaim.status === 'verified' ? 'warning' : 'success'}>{formatClaimStatus(lastClaim.status, t, lastClaim.deliveryMode)}</Badge>
+          </View>
+          <DetailRow icon={ShieldCheck} label={t('Program', 'Programa')} value={lastClaim.program.name} />
+          <DetailRow icon={CalendarDays} label={t('Schedule', 'Iskedyul')} value={formatDate(lastClaim.date)} />
+        </Card>}
         <ScreenIntro
           icon={QrCode}
           tone={unavailable || identity ? 'amber' : 'error'}
@@ -371,11 +408,33 @@ function ClaimPass() {
         </Notice>
         {identity && <Button onPress={() => router.push('/identity')}>{t('Verify my identity', 'I-verify ang akong identity')}</Button>}
         {error.code === 'LINK_REQUIRED' && <Button onPress={() => router.push('/office-link')}>{t('Open registration status', 'Ablihi ang status sa rehistro')}</Button>}
+        {(error.code === 'CLAIM_PASS_PROCESSED' || lastClaim) && <Button icon={ListChecks} onPress={openClaimStatus}>{t('View claim status', 'Tan-awa ang kahimtang sa claim')}</Button>}
         {actions}
       </>
     );
   }
   if (!pass) return null;
+  if (scanned) {
+    const released = scanned.status !== 'verified';
+    return <>
+      <ScreenIntro icon={CircleCheck} tone="green" size={60}
+        title={released ? t('Assistance received', 'Nadawat na ang ayuda') : t('Your QR pass was scanned', 'Na-scan na ang imong QR pass')} />
+      <Notice tone="success">
+        {released
+          ? t(`Staff recorded your ${pass.schedule.program.name} assistance as ${formatClaimStatus(scanned.status, t, scanned.deliveryMode).toLowerCase()}.`,
+            `Girekord sa staff nga ${formatClaimStatus(scanned.status, t, scanned.deliveryMode).toLowerCase()} na ang imong ayuda sa ${pass.schedule.program.name}.`)
+          : t(`Staff verified your claim for ${pass.schedule.program.name}. Wait for them to release your assistance.`,
+            `Napamatud-an sa staff ang imong claim sa ${pass.schedule.program.name}. Hulata nga ihatag nila ang imong ayuda.`)}
+      </Notice>
+      <Card>
+        <DetailRow icon={ShieldCheck} label={t('Status', 'Kahimtang')} value={formatClaimStatus(scanned.status, t, scanned.deliveryMode)} />
+        {scanned.verifiedAt ? <DetailRow icon={Clock3} label={t('Verified', 'Napamatud-an')} value={formatDateTime(scanned.verifiedAt)} /> : null}
+        {scanned.claimedAt ? <DetailRow icon={CircleCheck} label={t('Claimed', 'Na-claim')} value={formatDateTime(scanned.claimedAt)} /> : null}
+      </Card>
+      <Button icon={ListChecks} onPress={openClaimStatus}>{t('View claim status', 'Tan-awa ang kahimtang sa claim')}</Button>
+      {!released && <Button variant="outline" onPress={() => void refreshWallet()}>{t('Check again', 'Susiha pag-usab')}</Button>}
+    </>;
+  }
   if (expired || Date.parse(pass.expiresAt) <= Date.now()) return <>
     <ScreenIntro icon={Clock3} tone="amber" size={60} title={t('Pass expired', 'Na-expire ang pass')} />
     <Notice tone="warning">{t('This pass has expired. Refresh to check availability, or contact staff about your schedule.', 'Na-expire na kini nga pass. I-refresh aron masusi kon magamit pa, o kontaka ang staff bahin sa imong iskedyul.')}</Notice>
@@ -593,13 +652,23 @@ function Notifications() {
           {t('Your notifications could not be loaded. Try again.', 'Wala ma-load ang imong mga pahibalo. Sulayi pag-usab.')}
         </Notice>
       )}
-      {!notificationsLoading && !notificationsError && notifications.length === 0 && (
+      {!notificationsLoading && !notificationsError && notifications.length === 0 && (IS_SHARED_BACKEND ? <>
+        {/* The barangay office system sends its notices by text message; the app reads the records themselves. */}
+        <EmptyState
+          icon={Bell}
+          title={t('No notices in the app yet', 'Wala pay pahibalo sa app')}
+          body={t('Your barangay office sends updates by text message. Your schedule and claim status in the app are always the latest.',
+            'Ang barangay office mopadala og update pinaagi sa text. Ang imong iskedyul ug kahimtang sa claim sa app kanunay nga pinakabag-o.')}
+        />
+        <Button variant="outline" icon={CalendarDays} onPress={() => go('schedule')}>{t('My schedule', 'Akong iskedyul')}</Button>
+        <Button variant="outline" icon={ListChecks} onPress={() => router.navigate('/(tabs)/wallet')}>{t('My claim status', 'Kahimtang sa akong claim')}</Button>
+      </> : (
         <EmptyState
           icon={Bell}
           title={t('You are all caught up', 'Wala kay bag-ong pahibalo')}
           body={t('No notifications yet. Schedule and claim updates will appear here.', 'Wala pay pahibalo. Dinhi makita ang mga update sa iskedyul ug claim.')}
         />
-      )}
+      ))}
       {!notificationsLoading && !notificationsError && notifications.length > 0 && visible.length === 0 && (
         <EmptyState icon={CircleCheck} tone="green" title={t('No unread notifications', 'Walay wala pa mabasa nga pahibalo')} />
       )}

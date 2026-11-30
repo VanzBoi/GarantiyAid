@@ -65,6 +65,20 @@ export function formatClaimStatus(status: string, t: (en: string, bs: string) =>
   return labels[status] ?? formatStatus(status);
 }
 
+type ClaimLike = { distributionId: string; status: string };
+
+/**
+ * The claim record for a distribution once staff have scanned its pass: 'verified' after the QR check, then
+ * 'claimed' when the assistance is released ('completed' on the standalone backend).
+ */
+export function scannedClaim<A extends ClaimLike, B extends ClaimLike>(
+  wallet: { currentClaim: A | null; claims: B[] } | null | undefined,
+  distributionId: string,
+): A | B | undefined {
+  const records: (A | B)[] = [...(wallet?.currentClaim ? [wallet.currentClaim] : []), ...(wallet?.claims ?? [])];
+  return records.find((claim) => claim.distributionId === distributionId && ['verified', 'claimed', 'completed'].includes(claim.status));
+}
+
 export function formatTransactionType(type: string, t: (en: string, bs: string) => string) {
   if (type === 'benefit_reversal') return t('Assistance reversal', 'Pagbalik sa narekord nga ayuda');
   if (type === 'simulated_credit') return t('Simulated credit', 'Simulated nga credit');

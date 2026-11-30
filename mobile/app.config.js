@@ -7,7 +7,7 @@
 // lacks what they need.
 const fs = require('fs');
 const path = require('path');
-const { withAndroidManifest, withAppBuildGradle, withDangerousMod, withGradleProperties } = require('expo/config-plugins');
+const { withAndroidManifest, withDangerousMod, withGradleProperties } = require('expo/config-plugins');
 
 function withCleartextTraffic(config) {
   return withAndroidManifest(config, (mod) => {
@@ -16,28 +16,25 @@ function withCleartextTraffic(config) {
   });
 }
 
-// Release APKs carry native code only for phones (ARM); x86 builds run only on emulators and doubled the APK.
+// APKs built on EAS carry native code only for phones (ARM); x86 runs only on emulators and doubled the APK.
 // ANDROID_ABIS narrows this further, e.g. arm64-v8a for a smaller APK for current phones, or x86_64 for an
-// emulator test of the release build. Debug builds keep every ABI.
-const releaseAbis = (process.env.ANDROID_ABIS || 'armeabi-v7a,arm64-v8a').split(',').map((abi) => abi.trim()).filter(Boolean);
+// emulator test of a release build. The development profile and local debug builds keep every ABI.
+// The React Native Gradle plugin adds every ABI in `reactNativeArchitectures` to defaultConfig.ndk.abiFilters, and
+// Gradle joins those with any build-type filter, so that property is what decides which ABIs an APK carries.
+const releaseAbis = process.env.ANDROID_ABIS
+  || (process.env.EAS_BUILD_PROFILE && process.env.EAS_BUILD_PROFILE !== 'development' ? 'armeabi-v7a,arm64-v8a' : '');
+
+const setGradleProperty = (mod, key, value) => {
+  mod.modResults = mod.modResults.filter((item) => !(item.type === 'property' && item.key === key));
+  mod.modResults.push({ type: 'property', key, value });
+};
 
 function withSmallerRelease(config) {
-  config = withGradleProperties(config, (mod) => {
+  return withGradleProperties(config, (mod) => {
     // R8 removes unused Java/Kotlin code and resources from release builds (library keep rules ship with each library).
-    for (const key of ['android.enableMinifyInReleaseBuilds', 'android.enableShrinkResourcesInReleaseBuilds']) {
-      mod.modResults = mod.modResults.filter((item) => !(item.type === 'property' && item.key === key));
-      mod.modResults.push({ type: 'property', key, value: 'true' });
-    }
-    return mod;
-  });
-  return withAppBuildGradle(config, (mod) => {
-    const filters = `ndk { abiFilters ${releaseAbis.map((abi) => `"${abi}"`).join(', ')} }`;
-    if (!mod.modResults.contents.includes(filters)) {
-      // Libraries such as ML Kit bring their own native code, so the filter goes on packaging, not only on compiling.
-      const release = /(buildTypes\s*\{[\s\S]*?\brelease\s*\{)/;
-      if (!release.test(mod.modResults.contents)) throw new Error('android/app/build.gradle has no release build type to filter ABIs in.');
-      mod.modResults.contents = mod.modResults.contents.replace(release, `$1\n            ${filters}`);
-    }
+    setGradleProperty(mod, 'android.enableMinifyInReleaseBuilds', 'true');
+    setGradleProperty(mod, 'android.enableShrinkResourcesInReleaseBuilds', 'true');
+    if (releaseAbis) setGradleProperty(mod, 'reactNativeArchitectures', releaseAbis.split(',').map((abi) => abi.trim()).filter(Boolean).join(','));
     return mod;
   });
 }

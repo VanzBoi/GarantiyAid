@@ -59,12 +59,12 @@ function RootContent({ fontsReady }: { fontsReady: boolean }) {
             <ScreenIntro
               iconName="alert"
               tone="amber"
-              title={t('We could not restore your session', 'Wala namo ma-restore ang imong session')}
+              title={t('Cannot connect right now', 'Dili makakonektar karon')}
             />
             <Notice tone="error">
               {t(
-                'Check that the backend is running, then try again. Your saved login has not been removed.',
-                'Siguroa nga nagdagan ang backend, dayon sulayi pag-usab. Wala tangtanga ang imong login.',
+                'Check your internet connection or mobile data, then try again. You are still logged in on this phone.',
+                'Susiha ang imong internet o mobile data, dayon sulayi pag-usab. Naka-log in ka gihapon niini nga phone.',
               )}
             </Notice>
             <Button onPress={() => void restoreSession()}>

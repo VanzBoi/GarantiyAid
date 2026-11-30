@@ -5,12 +5,15 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const { randomUUID, randomInt } = require('node:crypto');
+const { linkPhone } = require('./shared-link.cjs');
 const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
 
-test('mobile support reaches the scoped staff queue, saves replies and resolution, isolates owners and safely replays retries', async () => {
+test('mobile support reaches the scoped staff queue, saves replies and resolution, isolates owners and safely replays retries', async (t) => {
   const shared = path.resolve(__dirname, '../../shared-backend');
   require(path.join(shared, 'node_modules/dotenv')).config({ path: path.join(shared, '.env'), quiet: true });
+  // Uploaded test files go to a temporary folder, not the working directory.
+  process.env.UPLOAD_ROOT = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'garantiyaid-test-uploads-'));
   assert.equal(new URL(process.env.DATABASE_URL).port, '51244', 'Use isolated PostgreSQL 51244.');
   process.env.AUTH_RATE_LIMIT_PER_15_MINUTES = '100'; process.env.CHATBOT_RATE_LIMIT_PER_15_MINUTES = '200';
   const load = file => import(pathToFileURL(path.join(shared, file)).href);
@@ -18,7 +21,7 @@ test('mobile support reaches the scoped staff queue, saves replies and resolutio
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}/api/v1`, api = {}, people = [], staff = [], areas = [];
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/api.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText,
-    { exports: api, require: () => ({ Platform: { OS: 'web' } }), process: { env: { EXPO_PUBLIC_API_URL: base + '/mobile' } }, fetch, AbortController, setTimeout, clearTimeout });
+    { exports: api, require: () => ({ Platform: { OS: 'web' } }), process: { env: { EXPO_PUBLIC_API_URL: base + '/mobile' } }, fetch, AbortController, setTimeout, clearTimeout, FormData, Blob });
   const request = (url, token, body, method = 'POST') => fetch(base + url, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
   try {
     for (const name of ['First', 'Other']) {
@@ -30,8 +33,10 @@ test('mobile support reaches the scoped staff queue, saves replies and resolutio
       staff.at(-1).token = signAccessToken({ userId, role: 'BARANGAY_FACILITATOR' }, { jwtId: sessionId });
       const contactNumber = `+639${randomInt(100_000_000, 1_000_000_000)}`;
       const registered = await api.registerBeneficiary({ firstName: name, middleName: '', lastName: 'Synthetic', birthDate: '1990-01-01', sex: 'female', address: 'Synthetic support address', barangayId, contactNumber });
-      people.push({ id: registered.beneficiary.id });
+      people.push({});
       people.at(-1).token = (await api.verifyOtp(contactNumber, 'register', registered.developmentOtp)).accessToken;
+      people.at(-1).id = await linkPhone({ t, base, api, token: people.at(-1).token, contactNumber,
+        person: { firstName: name, lastName: 'Synthetic', birthDate: '1990-01-01', address: 'Synthetic support address', barangayId } });
     }
     const [owner, other] = people, [facilitator, outsider] = staff;
     assert.equal((await api.getSupportRequests(owner.token)).requests.length, 0);
@@ -92,12 +97,17 @@ test('mobile support reaches the scoped staff queue, saves replies and resolutio
     await assert.rejects(api.createSupportRequest(owner.token, { ...input, requestId: randomUUID() }), error => error.status === 401);
   } finally {
     await new Promise(resolve => server.close(resolve));
-    const ids = people.map(person => person.id), userIds = staff.map(person => person.id);
-    const sessions = await prisma.chatbotSession.findMany({ where: { beneficiaryId: { in: ids } }, select: { sessionId: true } });
-    await prisma.auditLog.deleteMany({ where: { OR: [{ recordId: { in: [...ids, ...sessions.map(s => s.sessionId)] } }, { userId: { in: userIds } }] } });
-    await prisma.chatbotSession.deleteMany({ where: { beneficiaryId: { in: ids } } });
-    await prisma.beneficiary.deleteMany({ where: { beneficiaryId: { in: ids } } });
-    await prisma.user.deleteMany({ where: { userId: { in: userIds } } });
-    await prisma.barangay.deleteMany({ where: { barangayId: { in: areas } } }); await prisma.$disconnect();
+    // Best effort: linked phone accounts and their registration requests keep these synthetic rows in the
+    // isolated test database, because the staff system protects linked records from deletion.
+    try {
+      const ids = people.map(person => person.id), userIds = staff.map(person => person.id);
+      const sessions = await prisma.chatbotSession.findMany({ where: { beneficiaryId: { in: ids } }, select: { sessionId: true } });
+      await prisma.auditLog.deleteMany({ where: { OR: [{ recordId: { in: [...ids, ...sessions.map(s => s.sessionId)] } }, { userId: { in: userIds } }] } });
+      await prisma.chatbotSession.deleteMany({ where: { beneficiaryId: { in: ids } } });
+      await prisma.beneficiary.deleteMany({ where: { beneficiaryId: { in: ids } } });
+      await prisma.user.deleteMany({ where: { userId: { in: userIds } } });
+      await prisma.barangay.deleteMany({ where: { barangayId: { in: areas } } });
+    } catch { /* Synthetic rows stay in the disposable test database. */ }
+    await prisma.$disconnect();
   }
 });

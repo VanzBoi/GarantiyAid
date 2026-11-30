@@ -146,4 +146,58 @@ test('a phone sign-up becomes a linked, identity-approved beneficiary whose QR p
   const wallet = await api.getWalletOverview(token);
   assert.equal(wallet.wallet.balance, 1000);
   assert.equal(wallet.transactions[0].reference, verified.ledgerReference);
+
+  // The open pass screen learns of the scan from the claim record (format.scannedClaim), and the used pass is not
+  // offered again.
+  const format = {};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/format.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  }).outputText, { exports: format, Intl });
+  const cashClaim = format.scannedClaim(wallet, distributionId);
+  assert.equal(cashClaim.status, 'claimed');
+  assert.equal(format.formatClaimStatus(cashClaim.status, (en) => en, cashClaim.deliveryMode), 'Claimed');
+  await assert.rejects(api.issueClaimPass(token), (error) => error.code === 'CLAIM_PASS_UNAVAILABLE', 'A released allocation leaves no schedule for a pass');
+  // Staff side sees the same claim on the event.
+  assert.equal((await prisma.claim.findUniqueOrThrow({ where: { beneficiaryId_distributionId: { beneficiaryId, distributionId } } })).claimStatus, 'CLAIMED');
+
+  // A relief-goods event later the same day: the scan only verifies the claim; a facilitator then records the release.
+  const later = new Date(+date + 2 * 3_600_000);
+  const goods = await prisma.distribution.create({ data: { programId: program.programId, createdById: admin.id, title: 'App goods event',
+    distributionDate: later, startTime: new Date('1970-01-01T10:00Z'), endTime: new Date('1970-01-01T11:00Z'), slotDurationMinutes: 60,
+    location: 'Goods hall', barangayId, status: 'OPEN', deliveryMode: 'PHYSICAL_GOODS', packageName: 'Relief pack', packageUnit: 'pack', packageQuantity: 1 } });
+  const goodsSlot = await prisma.distributionSlot.create({ data: { distributionId: goods.distributionId, sessionId: randomUUID(), sessionLabel: 'Fixture',
+    location: 'Goods hall', slotStart: later, slotEnd: new Date(+later + 3_600_000), capacity: 1, slotStatus: 'FULL' } });
+  await prisma.distributionAllocation.create({ data: { distributionId: goods.distributionId, enrollmentId, beneficiaryId, amount: 500,
+    allocationStatus: 'ALLOCATED', allocatedById: admin.id, allocatedAt: new Date() } });
+  await prisma.schedule.create({ data: { distributionId: goods.distributionId, beneficiaryId, slotId: goodsSlot.slotId, queueNumber: 1 } });
+  const goodsPass = await api.issueClaimPass(token);
+  assert.equal(goodsPass.schedule.distributionId, goods.distributionId, 'The next pass is for the next event, not the claimed one');
+  assert.notEqual(goodsPass.claimCode, pass.claimCode);
+  const goodsClaims = `/distributions/${goods.distributionId}/claims/`;
+  await staffCall(`${goodsClaims}preview-qr`, dswd.token, { token: goodsPass.claimCode });
+  // The web scanner sends the decoded text as it is, after trimming; the pass is one line of text.
+  assert.equal(goodsPass.claimCode, goodsPass.claimCode.trim());
+  const goodsVerified = await staffCall(`${goodsClaims}verify-qr`, dswd.token, { token: goodsPass.claimCode }, randomUUID());
+  let records = await api.getWalletOverview(token);
+  const verifiedGoods = format.scannedClaim(records, goods.distributionId);
+  assert.equal(verifiedGoods.status, 'verified', 'Scanned, waiting for release');
+  assert.equal(verifiedGoods.releasedAt, null);
+  assert.equal(format.formatClaimStatus(verifiedGoods.status, (en) => en, verifiedGoods.deliveryMode), 'Verified · awaiting release');
+  const facilitator = await staff('BARANGAY_FACILITATOR');
+  await staffCall(`${goodsClaims}${goodsVerified.claim.claimId}/release`, facilitator.token, { evidenceType: 'OTHER', evidenceReference: 'SYNTHETIC-1',
+    notes: 'Synthetic app test; nothing was handed over.', beneficiaryAcknowledged: true, releasedQuantity: 1 }, randomUUID());
+  records = await api.getWalletOverview(token);
+  const released = format.scannedClaim(records, goods.distributionId);
+  assert.equal(released.status, 'claimed');
+  assert.equal(released.deliveryMode, 'physical_goods');
+  assert.deepEqual({ ...released.package }, { name: 'Relief pack', unit: 'pack', quantity: 1 });
+  assert.ok(released.releasedAt);
+  assert.equal(format.formatClaimStatus(released.status, (en) => en, released.deliveryMode), 'Released');
+  assert.deepEqual(records.claims.map((claim) => claim.distributionId).sort(), [distributionId, goods.distributionId].sort(), 'History lists both events');
+  assert.equal(records.wallet.balance, 1000, 'Goods never become wallet credit');
+  assert.ok(Array.isArray(await api.getNotifications(token)));
+
+  // Logging out ends the session on the server too.
+  await api.logout(token);
+  await assert.rejects(api.getWalletOverview(token), (error) => error.status === 401);
 });

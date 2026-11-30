@@ -10,10 +10,18 @@ const { pathToFileURL } = require('node:url');
 
 // Real mobile API module + real staff routes on the isolated test database. A fake Expo sender stands
 // in for the provider: this proves registration, post-commit queueing and logout, not phone delivery.
-test('a real staff enrollment approval alerts the opted-in phone once after commit, and logout stops alerts', async () => {
+// Push alerts need integrations/shared-backend/mobile-push-notifications.patch, which the staff backend has not taken.
+const pushOnBackend = fs.existsSync(path.resolve(__dirname, '../../shared-backend/src/modules/mobile/mobilePush.dispatcher.js'));
+test('a real staff enrollment approval alerts the opted-in phone once after commit, and logout stops alerts', {
+  skip: !pushOnBackend && 'The staff backend has no mobile push alerts (mobile-push-notifications.patch not applied).',
+}, async () => {
   const shared = path.resolve(__dirname, '../../shared-backend');
   assert.ok(fs.existsSync(path.join(shared, '.env')), 'Prepare the shared-backend checkout and migrated test database using docs/shared-backend-integration.md.');
   require(path.join(shared, 'node_modules/dotenv')).config({ path: path.join(shared, '.env'), quiet: true });
+
+  // Uploaded test files go to a temporary folder, not the working directory.
+
+  process.env.UPLOAD_ROOT = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'garantiyaid-test-uploads-'));
   process.env.AUTH_RATE_LIMIT_PER_15_MINUTES = '100';
   const load = (file) => import(pathToFileURL(path.join(shared, file)).href);
   const [{ default: app }, { default: prisma }, { signAccessToken }, { env }, { dispatchMobilePushes }] = await Promise.all([

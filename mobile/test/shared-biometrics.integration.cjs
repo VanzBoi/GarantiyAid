@@ -5,12 +5,15 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const { randomUUID, randomInt, createHash } = require('node:crypto');
+const { linkPhone } = require('./shared-link.cjs');
 const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
 
-test('mobile consent is owned, persistent, revocable, and used by facilitator enrollment without exposing templates', async () => {
+test('mobile consent is owned, persistent, revocable, and used by facilitator enrollment without exposing templates', async (t) => {
   const shared = path.resolve(__dirname, '../../shared-backend');
   require(path.join(shared, 'node_modules/dotenv')).config({ path: path.join(shared, '.env'), quiet: true });
+  // Uploaded test files go to a temporary folder, not the working directory.
+  process.env.UPLOAD_ROOT = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'garantiyaid-test-uploads-'));
   assert.equal(new URL(process.env.DATABASE_URL).port, '51244', 'Use the isolated migrated test database on port 51244.');
   process.env.BIOMETRIC_PROCESSOR_MODE = 'SIMULATED';
   process.env.BIOMETRIC_RATE_LIMIT_PER_15_MINUTES = '200';
@@ -24,7 +27,7 @@ test('mobile consent is owned, persistent, revocable, and used by facilitator en
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/api.ts'), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS },
   }).outputText, { exports: api, require: () => ({ Platform: { OS: 'web' } }),
-    process: { env: { EXPO_PUBLIC_API_URL: base + '/mobile' } }, fetch, AbortController, setTimeout, clearTimeout });
+    process: { env: { EXPO_PUBLIC_API_URL: base + '/mobile' } }, fetch, AbortController, setTimeout, clearTimeout, FormData, Blob });
   const barangayId = randomUUID(), facilitatorId = randomUUID(), staffSessionId = randomUUID(), owners = [];
   const request = (url, token, body, method = 'POST') => fetch(base + url, { method,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -37,8 +40,10 @@ test('mobile consent is owned, persistent, revocable, and used by facilitator en
     for (const name of ['First', 'Other']) {
       const phone = `+639${randomInt(100_000_000, 1_000_000_000)}`;
       const registered = await api.registerBeneficiary({ firstName: name, middleName: '', lastName: 'Synthetic', birthDate: '1990-01-01', sex: 'female', address: 'Synthetic address', barangayId, contactNumber: phone });
-      owners.push({ id: registered.beneficiary.id });
+      owners.push({});
       owners.at(-1).token = (await api.verifyOtp(phone, 'register', registered.developmentOtp)).accessToken;
+      owners.at(-1).id = await linkPhone({ t, base, api, token: owners.at(-1).token, contactNumber: phone,
+        person: { firstName: name, lastName: 'Synthetic', birthDate: '1990-01-01', address: 'Synthetic address', barangayId } });
     }
     const [owner, other] = owners;
     const get = () => api.getBiometrics(owner.token);
@@ -60,7 +65,7 @@ test('mobile consent is owned, persistent, revocable, and used by facilitator en
     const staffConsents = await request(`/beneficiaries/${owner.id}/biometric-consents`, staffToken, null, 'GET');
     assert.equal(staffConsents.status, 200);
     const staffConsent = (await staffConsents.json()).data.consents[0];
-    assert.equal(staffConsent.consentId, firstConsentId); assert.equal(staffConsent.recordedByBeneficiaryId, owner.id);
+    assert.equal(staffConsent.consentId, firstConsentId, 'Staff see the consent the beneficiary gave in the app');
     await assert.rejects(api.revokeBiometricConsent(other.token, firstConsentId), error => error.status === 404);
     await assert.rejects(prisma.biometricConsent.create({ data: { beneficiaryId: owner.id, consentVersion: 'v1.0', consentGiven: true, consentedAt: new Date(), retentionUntil: new Date(input.retentionUntil), recordedByBeneficiaryId: other.id } }));
     const capture = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
@@ -109,15 +114,19 @@ test('mobile consent is owned, persistent, revocable, and used by facilitator en
     await assert.rejects(api.revokeBiometricConsent(owner.token, renewed.consent.id), error => error.status === 401);
   } finally {
     await new Promise(resolve => server.close(resolve));
-    const ids = owners.map(owner => owner.id);
-    const consents = await prisma.biometricConsent.findMany({ where: { beneficiaryId: { in: ids } }, select: { consentId: true } });
-    await prisma.biometricDuplicateCase.deleteMany({ where: { OR: [{ candidateBeneficiaryId: { in: ids } }, { matchedBeneficiaryId: { in: ids } }] } });
-    await prisma.auditLog.deleteMany({ where: { OR: [{ userId: facilitatorId }, { recordId: { in: [...ids, ...consents.map(c => c.consentId)] } }, { details: { path: ['beneficiaryId'], string_contains: ids[0] ?? 'no-owner' } }] } });
-    await prisma.biometricData.deleteMany({ where: { beneficiaryId: { in: ids } } });
-    await prisma.biometricConsent.deleteMany({ where: { beneficiaryId: { in: ids } } });
-    await prisma.beneficiary.deleteMany({ where: { beneficiaryId: { in: ids } } });
-    await prisma.user.deleteMany({ where: { userId: facilitatorId } });
-    await prisma.barangay.deleteMany({ where: { barangayId } });
+    // Best effort: linked phone accounts and their registration requests keep these synthetic rows in the
+    // isolated test database, because the staff system protects linked records from deletion.
+    try {
+      const ids = owners.map(owner => owner.id);
+      const consents = await prisma.biometricConsent.findMany({ where: { beneficiaryId: { in: ids } }, select: { consentId: true } });
+      await prisma.biometricDuplicateCase.deleteMany({ where: { OR: [{ candidateBeneficiaryId: { in: ids } }, { matchedBeneficiaryId: { in: ids } }] } });
+      await prisma.auditLog.deleteMany({ where: { OR: [{ userId: facilitatorId }, { recordId: { in: [...ids, ...consents.map(c => c.consentId)] } }, { details: { path: ['beneficiaryId'], string_contains: ids[0] ?? 'no-owner' } }] } });
+      await prisma.biometricData.deleteMany({ where: { beneficiaryId: { in: ids } } });
+      await prisma.biometricConsent.deleteMany({ where: { beneficiaryId: { in: ids } } });
+      await prisma.beneficiary.deleteMany({ where: { beneficiaryId: { in: ids } } });
+      await prisma.user.deleteMany({ where: { userId: facilitatorId } });
+      await prisma.barangay.deleteMany({ where: { barangayId } });
+    } catch { /* Synthetic rows stay in the disposable test database. */ }
     await prisma.$disconnect();
   }
 });

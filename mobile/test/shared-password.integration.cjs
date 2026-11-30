@@ -14,6 +14,8 @@ test('a verified phone sets a password, logs in with it, is locked after wrong t
   const shared = path.resolve(__dirname, '../../shared-backend');
   assert.ok(fs.existsSync(path.join(shared, '.env')), 'Prepare the shared-backend checkout, private .env and migrated test database first.');
   require(path.join(shared, 'node_modules/dotenv')).config({ path: path.join(shared, '.env'), quiet: true });
+  // Uploaded test files go to a temporary folder, not the working directory.
+  process.env.UPLOAD_ROOT = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'garantiyaid-test-uploads-'));
   assert.ok(['localhost', '127.0.0.1'].includes(new URL(process.env.DATABASE_URL).hostname), 'Use a local test database only.');
   process.env.AUTH_RATE_LIMIT_PER_15_MINUTES = '100';
   const load = (file) => import(pathToFileURL(path.join(shared, file)).href);
