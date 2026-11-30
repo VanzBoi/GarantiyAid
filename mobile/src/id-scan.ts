@@ -12,17 +12,22 @@ export type ScannedId = {
   idNumber?: string;
 };
 
+// "Name" as the reader may misread it on a card ("Nare", "Narne", "Nane").
+const NAME = String.raw`(?:name|nare|narne|nane|narme|nmae)`;
+const label = (source: string, flags = 'i') => new RegExp(source.replaceAll('NAME', NAME), flags);
 const LABELS = {
-  last: /^(?:(?:apelyido|last\s*name|surname|family\s*name|apelyedo)[\s/:.,-]*)+/i,
-  first: /^(?:(?:mga\s*pangalan|given\s*names?|first\s*name|pangalan)[\s/:.,-]*)+/i,
-  middle: /^(?:(?:gitnang\s*apelyido|middle\s*name)[\s/:.,-]*)+/i,
+  last: label(String.raw`^(?:(?:apelyido|last\s*NAME|surname|family\s*NAME|apelyedo)[\s/:.,-]*)+`),
+  first: label(String.raw`^(?:(?:mga\s*pangalan|given\s*NAMEs?|first\s*NAME|pangalan)[\s/:.,-]*)+`),
+  middle: label(String.raw`^(?:(?:gitnang\s*apelyido|middle\s*NAME)[\s/:.,-]*)+`),
   // Driver's licence and some LGU IDs print "Last Name, First Name, Middle Name" above one value line.
-  combinedHeading: /^last\s*name\s*,?\s*first\s*name\s*,?\s*middle\s*name\s*$/i,
-  name: /^(?:(?:full\s*name|name|pangalan)[\s/:.,-]*)+/i,
+  combinedHeading: label(String.raw`^last\s*NAME\s*[,.]?\s*first\s*NAME\s*[,.]?\s*middle\s*NAME\s*\.?$`),
+  name: label(String.raw`^(?:(?:full\s*NAME|NAME|pangalan)[\s/:.,-]*)+`),
   birth: /(?:petsa\s*ng\s*kapanganakan|date\s*of\s*birth|birth\s*date|birthdate|birthday|kaarawan|\bdob\b)[\s/:.,-]*/i,
   address: /^(?:(?:tirahan|address|home\s*address|permanent\s*address)[\s/:.,-]*)+/i,
 };
-const ANY_LABEL = /^(apelyido|last\s*name|surname|given\s*names?|first\s*name|mga\s*pangalan|gitnang|middle\s*name|petsa|date\s*of|birth|sex|kasarian|nationality|address|tirahan|blood|civil|status|height|weight|expir|valid|issued|signature|lagda|agency|restriction|condition|eyes|id\s*no|pcn|crn|tin)/i;
+const ANY_LABEL = label(String.raw`^(apelyido|last\s*NAME|surname|given\s*NAMEs?|first\s*NAME|mga\s*pangalan|gitnang|middle\s*NAME|petsa|date\s*of|birth|sex|kasarian|nationality|address|tirahan|blood|civil|status|height|weight|expir|valid|issued|signature|lagda|agency|restriction|condition|eyes|id\s*no|pcn|crn|tin)`);
+// A field heading anywhere in a value, such as the rest of "Last Name. First Nare. Middle Name", is never a name.
+const NAME_HEADING = label(String.raw`\b(?:first|last|middle|given|family|sur)\s*NAMEs?\b|\b(?:apelyido|pangalan|gitnang)\b`);
 const HEADER_NOISE = /republi[ck]|pilipinas|philippines|identification|national\s*id|department|office|senior\s*citizen|social\s*security|driver|license|card|osca|city\s*of|municipality\s*of|province\s*of|lungsod|bayan/i;
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const SURNAME_PARTICLES = new Set(['de', 'del', 'dela', 'della', 'delas', 'delos', 'la', 'las', 'los', 'san', 'santa', 'sta', 'sto', 'santo', 'van', 'von', 'y']);
@@ -38,7 +43,7 @@ export function titleCase(text: string) {
 function nameValue(raw: string | undefined) {
   if (!raw) return undefined;
   const value = raw.replace(/[^\p{L}\p{M} .'-]/gu, ' ').replace(/\s+/g, ' ').trim().replace(/^[.'-]+|[ '-]+$/g, '');
-  if (letters(value) < 2 || value.length > 60 || HEADER_NOISE.test(value) || ANY_LABEL.test(value)) return undefined;
+  if (letters(value) < 2 || value.length > 60 || HEADER_NOISE.test(value) || ANY_LABEL.test(value) || NAME_HEADING.test(value)) return undefined;
   return titleCase(value);
 }
 
@@ -96,22 +101,82 @@ export function splitFullName(full: string): Pick<ScannedId, 'firstName' | 'midd
   return { firstName: nameValue(words.slice(0, start).join(' ')), lastName: nameValue(words.slice(start).join(' ')) };
 }
 
+// The reader often mistakes these letters for digits inside an ID number.
+const DIGIT_LOOKALIKES: Record<string, string> = { O: '0', o: '0', Q: '0', D: '0', I: '1', i: '1', l: '1', L: '1', S: '5', s: '5', B: '8', Z: '2', z: '2' };
+const DIGIT_SLOT = `[0-9${Object.keys(DIGIT_LOOKALIKES).join('')}]`;
+const toDigit = (ch: string) => /\d/.test(ch) ? ch : DIGIT_LOOKALIKES[ch];
+const DATE_TEXT = [/\b\d{4}[/.-]\d{1,2}[/.-]\d{1,2}\b/g, /\b\d{1,2}[/.-]\d{1,2}[/.-]\d{4}\b/g,
+  /\b[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4}\b/g, /\b\d{1,2}\s+[A-Za-z]{3,9}(?:\/[A-Za-z]{3,4})?\.?,?\s+\d{4}\b/g];
+
+/**
+ * Finds a number laid out as `format` ("####-####-####-####", "L##-##-######"), whether the separators were read
+ * as dashes, spaces, dots or not at all and even across a line break, and returns it in that layout.
+ */
+export function numberInFormat(text: string, format: string) {
+  const groups = format.split('-');
+  const body = groups.map((group) => [...group].map((slot) => slot === 'L' ? '[A-Za-z]' : DIGIT_SLOT).join('')).join('\\s?[-.]?\\s?');
+  const slots = groups.join('');
+  for (const match of text.matchAll(new RegExp(`(?:^|[^0-9A-Za-z])(${body})(?![0-9A-Za-z])`, 'g'))) {
+    const chars = match[1].replace(/[\s.-]/g, '');
+    const digitSlots = [...slots].filter((slot) => slot === '#').length;
+    const realDigits = [...chars].filter((ch, index) => slots[index] === '#' && /\d/.test(ch)).length;
+    // Mostly real digits, so a word that happens to fit the layout is not taken for a number.
+    if (chars.length !== slots.length || realDigits < digitSlots * 0.75) continue;
+    const value = [...chars].map((ch, index) => slots[index] === '#' ? toDigit(ch) : ch.toUpperCase()).join('');
+    let start = 0;
+    return groups.map((group) => value.slice(start, start += group.length)).join('-');
+  }
+  return undefined;
+}
+
+/** The ID number in a line that also holds other values, such as "G01-23-456789 2030/03/31 G01". */
+function numberIn(line: string) {
+  let text = line;
+  for (const date of DATE_TEXT) text = text.replace(date, ' ');
+  const tokens = text.split(/\s+/).map((token) => token.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ''));
+  for (let i = 0; i < tokens.length; i++) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(tokens[i]) || (tokens[i].match(/\d/g)?.length ?? 0) < 3) continue;
+    // Numbers printed in spaced groups, such as "2024 00123", continue in the next all-digit tokens.
+    let value = tokens[i];
+    while (tokens[i + 1] && /^\d{2,}$/.test(tokens[i + 1]) && value.length < 30) value += ` ${tokens[++i]}`;
+    const letters = value.match(/[A-Za-z]/g)?.length ?? 0;
+    // A number misread with a letter or two ("2O24-00123") gets its digits back; a leading code such as "G01" stays.
+    if (letters && letters <= 2) {
+      let afterDigit = false;
+      value = [...value].map((ch) => {
+        if (/\d/.test(ch)) afterDigit = true;
+        return afterDigit && /[A-Za-z]/.test(ch) ? DIGIT_LOOKALIKES[ch] ?? ch : ch;
+      }).join('');
+    }
+    if (value.length >= 4 && value.length <= 30) return value.toUpperCase();
+  }
+  return undefined;
+}
+
 function idNumber(lines: string[], idType: string) {
   const type = idTypeByCode(idType);
-  const text = lines.join('\n');
-  const tidy = (value: string) => value.toUpperCase().replace(/[^A-Z0-9 -]/g, '').replace(/\s+/g, ' ').trim();
+  const text = lines.join('\n').replace(/[‐-―−]/g, '-');
+  for (const format of type?.numberFormats ?? []) {
+    const found = numberInFormat(text, format);
+    if (found) return found;
+  }
   if (type?.pattern) {
     const match = type.pattern.exec(text.toUpperCase());
-    if (match) return tidy(match[0]);
+    if (match) return match[0];
   }
-  const plausible = (value: string) => /\d{3,}/.test(value) && /^[A-Z0-9][A-Z0-9 -]{3,30}$/i.test(value.trim()) && !datesIn(value).length;
+  // Otherwise the number printed after its label: on the label line, or a few lines on when the labels of one row
+  // ("License No.  Expiration Date  Agency Code") are read before their values.
   const label = type?.numberLabel ?? /\b(ID\s*No|No\.)\b/i;
-  for (let i = 0; i < lines.length; i++) {
-    const match = label.exec(lines[i]);
+  const normalized = text.split('\n');
+  for (let i = 0; i < normalized.length; i++) {
+    const match = label.exec(normalized[i]);
     if (!match) continue;
-    const rest = lines[i].slice(match.index + match[0].length).replace(/^[\s.:#/-]+/, '');
-    if (plausible(rest)) return tidy(rest);
-    if (lines[i + 1] && plausible(lines[i + 1])) return tidy(lines[i + 1]);
+    const rest = numberIn(normalized[i].slice(match.index + match[0].length));
+    if (rest) return rest;
+    for (let j = i + 1; j < Math.min(normalized.length, i + 5); j++) {
+      const value = numberIn(normalized[j]);
+      if (value) return value;
+    }
   }
   return undefined;
 }

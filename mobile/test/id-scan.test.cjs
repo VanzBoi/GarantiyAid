@@ -75,6 +75,52 @@ test('reads a UMID with inline labels and falls back to the earliest date', () =
   assert.equal(result.idNumber, '0111-2345678-9');
 });
 
+test('a misread "Name" in the license heading is never taken for the last name', () => {
+  const header = ['REPUBLIC OF THE PHILIPPINES', 'LAND TRANSPORTATION OFFICE', "DRIVER'S LICENSE"];
+  const value = 'REYES, MARIA CRISTINA GARCIA';
+  const rest = ['Nationality Sex Date of Birth', 'PHL F 1990/03/31'];
+  for (const heading of [
+    ['Last Name. First Nare. Middle Name'],
+    ['Last Narne, First Name, Middle Nane'],
+    // The reader can also return the heading as two lines.
+    ['Last Name.', 'First Nare. Middle Name'],
+  ]) {
+    const result = parseIdText([...header, ...heading, value, ...rest], 'drivers_license');
+    assert.equal(result.lastName, 'Reyes', heading.join(' | '));
+    assert.equal(result.firstName, 'Maria Cristina');
+    assert.equal(result.middleName, 'Garcia');
+  }
+  // Separate labels read with the same mistake still find their own values.
+  const separate = parseIdText(['Last Nare', 'VILLANUEVA', 'First Nare', 'ANA', 'Middle Nane', 'LIM'], 'other');
+  assert.deepEqual([separate.lastName, separate.firstName, separate.middleName], ['Villanueva', 'Ana', 'Lim']);
+});
+
+test('finds ID numbers the reader split, respaced or misread, and saves them in the card layout', () => {
+  const number = (lines, type) => parseIdText(lines, type).idNumber;
+  // PhilSys: separators dropped, read as spaces or an en dash, split over two lines, or with O for 0.
+  assert.equal(number(['Philippine Identification Card', '1234567890123456'], 'philsys'), '1234-5678-9012-3456');
+  assert.equal(number(['PCN', '1234 5678 9012 3456'], 'philsys'), '1234-5678-9012-3456');
+  assert.equal(number(['1234–5678', '9012-3456', 'Apelyido/Last Name'], 'philsys'), '1234-5678-9012-3456');
+  assert.equal(number(['1234-5678-9O12-3456'], 'philsys'), '1234-5678-9012-3456');
+  // Driver's license: O read for 0 after the letter, and the labels of one row read before their values.
+  assert.equal(number(['License No. Expiration Date Agency Code', 'NO1-23-456789 2030/03/31 N01'], 'drivers_license'), 'N01-23-456789');
+  assert.equal(number(['License No.', 'Expiration Date', 'Agency Code', 'G01 23 456789', '2030/03/31'], 'drivers_license'), 'G01-23-456789');
+  // Layouts of other government IDs.
+  assert.equal(number(['SS No. 34 1234567 8'], 'sss'), '34-1234567-8');
+  assert.equal(number(['TIN 123 456 789 000'], 'tin'), '123-456-789-000');
+  assert.equal(number(['PhilHealth No.', '12-345678901-2'], 'philhealth'), '12-345678901-2');
+  // No fixed layout: the value after its label, with a misread digit fixed and the issue date on the same line left out.
+  assert.equal(number(['OSCA ID No.', 'Date Issued', '2O24-00123 01/10/2024'], 'senior_citizen'), '2024-00123');
+  assert.equal(number(['Control No: 2024 00123'], 'barangay'), '2024 00123');
+});
+
+test('does not take a date, a measurement or a word for an ID number', () => {
+  const number = (lines, type) => parseIdText(lines, type).idNumber;
+  assert.equal(number(['Nationality Sex Date of Birth Weight (kg) Height(m)', 'PHL F 1990/03/31 55 1.55'], 'drivers_license'), undefined);
+  assert.equal(number(['OSCA ID No.', 'Date Issued: 01/10/2024'], 'senior_citizen'), undefined);
+  assert.equal(number(['SOBOLIZOS BOSSDOZ'], 'philsys'), undefined);
+});
+
 test('returns nothing it cannot read instead of guessing', () => {
   assert.deepEqual(plain(parseIdText(['REPUBLIC OF THE PHILIPPINES', 'blurry', '###'], 'other')), {});
 });

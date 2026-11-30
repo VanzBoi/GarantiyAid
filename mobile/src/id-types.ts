@@ -1,5 +1,5 @@
 // Government-issued and commonly accepted Philippine IDs for assistance registration.
-// `pattern` matches the ID number format printed on the card so the scanner can find it.
+// `numberFormats` and `pattern` describe the ID number printed on the card so the scanner can find it.
 
 export type IdGroup = 'featured' | 'government' | 'social' | 'other';
 export type IdTypeCode =
@@ -16,27 +16,33 @@ export type IdType = {
   group: IdGroup;
   /** Some documents, such as barangay certificates, may not show a number. */
   numberOptional?: boolean;
+  /**
+   * Number layouts printed on the card: `#` a digit, `L` a letter, `-` a separator the reader may drop or misread.
+   * The number is saved in this layout, with dashes.
+   */
+  numberFormats?: string[];
+  /** For numbers without a fixed layout of groups. */
   pattern?: RegExp;
   numberLabel?: RegExp;
 };
 
 export const ID_TYPES: IdType[] = [
   { code: 'philsys', en: 'Philippine National ID (PhilSys / ePhilID)', bs: 'Philippine National ID (PhilSys / ePhilID)', issuer: 'PSA', group: 'featured',
-    pattern: /\b\d{4}[- ]\d{4}[- ]\d{4}[- ]\d{4}\b/, numberLabel: /\b(PCN|PSN|PhilSys\s*Card\s*Number)\b/i },
+    numberFormats: ['####-####-####-####'], numberLabel: /\b(PCN|PSN|PhilSys\s*Card\s*Number)\b/i },
   { code: 'senior_citizen', en: 'Senior Citizen ID (OSCA)', bs: 'Senior Citizen ID (OSCA)', issuer: 'OSCA / LGU', group: 'featured',
     numberLabel: /\b(OSCA\s*(ID)?\s*(No|Number)?|ID\s*No|Control\s*No|Ctrl\s*No)\b/i },
   { code: 'pwd', en: 'PWD ID', bs: 'PWD ID', issuer: 'PDAO / NCDA', group: 'featured',
-    pattern: /\b\d{2}-\d{4}-\d{3}-\d{7}\b/, numberLabel: /\b(PWD\s*(ID)?\s*(No|Number)|ID\s*No)\b/i },
+    numberFormats: ['##-####-###-#######'], numberLabel: /\b(PWD\s*(ID)?\s*(No|Number)|ID\s*No)\b/i },
   { code: 'drivers_license', en: "Driver's License", bs: "Driver's License", issuer: 'LTO', group: 'government',
-    pattern: /\b[A-Z]\d{2}-\d{2}-\d{6}\b/, numberLabel: /\b(License\s*No|Lisensya)\b/i },
+    numberFormats: ['L##-##-######'], numberLabel: /\b(License\s*No|Lisensya)\b/i },
   { code: 'umid', en: 'UMID', bs: 'UMID', issuer: 'SSS / GSIS', group: 'government',
-    pattern: /\b\d{4}-\d{7}-\d\b/, numberLabel: /\bCRN\b/i },
+    numberFormats: ['####-#######-#'], numberLabel: /\bCRN\b/i },
   { code: 'sss', en: 'SSS ID', bs: 'SSS ID', issuer: 'SSS', group: 'government',
-    pattern: /\b\d{2}-\d{7}-\d\b/, numberLabel: /\bSS\s*(No|Number)\b/i },
+    numberFormats: ['##-#######-#'], numberLabel: /\bSS\s*(No|Number)\b/i },
   { code: 'gsis', en: 'GSIS eCard', bs: 'GSIS eCard', issuer: 'GSIS', group: 'government',
     pattern: /\b\d{11}\b/, numberLabel: /\b(BP\s*No|GSIS\s*No|CRN)\b/i },
   { code: 'philhealth', en: 'PhilHealth ID', bs: 'PhilHealth ID', issuer: 'PhilHealth', group: 'government',
-    pattern: /\b\d{2}-\d{9}-\d\b/, numberLabel: /\b(PIN|PhilHealth\s*(No|Number))\b/i },
+    numberFormats: ['##-#########-#'], numberLabel: /\b(PIN|PhilHealth\s*(No|Number))\b/i },
   { code: 'passport', en: 'Philippine Passport', bs: 'Philippine Passport', issuer: 'DFA', group: 'government',
     pattern: /\b[A-Z]{1,2}\d{6,7}[A-Z]?\b/, numberLabel: /\b(Passport\s*No|Pasaporte)\b/i },
   { code: 'postal', en: 'Postal ID', bs: 'Postal ID', issuer: 'PHLPost', group: 'government',
@@ -46,9 +52,9 @@ export const ID_TYPES: IdType[] = [
   { code: 'prc', en: 'PRC ID', bs: 'PRC ID', issuer: 'PRC', group: 'government',
     pattern: /\b\d{7}\b/, numberLabel: /\b(Registration\s*No|Reg\.?\s*No)\b/i },
   { code: 'tin', en: 'TIN ID', bs: 'TIN ID', issuer: 'BIR', group: 'government',
-    pattern: /\b\d{3}-\d{3}-\d{3}(?:-\d{3,5})?\b/, numberLabel: /\bTIN\b/i },
+    numberFormats: ['###-###-###-#####', '###-###-###-####', '###-###-###-###', '###-###-###'], numberLabel: /\bTIN\b/i },
   { code: 'pagibig', en: 'Pag-IBIG Loyalty Card', bs: 'Pag-IBIG Loyalty Card', issuer: 'HDMF', group: 'government',
-    pattern: /\b\d{4}-\d{4}-\d{4}\b/, numberLabel: /\b(MID|Pag-?IBIG\s*(MID)?\s*No)\b/i },
+    numberFormats: ['####-####-####'], numberLabel: /\b(MID|Pag-?IBIG\s*(MID)?\s*No)\b/i },
   { code: 'nbi', en: 'NBI Clearance', bs: 'NBI Clearance', issuer: 'NBI', group: 'government',
     numberLabel: /\b(NBI\s*ID\s*No|Clearance\s*No)\b/i },
   { code: 'police', en: 'Police Clearance', bs: 'Police Clearance', issuer: 'PNP', group: 'government',
