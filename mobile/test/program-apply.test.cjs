@@ -20,17 +20,14 @@ const screen = load('screens/program-apply.tsx', {
 });
 const en = (value) => value;
 const bs = (_, value) => value;
+const plain = (value) => JSON.parse(JSON.stringify(value));
 
-test('program applications read as what the beneficiary must do next, in EN and BS', () => {
-  const label = (status, enrollment = null, t = en) => JSON.parse(JSON.stringify(screen.applicationStatus({ status, enrollment }, t)));
-  assert.deepEqual(label('WAITING_LINK'), { label: 'Waiting for your account link', tone: 'warning' });
-  assert.deepEqual(label('WAITING_DOCUMENTS'), { label: 'Send the missing documents', tone: 'error' });
-  assert.deepEqual(label('CLOSED'), { label: 'Program closed', tone: 'neutral' });
-  assert.equal(label('SUBMITTED', { status: 'pending' }).label, 'Sent for review');
-  assert.equal(label('SUBMITTED', { status: 'for_validation' }).label, 'Under review');
-  assert.deepEqual(label('SUBMITTED', { status: 'approved' }), { label: 'Approved', tone: 'success' });
-  assert.equal(label('SUBMITTED', { status: 'needs_correction' }).tone, 'error');
-  assert.equal(label('WAITING_DOCUMENTS', null, bs).label, 'Ipadala ang kulang nga dokumento');
+test('enrollment review statuses read as plain progress, in EN and BS', () => {
+  assert.deepEqual(plain(screen.enrollmentStatus('pending', en)), { label: 'Sent for review', tone: 'info' });
+  assert.equal(screen.enrollmentStatus('for_validation', en).label, 'Under review');
+  assert.deepEqual(plain(screen.enrollmentStatus('approved', en)), { label: 'Approved', tone: 'success' });
+  assert.equal(screen.enrollmentStatus('needs_correction', en).tone, 'error');
+  assert.equal(screen.enrollmentStatus('rejected', bs).label, 'Wala naaprobahi');
 });
 
 test('a requirement counts as sent only when a received or accepted document of that type, and name, is on the record', () => {
@@ -46,15 +43,30 @@ test('a requirement counts as sent only when a received or accepted document of 
   assert.equal(screen.requirementLabel({ docType: 'other', documentName: 'Medical abstract' }, en), 'Medical abstract');
 });
 
-test('the office system serves program lists and applications, so the app sends them', async () => {
+test('the app lists open programs from every page of requirements and applies through the office enrollment route', async () => {
   const requests = [];
+  const pages = {
+    1: { programs: [{ id: 'p1', code: 'A', name: 'Cash', status: 'active', requirements: [] }, { id: 'p2', code: 'B', name: 'Old', status: 'closed', requirements: [] }],
+      pagination: { page: 1, pageSize: 2, total: 3, totalPages: 2 } },
+    2: { programs: [{ id: 'p3', code: 'C', name: 'Medical', status: 'active', requirements: [{ docType: 'valid_id', documentName: null }] }],
+      pagination: { page: 2, pageSize: 2, total: 3, totalPages: 2 } },
+  };
   const api = load('api.ts', { 'react-native': { Platform: { OS: 'android' } } }, {
     process: { env: { EXPO_PUBLIC_API_URL: 'https://office.example/api/v1/mobile' } }, AbortController, setTimeout, clearTimeout,
-    fetch: async (url, init) => { requests.push(`${init.method ?? 'GET'} ${url.replace('https://office.example/api/v1/mobile', '')} ${init.body ?? ''}`.trim());
-      return { status: 200, ok: true, json: async () => ({ data: { programs: [], applications: [] } }) }; },
+    fetch: async (url, init) => {
+      const route = url.replace('https://office.example/api/v1/mobile', '');
+      requests.push(`${init.method ?? 'GET'} ${route} ${init.body ?? ''}`.trim());
+      if (route.startsWith('/beneficiaries/me/document-requirements')) return { status: 200, ok: true, json: async () => ({ data: pages[route.split('=')[1]] }) };
+      return { status: 409, ok: false, json: async () => ({ error: { code: 'MISSING_REQUIRED_DOCUMENTS', message: 'Upload documents',
+        details: { missingDocumentTypes: ['BARANGAY_CERTIFICATE'] } } }) };
+    },
   });
-  await api.getOpenPrograms('s');
-  await api.getProgramApplications('s');
-  await api.applyForProgram('s', 'program-1');
-  assert.deepEqual(requests, ['GET /programs', 'GET /program-applications', 'POST /program-applications {"programId":"program-1"}']);
+  assert.deepEqual(plain(await api.getOpenPrograms('s')).map((program) => program.id), ['p1', 'p3']);
+  await assert.rejects(api.submitProgramEnrollment('s', 'p1'), (error) => error.code === 'MISSING_REQUIRED_DOCUMENTS'
+    && error.details.missingDocumentTypes[0] === 'BARANGAY_CERTIFICATE');
+  assert.deepEqual(requests, ['GET /beneficiaries/me/document-requirements?page=1', 'GET /beneficiaries/me/document-requirements?page=2',
+    'POST /beneficiaries/me/enrollments {"programId":"p1"}']);
+  // The program a registration request was sent with, and what the link did with it.
+  assert.equal(api.intakeProgram({ details: { program: { programId: 'p1', programCode: 'A', programName: 'Cash', application: { status: 'MISSING_REQUIRED_DOCUMENTS', message: '' } } } }).programName, 'Cash');
+  assert.equal(api.intakeProgram({ details: { firstName: 'Ana' } }), null);
 });

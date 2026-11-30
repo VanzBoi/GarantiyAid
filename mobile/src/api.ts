@@ -12,6 +12,8 @@ export class ApiRequestError extends Error {
     message: string,
     public readonly status?: number,
     public readonly fields?: Record<string, string>,
+    /** Extra facts the server sends with some errors, such as the documents a program still needs. */
+    public readonly details?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -32,9 +34,7 @@ const SHARED_BACKEND_ROUTES: [method: string, path: RegExp][] = [
   ['POST', /^\/beneficiaries\/me\/(biometric-consents\/[^/]+\/revoke|documents\/[^/]+\/replacement|support\/[^/]+\/messages)$/],
   ['GET', /^\/intakes$/],
   ['POST', /^\/intakes$/],
-  ['GET', /^\/programs$/],
-  ['GET', /^\/program-applications$/],
-  ['POST', /^\/program-applications$/],
+  ['POST', /^\/beneficiaries\/me\/enrollments$/],
 ];
 
 export function isSharedBackendRoute(method: string, path: string) {
@@ -64,6 +64,7 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 10_000):
         body?.error?.fields ?? (Array.isArray(body?.error?.details?.fields)
           ? Object.fromEntries(body.error.details.fields.map((item: { field: string; message: string }) => [item.field, item.message]))
           : undefined),
+        body?.error?.details && typeof body.error.details === 'object' ? body.error.details : undefined,
       );
     }
     return body as T;
@@ -695,28 +696,42 @@ export const INTAKE_SELFIE_CONSENT_VERSION = 'mobile-intake-selfie-v1';
 
 /** A document a program requires, as the document checklist names it. */
 export type ProgramRequirement = { docType: string; documentName: string | null };
-/** A program accepting applications on the barangay office system. */
-export type OpenProgram = { id: string; code: string; name: string; type: string; description: string | null;
-  applicationEndDate: string | null; requirements: ProgramRequirement[] };
-/**
- * WAITING_LINK: the office has not linked the account yet. WAITING_DOCUMENTS: `missing` lists what to send.
- * SUBMITTED: an enrollment staff review (`enrollment`). CLOSED: the program stopped accepting applications first.
- */
-export type ProgramApplicationStatus = 'WAITING_LINK' | 'WAITING_DOCUMENTS' | 'SUBMITTED' | 'CLOSED';
-export type ProgramApplication = { id: string; status: ProgramApplicationStatus; program: OpenProgram; missing: ProgramRequirement[];
-  enrollment: { status: string; reviewNotes: string | null } | null; createdAt: string; updatedAt: string };
+/** A program accepting applications on the barangay office system, with the documents it requires. */
+export type OpenProgram = { id: string; code: string; name: string; requirements: ProgramRequirement[] };
 
+/**
+ * Programs open for applications, from the office's document requirements (also available before the account is
+ * linked, for the registration request).
+ */
 export async function getOpenPrograms(accessToken: string) {
-  return (await request<{ data: { programs: OpenProgram[] } }>('/programs', { headers: auth(accessToken) })).data.programs;
+  const programs: OpenProgram[] = [];
+  for (let page = 1; page <= 20; page++) {
+    const result = await getDocumentRequirements(accessToken, page);
+    for (const program of result.programs) {
+      if (program.status === 'active') programs.push({ id: program.id, code: program.code, name: program.name, requirements: program.requirements });
+    }
+    if (page >= result.pagination.totalPages) break;
+  }
+  return programs;
 }
-export async function getProgramApplications(accessToken: string) {
-  return (await request<{ data: { applications: ProgramApplication[] } }>('/program-applications', { headers: auth(accessToken) })).data.applications;
-}
-/** Applies for a program; returns every application with the new one's progress. */
-export async function applyForProgram(accessToken: string, programId: string) {
-  return (await request<{ data: { applications: ProgramApplication[] } }>('/program-applications', {
+
+/**
+ * Applies for a program once the account is linked. The office creates an enrollment for staff review when every
+ * required document is on the record; otherwise it answers MISSING_REQUIRED_DOCUMENTS. Applying again for a program
+ * already applied for returns that enrollment, and resubmits one returned for correction.
+ */
+export async function submitProgramEnrollment(accessToken: string, programId: string) {
+  return (await request<{ data: { enrollmentId: string; status: string } }>('/beneficiaries/me/enrollments', {
     method: 'POST', headers: auth(accessToken), body: JSON.stringify({ programId }),
-  })).data.applications;
+  })).data;
+}
+
+/** The program chosen in a registration request, and what happened to it when the office linked the account. */
+export type IntakeProgram = { programId: string; programCode: string; programName: string;
+  application?: { enrollmentId: string; status: string } | { status: string; message: string } };
+export function intakeProgram(intake: Pick<Intake, 'details'>) {
+  const program = (intake.details as Record<string, unknown>).program as IntakeProgram | undefined;
+  return program && typeof program === 'object' && program.programId ? program : null;
 }
 
 export async function getIntakes(accessToken: string) {

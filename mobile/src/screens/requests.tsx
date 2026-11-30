@@ -10,10 +10,10 @@ import {
 } from '../components';
 import { BirthDatePicker } from '../birth-date-picker';
 import {
-  ApiRequestError, IS_SHARED_BACKEND, MAX_DOCUMENT_BYTES, getCurrentBeneficiary, getIntakes, getOpenPrograms, getProgramApplications, isLinked, newRequestId,
-  submitIntake, type Intake, type IntakeDocument, type OpenProgram, type ProgramApplication, type ProgramRequirement,
+  ApiRequestError, IS_SHARED_BACKEND, MAX_DOCUMENT_BYTES, getCurrentBeneficiary, getIntakes, getOpenPrograms, intakeProgram, isLinked, newRequestId,
+  submitIntake, type Intake, type IntakeDocument, type OpenProgram, type ProgramRequirement,
 } from '../api';
-import { applicationStatus, requirementLabel } from './program-apply';
+import { enrollmentStatus } from './program-apply';
 import { clearDraft, listSavedFiles, loadDraft, rememberSentFiles, saveDraft, saveFile, sentFiles, type SavedFile } from '../intake-files';
 import { SelfieCamera } from './identity';
 import { useDemo } from '../state';
@@ -63,7 +63,7 @@ function errorText(cause: unknown, t: Translate) {
   if (!(cause instanceof ApiRequestError)) return t('Something went wrong. Try again.', 'Naay sayop. Sulayi pag-usab.');
   if (cause.code === 'NETWORK_ERROR') return t('The upload stopped. Check your connection and tap Retry.', 'Nahunong ang upload. Susiha ang koneksyon ug i-tap ang Sulayi pag-usab.');
   if (cause.code === 'MOBILE_INTAKE_CHANGED') return t('This request changed at the office. Open My requests to see its latest status.', 'Nausab kini nga request sa opisina. Ablihi ang Akong mga request aron makita ang bag-ong status.');
-  if (cause.code === 'PROGRAM_NOT_ACCEPTING_APPLICATIONS') return t('The program you chose stopped accepting applications. Choose another one or none.', 'Ang programa nga imong gipili wala na modawat og aplikasyon. Pagpili og lain o wala.');
+  if (cause.code.startsWith('PROGRAM_')) return t('The program you chose stopped accepting applications. Choose another one or none.', 'Ang programa nga imong gipili wala na modawat og aplikasyon. Pagpili og lain o wala.');
   if (cause.code === 'ID_IMAGE_REQUIRED') return t('Mark a photo of your ID (JPEG or PNG) as your photo ID.', 'Markahi ang litrato sa imong ID (JPEG o PNG) isip imong photo ID.');
   if (cause.status === 413) return t('A file is too large. Use files up to 5 MB.', 'Dako kaayo ang usa ka file. Gamita ang file nga hangtod 5 MB.');
   return cause.message || t('Something went wrong. Try again.', 'Naay sayop. Sulayi pag-usab.');
@@ -260,11 +260,8 @@ export function RegistrationRequestScreen() {
       // Drafts saved before the Program step keep their place one step later.
       if (saved && saved.version !== 2) saved = { ...saved, version: 2, step: saved.step >= 1 ? saved.step + 1 : saved.step, programId: '', programName: '' };
       // A returned request keeps the program it was sent with.
-      let chosen = { programId: '', programName: '' };
-      try {
-        const waiting = (await getProgramApplications(accessToken)).find((item) => item.status === 'WAITING_LINK');
-        if (waiting) chosen = { programId: waiting.program.id, programName: waiting.program.name };
-      } catch { /* They can choose it again. */ }
+      const sentProgram = current ? intakeProgram(current) : null;
+      const chosen = sentProgram ? { programId: sentProgram.programId, programName: sentProgram.programName } : { programId: '', programName: '' };
       let next: RegistrationDraft;
       if (current?.status === 'CORRECTION' && !(saved && saved.documents.some((item) => item.previousFileId))) {
         const d = current.details;
@@ -432,7 +429,6 @@ export function RegistrationRequestScreen() {
                         <View style={[s.radio, selected && s.radioOn]}>{selected ? <Check size={14} color={c.onPrimary} /> : null}</View>
                         <Txt variant="label" style={{ flex: 1 }}>{option ? option.name : t('No program yet', 'Wala pay programa')}</Txt>
                       </View>
-                      {option?.description ? <Txt variant="small">{option.description}</Txt> : null}
                       <Txt variant="small">{!option ? t('Register only. You can apply later from Documents.', 'Rehistro lang. Makaapply ka unya gikan sa Documents.')
                         : option.requirements.length ? `${t('Needs', 'Kinahanglan')}: ${option.requirements.map((item) => requirementName(item, t)).join(', ')}`
                           : t('No documents required.', 'Walay gikinahanglang dokumento.')}</Txt>
@@ -634,17 +630,14 @@ export function BurialRequestScreen() {
 // ───────────── My requests ─────────────
 
 export function RequestsScreen() {
-  const { accessToken, beneficiary, t } = useDemo();
+  const { accessToken, beneficiary, overview, t } = useDemo();
   const [intakes, setIntakes] = useState<Intake[] | null>(null);
-  const [applications, setApplications] = useState<ProgramApplication[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const load = async () => {
     if (!accessToken) return;
     setLoading(true);
     setError('');
-    // Program applications are shown when they load; the requests list does not wait on them.
-    void getProgramApplications(accessToken).then(setApplications, () => {});
     try { setIntakes(await getIntakes(accessToken)); }
     catch (cause) { setError(errorText(cause, t)); }
     finally { setLoading(false); }
@@ -654,6 +647,7 @@ export function RequestsScreen() {
   const title = t('My requests', 'Akong mga request');
   if (!IS_SHARED_BACKEND || !accessToken) return <Page title={title}><Notice>{t('Requests are handled by your barangay office.', 'Ang barangay office ang modumala sa mga request.')}</Notice></Page>;
   const registration = intakes?.find((item) => item.kind === 'REGISTRATION');
+  const chosen = registration ? intakeProgram(registration) : null;
 
   return (
     <Page title={title}>
@@ -703,27 +697,35 @@ export function RequestsScreen() {
           </Card>
         );
       })}
-      {applications.map((application) => {
-        const status = applicationStatus(application, t);
+      {chosen ? (() => {
+        // The program chosen with the registration: waiting for the link, then the enrollment the office created, or what it lacked.
+        const application = chosen.application;
+        const enrollment = overview?.enrollments.find((item) => item.program.id === chosen.programId);
+        const status = enrollment ? enrollmentStatus(enrollment.status, t)
+          : application && 'enrollmentId' in application ? enrollmentStatus(application.status.toLowerCase(), t)
+            : application?.status === 'MISSING_REQUIRED_DOCUMENTS' ? { label: t('Send the missing documents', 'Ipadala ang kulang nga dokumento'), tone: 'error' as const }
+              : application ? { label: t('Program closed', 'Sirado na ang programa'), tone: 'neutral' as const }
+                : { label: t('Waiting for your account link', 'Naghulat sa pag-link sa imong account'), tone: 'warning' as const };
+        const missing = !enrollment && application?.status === 'MISSING_REQUIRED_DOCUMENTS';
         return (
-          <Card key={application.id} style={{ gap: 10, ...(application.status === 'WAITING_DOCUMENTS' ? s.flagged : {}) }}>
+          <Card style={{ gap: 10, ...(missing ? s.flagged : {}) }}>
             <View style={s.row}>
               <BookOpen size={22} color={c.primary} />
               <View style={{ flex: 1 }}>
-                <Txt variant="label">{application.program.name}</Txt>
+                <Txt variant="label">{chosen.programName}</Txt>
                 <Txt variant="small">{t('Program application', 'Aplikasyon sa programa')}</Txt>
               </View>
               <Badge tone={status.tone}>{status.label}</Badge>
             </View>
-            {application.status === 'WAITING_DOCUMENTS' ? (
-              <>
-                <Txt variant="small">{t('Missing: ', 'Kulang: ')}{application.missing.map((item) => requirementLabel(item, t)).join(', ')}</Txt>
-                <Button onPress={() => router.push('/apply')}>{t('Send the documents', 'Ipadala ang mga dokumento')}</Button>
-              </>
-            ) : null}
+            {!application ? <Txt variant="small">{t('It goes to staff for review when the office links your account, if every required document is in your request.', 'Mosulod kini sa staff para sa pagsusi inig link sa opisina sa imong account, kung kompleto ang gikinahanglang dokumento sa imong request.')}</Txt> : null}
+            {missing ? <>
+              <Txt variant="small">{t('Your account is linked, but the office still needs some documents for this program.', 'Na-link na ang imong account, pero kulang pa og dokumento ang opisina para niini nga programa.')}</Txt>
+              <Button onPress={() => router.push('/apply')}>{t('Send the documents and apply', 'Ipadala ang dokumento ug pag-apply')}</Button>
+            </> : null}
+            {enrollment?.reviewNotes ? <Txt variant="small">{enrollment.reviewNotes}</Txt> : null}
           </Card>
         );
-      })}
+      })() : null}
       <Button icon={BookOpen} variant="outline" onPress={() => router.push('/apply')}>{t('Apply for a program', 'Pag-apply og programa')}</Button>
       <Button icon={HeartHandshake} variant="outline" onPress={() => router.push('/requests/burial')}>{t('New burial assistance request', 'Bag-ong request sa burial assistance')}</Button>
       <Button icon={RefreshCw} variant="ghost" loading={loading} onPress={() => void load()}>{t('Refresh', 'I-refresh')}</Button>

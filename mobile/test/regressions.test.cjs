@@ -1291,7 +1291,7 @@ test('on the barangay office system, features it does not serve are unavailable 
   for (const call of [
     () => source.passwordLogin('9171234567', 'Sample2026'), () => source.getPushDevice('s'), () => source.getNotificationPreferences('s'),
     () => source.askAssistant('s', [], 'en'), () => source.getAssistantMessages('s'), () => source.createWallet('s'),
-    () => source.requestProgram('s', { programCode: 'TUPAD' }), () => source.getFaceChallenge('s', 'enroll'), () => source.requestPasswordReset('9171234567'),
+    () => source.getFaceChallenge('s', 'enroll'), () => source.requestPasswordReset('9171234567'),
   ]) {
     await assert.rejects(call(), (error) => source.isUnavailableOnServer(error) && error.status === 404);
   }
@@ -2054,7 +2054,7 @@ test('My requests names each status and the exact fields, files or selfie staff 
     react: { useEffect: () => {}, useRef: () => ({}), useState: (value) => [value, () => {}], useCallback: (fn) => fn },
     'react-native': { StyleSheet: { create: (styles) => styles }, Image: 'Image', Pressable: 'Pressable', View: 'View' },
     'expo-router': { router: {}, useFocusEffect: () => {}, useLocalSearchParams: () => ({}) }, 'expo-document-picker': {},
-    'lucide-react-native': stub, '../components': stub, '../birth-date-picker': stub, '../api': {}, '../intake-files': {}, './program-apply': { applicationStatus: () => ({ label: '', tone: 'info' }), requirementLabel: () => '' },
+    'lucide-react-native': stub, '../components': stub, '../birth-date-picker': stub, '../api': {}, '../intake-files': {}, './program-apply': { enrollmentStatus: () => ({ label: '', tone: 'info' }) },
     './identity': stub, '../state': {}, '../theme': { colors: {} },
   });
   const en = (english) => english, bs = (_english, bisaya) => bisaya;
