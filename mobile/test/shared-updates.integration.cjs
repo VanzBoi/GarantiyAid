@@ -145,8 +145,9 @@ test('staff decisions reach the app as notices, phone alerts and live updates', 
   await staffCall(`/enrollments/${benApplication.enrollmentId}/start-review`, dswd.token, {});
   await staffCall(`/enrollments/${benApplication.enrollmentId}/request-correction`, dswd.token, { reason: 'Please upload a clearer barangay certificate.' });
   const until = async (check) => { for (let i = 0; i < 50 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 20)); };
-  await until(() => anaLive.updates.length >= 2 && benLive.updates.length >= 3);
-  assert.deepEqual(anaLive.updates.map((update) => update.type), ['SCHEDULE_PUBLISHED', 'BENEFIT_CREDITED_SIMULATED'], 'one notice per event, even when staff save twice');
+  await until(() => anaLive.updates.length >= 3 && benLive.updates.length >= 3);
+  // Since team commit 31daa13 a QR check at a wallet-paid event tells the verification and the credit separately.
+  assert.deepEqual(anaLive.updates.map((update) => update.type), ['SCHEDULE_PUBLISHED', 'CLAIM_VERIFIED', 'BENEFIT_CREDITED_SIMULATED'], 'one notice per event, even when staff save twice');
   assert.equal(anaLive.updates[1].distributionId, distributionId);
   assert.deepEqual(benLive.updates.map((update) => update.type), ['TRANSFER_RECEIVED_SIMULATED', 'ENROLLMENT_FOR_VALIDATION', 'ENROLLMENT_NEEDS_CORRECTION'],
     'each person hears only their own records');
@@ -154,10 +155,14 @@ test('staff decisions reach the app as notices, phone alerts and live updates', 
 
   // Notification history in the app, in both languages, and marked read.
   const notices = await api.getNotifications(ana.token);
-  assert.deepEqual(notices.map((notice) => notice.title), ['Simulated benefit credit recorded', 'Claiming schedule available']);
-  assert.equal(notices[0].titleBs, 'Narekord ang simulated benefit credit');
-  assert.equal(notices[1].scheduleId, scheduleId);
-  assert.equal((await api.markNotificationRead(ana.token, notices[1].id)).id, notices[1].id);
+  // The verification and the credit are saved together; their order between themselves is not fixed.
+  assert.deepEqual(notices.slice(0, 2).map((notice) => notice.title).sort(), ['Claim identity verified', 'Simulated benefit credit recorded']);
+  assert.equal(notices[2].title, 'Claiming schedule available');
+  const credit = notices.find((notice) => notice.title === 'Simulated benefit credit recorded');
+  assert.equal(credit.titleBs, 'Narekord ang simulated benefit credit');
+  assert.equal(notices[2].scheduleId, scheduleId);
+  // The schedule and verification notices are read in the app before the alerts go out.
+  for (const notice of notices.filter((item) => item !== credit)) assert.equal((await api.markNotificationRead(ana.token, notice.id)).id, notice.id);
   assert.deepEqual((await api.getNotifications(ben.token)).map((notice) => notice.title),
     ['Enrollment needs correction', 'Enrollment under review', 'Simulated transfer received']);
 
@@ -165,8 +170,8 @@ test('staff decisions reach the app as notices, phone alerts and live updates', 
   const sent = [];
   const outcome = await dispatchMobilePushes({ sender: async (messages) => { sent.push(...messages); return messages.map(() => ({ ok: true, ticketId: randomUUID() })); } });
   const mine = sent.filter((message) => message.to === pushToken);
-  assert.equal(mine.length, 1, 'the schedule notice was read before sending, so only the credit alert goes out');
-  assert.equal(mine[0].data.notificationId, notices[0].id);
+  assert.equal(mine.length, 1, 'the other notices were read before sending, so only the credit alert goes out');
+  assert.equal(mine[0].data.notificationId, credit.id);
   assert.match(mine[0].body, /bag-ong update/);
   assert.equal(JSON.stringify(mine[0]).includes('1500'), false);
   assert.ok(outcome.sent >= 1);

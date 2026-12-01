@@ -77,6 +77,8 @@ import {
   transactionSource,
 } from '../format';
 import { claimProgress, ReceiptBody } from './main';
+import { openPickupReceipt } from './pickup';
+import { findPickup, pickupNotice, pickupWhat, type NoticeTarget } from '../assistance';
 
 export function DetailScreen() {
   const { page: screen } = useLocalSearchParams<{ page: string }>();
@@ -342,6 +344,10 @@ const SCAN_CHECK_MS = 15_000;
 
 function ClaimPass() {
   const { accessToken, reset, t, wallet, refreshWallet, refreshOverview, overview, beneficiary, refreshAccount, liveUpdates } = useDemo();
+  // Opened from a pickup card: the pass for that event only, so each program's pickup gets its own QR.
+  const { distributionId: requested } = useLocalSearchParams<{ distributionId?: string }>();
+  const distributionId = typeof requested === 'string' && requested ? requested : undefined;
+  const pickup = distributionId ? findPickup(wallet, { distributionId }) : null;
   const [pass, setPass] = useState<ClaimPassData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiRequestError | null>(null);
@@ -361,7 +367,7 @@ function ClaimPass() {
     setError(null);
     setPass(null);
     try {
-      const nextPass = await issueClaimPass(accessToken);
+      const nextPass = await issueClaimPass(accessToken, distributionId);
       if (!current()) return;
       // Only a server-issued credential with its schedule is drawn; anything else is reported, never left blank.
       if (typeof nextPass?.claimCode !== 'string' || !nextPass.claimCode.trim() || !nextPass.schedule?.program) {
@@ -403,7 +409,7 @@ function ClaimPass() {
     void load();
     void syncAccount();
     return () => { request.current++; busyToken.current = ''; };
-  }, [accessToken]);
+  }, [accessToken, distributionId]);
   // Coming back to this screen, or to the app, asks again when no pass is shown (staff may have linked the account,
   // approved the identity or opened the event meanwhile). A shown pass stays; the scan check below follows it.
   const latestRefresh = useRef(refresh);
@@ -479,7 +485,8 @@ function ClaimPass() {
     // After a claim is released the event has no schedule left, so the server reports no pass. Show that claim, so a
     // person who just claimed does not read it as a missing schedule.
     const lastClaim = unavailable || error.code === 'CLAIM_PASS_PROCESSED'
-      ? wallet?.claims?.find((claim) => ['verified', 'claimed', 'completed'].includes(claim.status)) : undefined;
+      ? wallet?.claims?.find((claim) => (!distributionId || claim.distributionId === distributionId)
+        && ['verified', 'claimed', 'completed'].includes(claim.status)) : undefined;
     return (
       <>
         {lastClaim && <Card>
@@ -543,7 +550,7 @@ function ClaimPass() {
   </>;
   // The staff backend issues the pass for the first appointment that uses QR, which can be later than the next one.
   const next = overview?.nextSchedule;
-  const otherFirst = next && next.id !== pass.schedule.id ? next : null;
+  const otherFirst = !distributionId && next && next.id !== pass.schedule.id ? next : null;
   return (
     <>
       {otherFirst && <Notice>
@@ -565,6 +572,9 @@ function ClaimPass() {
           <Txt variant="label" style={{ color: c.onPrimary, fontSize: 17 }}>
             {pass.schedule.program.name}
           </Txt>
+          {pickup && pickup.distributionId === pass.schedule.distributionId ? (
+            <Txt variant="small" style={{ color: '#D9E6FF' }}>{pickup.title} · {pickupWhat(pickup, t)}</Txt>
+          ) : null}
           <Txt variant="small" style={{ color: '#D9E6FF' }}>{formatDate(pass.schedule.date)}</Txt>
         </GradientCard>
         <View style={{ alignItems: 'center', padding: 20, gap: 14 }}>
@@ -670,9 +680,9 @@ function Transactions() {
                   meta={`${entry.reference} · ${formatStatus(entry.status)}`}
                   amount={signedPeso(entry.amount)}
                   accessibilityLabel={`${t('Open receipt', 'Ablihi ang resibo')}: ${formatTransactionType(entry.type, t)}, ${signedPeso(entry.amount)}, ${formatDateTime(entry.createdAt)}`}
-                  // A payout entry opens its payout receipt (program, masked number, date, reference).
-                  onPress={() => entry.type === 'simulated_gcash_payout' && entry.claimId
-                    ? router.push({ pathname: '/payout/[step]', params: { step: 'receipt', claimId: entry.claimId } })
+                  // A cash handover entry opens the pickup receipt; other entries open the ledger receipt.
+                  onPress={() => entry.type === 'cash_handover' && entry.claimId
+                    ? openPickupReceipt(entry.claimId)
                     : go('receipt', { id: entry.id })}
                 />
               ))}
@@ -733,10 +743,22 @@ function Receipt() {
   );
 }
 
+/** Opens what a pickup notice is about, and marks the notice read like any other open. */
+function openNoticeTarget(target: NoticeTarget, replace = false) {
+  const params = target.kind === 'pickup'
+    ? { step: 'details', scheduleId: target.scheduleId }
+    : { step: 'receipt', claimId: target.claimId };
+  const route = { pathname: '/pickup/[step]' as const, params };
+  if (replace) router.replace(route);
+  else router.push(route);
+}
+
 function Notifications() {
-  const { accessToken, notifications, notificationsLoading, notificationsError, refreshNotifications, markRead, t } = useDemo();
+  const { accessToken, notifications, notificationsLoading, notificationsError, refreshNotifications, markRead, wallet, refreshWallet, beneficiary, t } = useDemo();
   const [unreadOnly, setUnreadOnly] = useState(false);
   useEffect(() => { void refreshNotifications(); }, [accessToken]);
+  // Pickup notices are matched to the pickups and receipts in the assistance records, so read those too.
+  useEffect(() => { if (accessToken && isLinked(beneficiary)) void refreshWallet(); }, [accessToken]);
   const icons: Record<string, typeof Bell> = {
     schedule: CalendarDays,
     claim: CircleCheck,
@@ -786,25 +808,29 @@ function Notifications() {
       {!notificationsLoading && !notificationsError && notifications.length > 0 && visible.length === 0 && (
         <EmptyState icon={CircleCheck} tone="green" title={t('No unread notifications', 'Walay wala pa mabasa nga pahibalo')} />
       )}
-      {visible.map((notice) => (
-        <NotificationCard
-          key={notice.id}
-          icon={icons[notice.notificationType] ?? Bell}
-          tone={tones[notice.notificationType] ?? 'primary'}
-          title={t(notice.title, notice.titleBs ?? notice.title)}
-          message={t(notice.message, notice.messageBs ?? notice.message)}
-          time={formatDateTime(notice.sentAt)}
-          unread={!notice.readAt}
-          accessibilityLabel={`${t(notice.title, notice.titleBs ?? notice.title)}. ${notice.readAt ? t('Read', 'Nabasa na') : t('Unread', 'Wala pa mabasa')}`}
-          onPress={() => {
-            // A completed payout notice opens its receipt directly; it is marked read there like any other open.
-            if (notice.payoutReference) {
-              if (!notice.readAt) void markRead(notice.id).catch(() => false);
-              router.push({ pathname: '/payout/[step]', params: { step: 'receipt', reference: notice.payoutReference } });
-            } else go('notification-details', { id: notice.id });
-          }}
-        />
-      ))}
+      {visible.map((notice) => {
+        const pickup = pickupNotice(notice, wallet, t);
+        const title = pickup?.title ?? t(notice.title, notice.titleBs ?? notice.title);
+        return (
+          <NotificationCard
+            key={notice.id}
+            icon={icons[notice.notificationType] ?? Bell}
+            tone={tones[notice.notificationType] ?? 'primary'}
+            title={title}
+            message={pickup?.message ?? t(notice.message, notice.messageBs ?? notice.message)}
+            time={formatDateTime(notice.sentAt)}
+            unread={!notice.readAt}
+            accessibilityLabel={`${title}. ${notice.readAt ? t('Read', 'Nabasa na') : t('Unread', 'Wala pa mabasa')}`}
+            onPress={() => {
+              // A pickup notice opens the matching pickup details or receipt directly.
+              if (pickup?.target) {
+                if (!notice.readAt) void markRead(notice.id).catch(() => false);
+                openNoticeTarget(pickup.target);
+              } else go('notification-details', { id: notice.id });
+            }}
+          />
+        );
+      })}
       <Button variant="ghost" loading={notificationsLoading} onPress={() => void refreshNotifications()}>
         {notificationsError ? t('Try again', 'Sulayi pag-usab') : t('Refresh notifications', 'I-refresh ang mga pahibalo')}
       </Button>
@@ -813,8 +839,9 @@ function Notifications() {
 }
 function NotificationDetails() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { accessToken, notifications, notificationsLoading, notificationsError, refreshNotifications, markRead, t } = useDemo();
+  const { accessToken, notifications, notificationsLoading, notificationsError, refreshNotifications, markRead, wallet, t } = useDemo();
   const notice = notifications.find((item) => item.id === id);
+  const pickup = notice ? pickupNotice(notice, wallet, t) : null;
   const [saving, setSaving] = useState(false);
   const [readError, setReadError] = useState(false);
   const [readAttempt, setReadAttempt] = useState(0);
@@ -867,13 +894,13 @@ function NotificationDetails() {
             {notice.readAt ? t('Read', 'Nabasa na') : t('Unread', 'Wala pa mabasa')}
           </Badge>
         </View>
-        <Txt accessibilityRole="header" variant="title" style={{ fontSize: 22, lineHeight: 28 }}>{t(notice.title, notice.titleBs ?? notice.title)}</Txt>
+        <Txt accessibilityRole="header" variant="title" style={{ fontSize: 22, lineHeight: 28 }}>{pickup?.title ?? t(notice.title, notice.titleBs ?? notice.title)}</Txt>
         <View style={[styles.row, { gap: 6 }]}>
           <Clock3 size={15} color={c.muted} />
           <Txt variant="small">{formatDateTime(notice.sentAt)}</Txt>
         </View>
         <Divider />
-        <Txt selectable>{t(notice.message, notice.messageBs ?? notice.message)}</Txt>
+        <Txt selectable>{pickup?.message ?? t(notice.message, notice.messageBs ?? notice.message)}</Txt>
       </Card>
       {saving && <Txt variant="small">{t('Saving read status…', 'Gitipigan ang kahimtang sa pagbasa…')}</Txt>}
       {readError && (
@@ -882,15 +909,14 @@ function NotificationDetails() {
           <Button onPress={() => setReadAttempt((value) => value + 1)}>{t('Retry saving', 'Sulayi pagtipig pag-usab')}</Button>
         </>
       )}
-      {notice.payoutReference ? <>
-        <Badge center tone="info">{t('Simulation · No real funds transferred', 'Simulation · Walay tinuod nga kuwarta nga gibalhin')}</Badge>
-        <Button onPress={() => router.replace({ pathname: '/payout/[step]', params: { step: 'receipt', reference: notice.payoutReference! } })}>
-          {t('View payout receipt', 'Tan-awa ang resibo sa payout')}
+      {pickup?.target ? (
+        <Button onPress={() => openNoticeTarget(pickup.target!, true)}>
+          {pickup.target.kind === 'receipt' ? t('View receipt', 'Tan-awa ang resibo') : t('View pickup details', 'Tan-awa ang detalye sa pickup')}
         </Button>
-      </> : notice.notificationType === 'claim' && (
+      ) : notice.notificationType === 'claim' && (
         <Button onPress={() => router.replace('/(tabs)/wallet')}>{t('Open My Assistance', 'Ablihi ang Akong Ayuda')}</Button>
       )}
-      {(notice.notificationType === 'schedule' || notice.notificationType === 'reminder') && (
+      {!pickup?.target && (notice.notificationType === 'schedule' || notice.notificationType === 'reminder') && (
         <Button onPress={() => go('schedule')}>{t('View current schedule', 'Tan-awa ang kasamtangang iskedyul')}</Button>
       )}
       {notice.notificationType === 'office_link' && (

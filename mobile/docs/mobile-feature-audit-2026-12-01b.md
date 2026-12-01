@@ -163,47 +163,66 @@ Use two test phones (A and B), each with a test number, and a staff account in t
 26. On every signed-in screen, pull down: a blue spinner shows and the data reloads.
 27. Turn mobile data off and open the app: a "Cannot connect right now" message appears. Turn data back on and tap Try again.
 
-## 7. My Assistance and simulated GCash payouts (2 December 2026)
+## 7. My Assistance: cash and goods pickups (2 December 2026)
 
-The team added simulated GCash payouts: backend `a44c3df` and web `76c31d8` (DSWD payout review). Both are deployed. The app uses the team's routes as they are; no backend change is needed for payouts.
+The team replaced simulated GCash payouts with physical pickups. These are in backend `31daa13` and web `a23ce6e`, and both are deployed: production answers on the `/mobile` socket namespace that `31daa13` added. The payout request route now returns `410 GCASH_PAYOUT_RETIRED`, so the app no longer offers payouts.
 
-**Screen: My Assistance** (formerly My Wallet; the tab label is "Assistance"). It is built from `GET /beneficiaries/me/wallet`, the same record the web reads.
+### What the beneficiary sees
 
-| Part | What it shows | Where it comes from |
-|---|---|---|
-| Top card | **Available for payout**, the program, the **approved amount**, and any amount waiting for payout | `wallet.availableBalance`, `wallet.reservedPayoutAmount`, claim `program` and `amount` |
-| Next step | One action: **My QR claim pass** → (verified, waiting for the credit) → **Request simulated payout** → **View payout status** → **View payout receipt** | `src/assistance.ts` `assistanceSummary` |
-| My QR claim pass | Always on the card, for staff verification | `POST /beneficiaries/me/claim-pass` |
-| Claim history | Each claim shows its payout status and opens it | claim `payout` |
-| History | Payout entries (−₱) open the payout receipt | `simulated_gcash_payout` transactions |
+- **Total cash remaining** sits at the top, with two parts under it:
+  - **Scheduled for pickup:** cash at events that staff have not verified yet. Cash that is verified and waiting for DSWD, or under review, also counts here.
+  - **Ready for handover:** staff verified the claim and DSWD authorized the cash.
+  - The total falls only when staff record a cash handover.
+- **Cash to pick up:** one card per cash pickup. Each card shows the program, event, amount, status, venue, date, time and queue number, plus **Show Claim QR**.
+- **Goods to pick up:** the same cards for food packs, kits and other goods, with their quantities ("1 food pack", "2 hygiene kits").
+- **Show Claim QR** asks the server for that event's pass (`POST /claim-pass?distributionId=…`). With several programs active, each card opens its own pass. On Home, the QR shortcut opens My Assistance when more than one pickup uses a QR.
+- **Received history:** each handed-over pickup and its receipt. A receipt shows the program, the amount or goods, the pickup date, the time received, the receipt number, the ledger reference for cash, and **Simulation · No real funds transferred**.
+- **Notices:** pickup notices name the aid and open the matching record. The app writes their text from the records, because the server's text carries raw timestamps.
 
-**Payout flow** (`src/screens/payout.tsx`, route `/payout/[step]`):
-1. **Request:** the person enters their GCash number and confirms it. It can differ from the login number; `+63` and spaces are accepted, and it must be 11 digits starting with 09.
-2. **Confirm:** shows the full payout amount, the program and the masked number (`09•• ••• 4321`), then sends `POST /beneficiaries/me/wallet/payouts`. Asking again for the same claim returns the saved request.
-3. **Status:** the saved status from the server: **Awaiting DSWD approval** (PENDING), **Processing**, **Completed (simulated)** or **Failed**. It also shows the reference, request time and masked number. The team backend has no separate processing state today; the app shows "Processing" only if the server ever sends it.
-4. **Receipt:** program, amount, masked number, date and reference, with share.
+  | Server notice | Shown as | Opens |
+  |---|---|---|
+  | Claiming schedule available (cash) | ₱1,000 cash pickup scheduled | Pickup details |
+  | Claiming schedule available (goods) | 1 food pack ready for pickup | Pickup details |
+  | Cash pickup ready | ₱1,000 cash ready for handover | Pickup details |
+  | Cash handover recorded | Cash received | Receipt |
+  | Assistance release recorded | Goods received | Receipt |
 
-Every payout screen, the receipt and the completion notice say **Simulation · No real funds transferred**.
+  Once a pickup is handed over, its earlier notices open the receipt instead.
+- **Removed:** the GCash number form, the payout request, status and receipt screens, and the payout buttons. Older wallet-paid claims stay under "Earlier claim records". The demo wallet's transfers stay in a "Demo wallet" section.
+- **Refresh after a handover:** while a pickup is verified or ready for handover and My Assistance is open, the app reads the records every 10 seconds. `31daa13` sends no live update for the cash authorization or the handover (see the backend patch below), so this keeps the screen current today.
 
-**Notification:** DSWD approval saves an in-app notice with the payout reference. Tapping it in Notifications opens the matching payout receipt. With `mobile-beneficiary-updates.patch`, the phone also gets an alert and the open app updates at once; without it, the app shows the result on refresh or pull-to-refresh.
+### Backend patch for the team: `integrations/shared-backend/mobile-pickup-fixes.patch`
 
-**Known backend limits** (team code, not changed):
-- A **Failed** payout keeps its amount reserved, and the same claim cannot be requested again. Staff must resolve it. The app says so and offers Talk to staff.
-- The backend stores only the last four digits of the GCash number.
+It was checked against `31daa13` and fixes two bugs found during the Android test:
 
-**Tests:**
-- Unit tests for the next-step logic, status labels and GCash number handling (`test/new-features.test.cjs`).
-- `test/shared-payout.integration.cjs` runs one beneficiary end to end, through the app's own API client and the web's staff routes, against the code production runs (`a44c3df`):
-  1. QR verified by DSWD: **₱1,000 available**, next step "Request simulated payout".
-  2. A wrong number format is refused.
-  3. Request saved: **Awaiting DSWD approval** and **₱0 available** (reserved). A repeat returns the same request.
-  4. The DSWD payout review list shows it masked. Approval: **Completed (simulated)**, **₱0 available**, a −₱1,000 ledger entry, and a notice whose reference opens the receipt.
+1. `src/realtime/socket.js` drops these four live-update types: `CASH_PICKUP_CREDITED`, `CASH_PICKUP_COMPLETED`, `PICKUP_RESCHEDULED` and `PICKUP_CANCELLED`. The patch adds them, with a test.
+2. The handover notice reads "₱1000.00 handed over for **undefined**". The release controller reads `currentDistribution.title`, which its query does not select. The patch uses the claim's own distribution title instead.
 
-**QA checklist (payout):**
-1. Use a test beneficiary with an approved cash allocation at an open wallet-paid event. Open My Assistance: you see the program, the approved amount, ₱0.00 available, and "My QR claim pass".
-2. DSWD staff scan the QR in the web app. Pull down: **₱1,000.00 available** and "Request simulated payout".
-3. Tap it and enter a GCash number different from your login number. Enter a different number in the confirm field: you see "The numbers do not match". Fix it and tap Continue.
-4. The confirmation shows ₱1,000.00, the program and `09•• ••• ####`. Tap Confirm payout request: the status shows **Awaiting DSWD approval**. Back on My Assistance: **₱0.00 available** and "View payout status".
-5. In the web app, DSWD › payout review: the request is listed. Approve it.
-6. On the phone, pull down (or wait for the live update with the patch): **Completed (simulated)**, ₱0.00 available, and "View payout receipt".
-7. Notifications › "Simulated GCash payout completed": it opens the same receipt (program, amount, masked number, date, reference, "Simulation · No real funds transferred").
+Backend `npm test` with the patch: 537 pass, 0 fail, 13 skipped.
+
+### Tests
+
+- **Unit (`npm test`):** 137 pass. They cover:
+  - the totals, and the total falling only at a cash handover;
+  - the goods quantities and plurals;
+  - matching notices to pickups and receipts;
+  - message text in Philippine time.
+- **Integration against `31daa13` on the local test database:** 11 pass, 1 skipped (the skip is the notification-preferences patch, as before). The new `test/shared-pickup.integration.cjs` uses the web app's routes:
+  - **Setup:** one beneficiary with two cash events (₱1,000 and ₱1,500) and two goods events (1 food pack, 2 hygiene kits); the admin opens all four.
+  - **QR passes:** each event's pass belongs to that event, and a pass for one event is refused at another.
+  - **Event A, verification:** the facilitator verifies A, which waits for DSWD; the total stays ₱2,500.
+  - **Event A, DSWD authorization:** A becomes ready for handover; the total stays ₱2,500.
+  - **Event A, handover:** A moves to Received history with its receipt and ledger reference; the total falls to ₱1,500 while B, C and D stay.
+  - **Goods event C:** verified and handed over; the total does not move.
+  - **Notices:** each one opens the right pickup or receipt.
+- **Android emulator against `31daa13`:** the same account and the same steps, through the app's own screens:
+  - The total, the breakdown and all four cards showed correctly.
+  - Show Claim QR on B, D, A and C each opened that event's pass, decoded with the web app's QR decoder. D's pass scanned at event A was refused: "The QR token is invalid for this distribution event."
+  - After the facilitator scanned A, the pass screen showed the scan, and the total stayed ₱2,500 ("Verified · waiting for DSWD").
+  - After DSWD authorized A, the breakdown showed ₱1,500 scheduled and ₱1,000 ready, still ₱2,500 in total.
+  - After the handover was recorded, the screen updated by itself to ₱1,500, without pulling down. A moved to Received history.
+  - "₱1,000 cash ready for handover" opened A's pickup details.
+  - "Cash received" and "Goods received" opened the right receipts.
+  - "₱1,500 cash pickup scheduled" and "2 hygiene kits ready for pickup" opened B's and D's details.
+  - The Bisaya screens were checked.
+- **Not tested:** a real phone on production, and a rescheduled or cancelled pickup on the emulator. The unit tests cover both of those notices.

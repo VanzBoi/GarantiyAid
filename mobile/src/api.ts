@@ -53,8 +53,6 @@ const SHARED_BACKEND_ROUTES: [method: string, path: RegExp][] = [
   // Simulated wallet actions, on staff backends whose wallet reply lists them in `capabilities`.
   ['POST', /^\/beneficiaries\/me\/wallet(\/simulated-transfers)?$/],
   ['GET', /^\/beneficiaries\/me\/wallet\/recipients\/[^/]+$/],
-  // Simulated GCash payout of a verified claim's credit; DSWD approves it from the web app.
-  ['POST', /^\/beneficiaries\/me\/wallet\/payouts$/],
 ];
 const FEATURE_ROUTES: [feature: 'push_device', method: string, path: RegExp][] = [
   ['push_device', 'GET', /^\/beneficiaries\/me\/push-device$/],
@@ -299,22 +297,33 @@ export type ClaimRecord = {
   releasedAt?: string | null;
   package?: { name: string; unit: string; quantity: number } | null;
   receipt?: { number: string; issuedAt: string } | null;
-  /** Office system: the simulated GCash payout requested for this claim's credit. */
-  payout?: SimulatedPayout | null;
   needsReview?: boolean;
 };
 
-/** A simulated GCash payout of a claim's credit. The server keeps only the number's last four digits. */
-export type SimulatedPayout = {
-  claimId: string;
-  referenceNo: string;
-  /** PENDING until DSWD approves it, then COMPLETED or FAILED. */
-  status: string;
-  /** Decimal string, for example "1000.00". */
-  amount: string;
-  maskedDestination: string;
-  requestedAt: string;
-  completedAt: string | null;
+/** Goods handed over at a pickup, as the office describes the package. */
+export type PickupPackage = { name: string | null; unit: string | null; quantity: number | null };
+
+/**
+ * A physical cash or goods pickup the office assigned (staff backend 31daa13). One per scheduled event; it leaves this
+ * list when staff record the handover, and the claim then shows in the claim history with its receipt.
+ */
+export type PickupAssignment = {
+  scheduleId: string;
+  distributionId: string;
+  title: string;
+  program: { id: string; code: string; name: string };
+  /** scheduled: not yet verified; awaiting_credit: verified, DSWD has not authorized the cash; ready_for_handover:
+   * verified (and for cash, authorized), collect it at the counter; under_review: staff are checking the claim. */
+  status: 'scheduled' | 'awaiting_credit' | 'ready_for_handover' | 'under_review' | string;
+  mode: 'cash' | 'goods';
+  amount: number | null;
+  package: PickupPackage | null;
+  slotStart: string;
+  slotEnd: string;
+  location: string;
+  queueNumber: number;
+  /** The pickup uses a QR pass and has not been verified yet. */
+  canShowQr: boolean;
 };
 
 export type CurrentClaim = Omit<ClaimRecord, 'id' | 'createdAt'> & {
@@ -359,6 +368,10 @@ export type WalletOverview = {
   currentClaim: CurrentClaim | null;
   claims: ClaimRecord[];
   transactions: WalletTransaction[];
+  /** Staff backend with physical pickups: the open cash and goods assignments. */
+  pickups?: PickupAssignment[];
+  /** The cash in `pickups` not handed over yet, in pesos. */
+  cashRemaining?: number;
 };
 
 type OtpResponse = { data: { expiresInSeconds?: number; developmentOtp?: string } };
@@ -366,13 +379,13 @@ type OtpResponse = { data: { expiresInSeconds?: number; developmentOtp?: string 
 export type BeneficiaryNotification = {
   id: string;
   scheduleId: string | null;
+  /** The event the notice is about (staff backend 31daa13), so it can open the matching pickup or receipt. */
+  distributionId?: string | null;
   title: string;
   titleBs: string | null;
   message: string;
   messageBs: string | null;
   notificationType: string;
-  /** A completed simulated payout's reference, so the notice can open its receipt. */
-  payoutReference?: string | null;
   sentAt: string;
   readAt: string | null;
 };
@@ -463,9 +476,11 @@ export async function getBeneficiaryOverview(accessToken: string) {
   ).data;
 }
 
-export async function issueClaimPass(accessToken: string) {
+/** The QR pass for one event when `distributionId` is given; otherwise the server picks the next QR event. */
+export async function issueClaimPass(accessToken: string, distributionId?: string) {
+  const query = distributionId ? `?distributionId=${encodeURIComponent(distributionId)}` : '';
   return (
-    await request<{ data: ClaimPass }>('/beneficiaries/me/claim-pass', {
+    await request<{ data: ClaimPass }>(`/beneficiaries/me/claim-pass${query}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}` },
     })
@@ -1113,16 +1128,6 @@ async function clearOfficeChats() {
   await Promise.allSettled(chats.map((chat) => chatbotRequest(`/sessions/${encodeURIComponent(chat.sessionId)}/end`, chat, {
     method: 'POST', body: JSON.stringify({}),
   })));
-}
-
-/**
- * Asks DSWD to pay a claim's credit out to the person's own GCash number (simulated; no money moves). Asking again for
- * the same claim returns the saved request.
- */
-export async function requestSimulatedPayout(accessToken: string, claimId: string, destination: string) {
-  return (await request<{ data: { payout: SimulatedPayout } }>('/beneficiaries/me/wallet/payouts', {
-    method: 'POST', headers: auth(accessToken), body: JSON.stringify({ claimId, destination }),
-  }, 20_000)).data.payout;
 }
 
 /** Random identifier so a retried wallet request is applied only once. */

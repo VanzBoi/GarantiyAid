@@ -59,7 +59,7 @@ export function formatClaimStatus(status: string, t: (en: string, bs: string) =>
     not_claimed: t('Scheduled', 'Naka-iskedyul'),
     pending: t('Pending verification', 'Nagpaabot sa pag-verify'),
     verified: t('Verified · awaiting release', 'Napamatud-an · nagpaabot sa paghatag'),
-    claimed: deliveryMode === 'physical_goods' ? t('Released', 'Nahatag') : t('Claimed', 'Na-claim'),
+    claimed: deliveryMode === 'physical_goods' || deliveryMode === 'physical_cash' ? t('Received', 'Nadawat') : t('Claimed', 'Na-claim'),
     rejected: t('Rejected', 'Gisalikway'), voided: t('Voided', 'Gikansela'),
   };
   return labels[status] ?? formatStatus(status);
@@ -85,6 +85,7 @@ export function formatTransactionType(type: string, t: (en: string, bs: string) 
   if (type === 'simulated_transfer_out') return t('Simulated transfer sent', 'Simulated nga gipadala');
   if (type === 'simulated_transfer_in') return t('Simulated transfer received', 'Simulated nga nadawat');
   if (type === 'simulated_gcash_payout') return t('Simulated GCash payout', 'Simulated GCash payout');
+  if (type === 'cash_handover') return t('Cash handed over', 'Cash nga gihatag');
   if (type === 'benefit_credit') return t('Assistance credit', 'Credit sa ayuda');
   return t('Assistance ledger entry', 'Narekord nga ayuda');
 }

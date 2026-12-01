@@ -8,6 +8,17 @@ When staff change something about a beneficiary, the mobile app now hears about 
 
 All three are sent after the staff change is saved. None of them can make a staff request fail.
 
+Status (2 December 2026): the team merged these three patches into `main` as `31daa13`. That commit also adds physical cash and goods pickups. Production runs it, so nothing below needs to be applied again.
+
+One small patch remains: `shared-backend/mobile-pickup-fixes.patch`, checked to apply on `31daa13`.
+
+1. **Live updates for pickups.** It adds `CASH_PICKUP_CREDITED`, `CASH_PICKUP_COMPLETED`, `PICKUP_RESCHEDULED` and `PICKUP_CANCELLED` to the live-update types in `src/realtime/socket.js`. Without it, the open app is not told when DSWD authorizes cash or staff record a cash handover. The app works around this by re-reading its records while a pickup is under way.
+2. **Handover notice text.** It names the event in the handover notice. Today the notice reads "handed over for undefined".
+
+Backend `npm test` with it: 537 pass, 0 fail.
+
+The original notes follow.
+
 Patch: `shared-backend/mobile-beneficiary-updates.patch`. Apply the patches to `main` (`a44c3df`, with simulated GCash payouts) in this order:
 
 1. `mobile-smsgate.patch`: SMS codes through SMSGate. Production lost this fix when `a44c3df` was deployed from GitHub on 1 December at 23:33.

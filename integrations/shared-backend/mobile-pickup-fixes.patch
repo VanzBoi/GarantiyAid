@@ -1,0 +1,53 @@
+diff --git a/src/modules/distributions/distributionClaimRelease.controller.js b/src/modules/distributions/distributionClaimRelease.controller.js
+index 325672d..5c900e1 100644
+--- a/src/modules/distributions/distributionClaimRelease.controller.js
++++ b/src/modules/distributions/distributionClaimRelease.controller.js
+@@ -193,12 +193,14 @@ export const markPhysicalClaimReleased = asyncHandler(async (req, res) => {
+         },
+       });
+ 
++      // The distribution read above has no title; the claim's own distribution has it.
++      const pickupTitle = claim.distribution?.title ?? "your pickup";
+       const amount = cash ? `₱${claim.allocation.amount.toFixed(2)}` : `${packageRecord.releasedQuantity ?? ""} ${packageRecord.releasedPackageUnit ?? ""} ${packageRecord.releasedPackageName ?? "physical assistance"}`.trim();
+       await tx.notification.createMany({ data: [pickupNotice({
+         beneficiaryId: claim.beneficiaryId, distributionId, scheduleId: claim.scheduleId,
+         initiatedById: req.auth.userId, type: cash ? "CASH_PICKUP_COMPLETED" : "ASSISTANCE_RELEASED",
+-        key: claimId, now, message: `${amount} handed over for ${currentDistribution.title}. Receipt ${receipt.receiptNo}.`,
+-        messageBs: `Nadawat ang ${amount} para sa ${currentDistribution.title}. Resibo ${receipt.receiptNo}.`,
++        key: claimId, now, message: `${amount} handed over for ${pickupTitle}. Receipt ${receipt.receiptNo}.`,
++        messageBs: `Nadawat ang ${amount} para sa ${pickupTitle}. Resibo ${receipt.receiptNo}.`,
+       })], skipDuplicates: true });
+       const responseBody = releaseResponse(releasedClaim, receipt);
+       await saveIdempotencyRecord({
+diff --git a/src/realtime/socket.js b/src/realtime/socket.js
+index f39d100..690d893 100644
+--- a/src/realtime/socket.js
++++ b/src/realtime/socket.js
+@@ -15,6 +15,8 @@ const MOBILE_UPDATE_TYPES = new Set([
+   "SCHEDULE_PUBLISHED", "SCHEDULE_CHANGED", "SCHEDULE_CANCELLED",
+   "CLAIM_VERIFIED", "ASSISTANCE_RELEASED", "BENEFIT_CREDITED_SIMULATED", "BENEFIT_REVERSED_SIMULATED",
+   "TRANSFER_RECEIVED_SIMULATED", "SIMULATED_PAYOUT_COMPLETED",
++  // Physical pickups: the cash authorized for the counter, the cash handover, and a moved or cancelled pickup.
++  "CASH_PICKUP_CREDITED", "CASH_PICKUP_COMPLETED", "PICKUP_RESCHEDULED", "PICKUP_CANCELLED",
+ ]);
+ 
+ export const REALTIME_EVENT_NAMES = Object.freeze([
+diff --git a/test/mobileUpdates.test.js b/test/mobileUpdates.test.js
+index 1128f51..ecdcae6 100644
+--- a/test/mobileUpdates.test.js
++++ b/test/mobileUpdates.test.js
+@@ -54,8 +54,13 @@ test("beneficiaries get only their own updates on the mobile namespace, never st
+     assert.equal(publishBeneficiaryEvent(beneficiaryA, { type: "STAFF_SECRET" }), false);
+     assert.equal(publishBeneficiaryEvent(null, { type: "CLAIM_VERIFIED" }), false);
+     assert.equal(publishBeneficiaryEvent(beneficiaryA, { type: "CLAIM_VERIFIED", claimId: "c1", distributionId: "d1" }), true);
++    // Physical pickups: the cash authorization, the handover and pickup changes reach the open app too.
++    for (const type of ["CASH_PICKUP_CREDITED", "CASH_PICKUP_COMPLETED", "PICKUP_RESCHEDULED", "PICKUP_CANCELLED"]) {
++      assert.equal(publishBeneficiaryEvent(beneficiaryA, { type, distributionId: "d1" }), true, type);
++    }
+     await new Promise((resolve) => setTimeout(resolve, 100));
+-    assert.equal(received.a.length, 1);
++    assert.deepEqual(received.a.map(({ payload }) => payload.data.type),
++      ["CLAIM_VERIFIED", "CASH_PICKUP_CREDITED", "CASH_PICKUP_COMPLETED", "PICKUP_RESCHEDULED", "PICKUP_CANCELLED"]);
+     assert.deepEqual(received.a[0].event, "beneficiary.updated");
+     assert.deepEqual(received.a[0].payload.data, { type: "CLAIM_VERIFIED", notificationId: null, claimId: "c1", distributionId: "d1", scheduleId: null });
+     assert.deepEqual([received.b.length, received.pending.length], [0, 0]);

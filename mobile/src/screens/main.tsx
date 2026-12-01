@@ -5,6 +5,7 @@ import { router, useFocusEffect } from 'expo-router';
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Banknote,
   Bell,
   BookOpen,
   Bot,
@@ -65,7 +66,8 @@ import {
 } from '../components';
 import { peso, signedPeso, useDemo } from '../state';
 import { BARCODE_SCANNER } from '../build';
-import { assistanceSummary, payoutState, payoutStateLabel, payoutStateTone } from '../assistance';
+import { assistanceSummary } from '../assistance';
+import { PickupCard, ReceivedCard } from './pickup';
 import {
   ApiRequestError,
   getOfficeLink,
@@ -235,6 +237,10 @@ export function HomeScreen() {
   const unreadCount = notifications.filter((notice) => !notice.readAt).length;
   const recent = notifications.slice(0, 2);
   const steps = claimProgress(t, beneficiary, overview, wallet);
+  // With several pickups that use a QR, the person picks the event on My Assistance, so the right pass opens.
+  const qrPickups = (wallet?.pickups ?? []).filter((pickup) => pickup.canShowQr);
+  const openQr = () => qrPickups.length > 1 ? router.navigate('/(tabs)/wallet')
+    : qrPickups.length === 1 ? go('qr-pass', { distributionId: qrPickups[0].distributionId }) : go('qr-pass');
   const doneCount = steps.filter((step) => step.state === 'done').length;
   // The step to act on: the current or blocked one, else the first not yet done (never the last step out of order).
   const nextStep = steps.find((step) => step.state === 'current' || step.state === 'blocked')
@@ -506,7 +512,7 @@ export function HomeScreen() {
             </View>
             <View style={s.queueIcon}><QrCode size={30} color={c.primary} /></View>
           </View>
-          <Button icon={QrCode} onPress={() => go('qr-pass')}>
+          <Button icon={QrCode} onPress={() => go('qr-pass', { distributionId: schedule.distributionId })}>
             {t('View my QR pass', 'Tan-awa akong QR pass')}
           </Button>
         </Card>
@@ -528,7 +534,7 @@ export function HomeScreen() {
       {/* 4. Everything else the beneficiary can open. */}
       <SectionHeader title={t('Services', 'Mga serbisyo')} />
       <View style={s.grid}>
-        <QuickAction style={s.gridItem} label={t('QR claim pass', 'QR claim pass')} icon={QrCode} onPress={() => go('qr-pass')} />
+        <QuickAction style={s.gridItem} label={t('QR claim pass', 'QR claim pass')} icon={QrCode} onPress={openQr} />
         <QuickAction style={s.gridItem} label={t('Schedule', 'Iskedyul')} icon={CalendarDays} tone="accent" onPress={() => go('schedule')} />
         <QuickAction style={s.gridItem} label={t('Claim status', 'Kahimtang sa claim')} icon={ListChecks} tone="green" onPress={() => go('claim-status')} />
         <QuickAction style={s.gridItem} label={t('My programs', 'Akong programa')} icon={BookOpen} tone="navy" onPress={() => go('programs')} />
@@ -663,10 +669,11 @@ export function ReceiptBody({ entry, t }: { entry: WalletTransaction; t: Transla
         {entry.claimStatus ? <KeyValue label={t('Claim status', 'Kahimtang sa claim')} value={formatStatus(entry.claimStatus)} /> : null}
       </View>
       <Divider dashed />
+      <Badge center tone="info">{t('Simulation · No real funds transferred', 'Simulation · Walay tinuod nga kuwarta nga gibalhin')}</Badge>
       <Notice>
-        {entry.type === 'simulated_gcash_payout'
-          ? t('Simulation · No real funds transferred. This is a simulated GCash payout of your assistance credit.',
-            'Simulation · Walay tinuod nga kuwarta nga gibalhin. Kini usa ka simulated GCash payout sa imong credit sa ayuda.')
+        {entry.type === 'cash_handover'
+          ? t('Staff recorded the cash handover at the pickup counter. This ledger is a demo record.',
+            'Girekord sa staff ang paghatag sa cash sa pickup counter. Kini nga ledger usa ka demo nga rekord.')
           : transfer
           ? t('This receipt is for a simulated transfer between demo wallets. No real money moved.',
             'Kini nga resibo para sa simulated transfer tali sa mga demo wallet. Walay tinuod nga kuwarta nga nabalhin.')
@@ -705,15 +712,43 @@ export function WalletScreen() {
   }, []));
   const entries = wallet?.transactions ?? [];
   const currentClaim = wallet?.currentClaim;
-  const claims = (wallet?.claims ?? []).filter(claim => claim.id !== currentClaim?.id);
   const aid = assistanceSummary(wallet);
-  const openPayout = (step: 'request' | 'status' | 'receipt', claimId: string) =>
-    router.push({ pathname: '/payout/[step]', params: { step, claimId } });
-  // A payout entry in the history opens its payout receipt; other entries open the ledger receipt.
-  const openEntry = (entry: WalletTransaction) => {
-    if (entry.type === 'simulated_gcash_payout' && entry.claimId) openPayout('receipt', entry.claimId);
-    else setSelected(entry);
-  };
+  // A pickup under way at the venue (verified, waiting for DSWD or the counter) changes within minutes. Staff backend
+  // 31daa13 sends no live update for the cash authorization or handover, so while one is under way and this screen is
+  // in front, its records are read again every 10 seconds; the handover then shows without pulling down.
+  const underway = [...aid.cash, ...aid.goods].some((pickup) => pickup.status === 'awaiting_credit' || pickup.status === 'ready_for_handover');
+  useFocusEffect(useCallback(() => {
+    if (!underway) return;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const start = () => { timer ??= setInterval(() => void refresh.current(), 10_000); };
+    const stop = () => { if (timer) clearInterval(timer); timer = null; };
+    if (AppState.currentState === 'active') start();
+    const subscription = AppState.addEventListener('change', (state) => (state === 'active' ? start() : stop()));
+    return () => { stop(); subscription.remove(); };
+  }, [underway]));
+  // On a pickup server the received pickups have their own history; the rest (older wallet-paid claims) stay listed.
+  const claims = (wallet?.claims ?? []).filter(claim => claim.id !== currentClaim?.id && !(aid.supported && aid.received.includes(claim)));
+  const walletTools = (
+    <View style={s.grid}>
+      {/* Standalone demo server only: credit added by hand. The office system credits verified claims itself. */}
+      {!IS_SHARED_BACKEND && <QuickAction style={s.gridItem} label={t('Add credit', 'Dugang credit')} icon={Plus} tone="green"
+        disabled={!wallet?.wallet?.walletNumber} caption={wallet?.wallet && !wallet.wallet.walletNumber ? t('Not on this server', 'Wala niini nga server') : undefined}
+        onPress={() => router.push('/wallet-action/credit')} />}
+      {canTransfer && (
+        <QuickAction style={s.gridItem} label={t('Transfer', 'Ibalhin')} icon={Send} tone="accent"
+          disabled={!wallet?.wallet?.walletNumber} caption={wallet?.wallet && !wallet.wallet.walletNumber ? t('Not on this server', 'Wala niini nga server') : undefined}
+          onPress={() => router.push('/wallet-action/transfer')} />
+      )}
+      <QuickAction style={s.gridItem} label={t('History', 'Kasaysayan')} icon={History} onPress={() => go('transactions')} />
+      {(!IS_SHARED_BACKEND || wallet?.wallet?.walletNumber) && (
+        <QuickAction style={s.gridItem} label={t('My wallet QR', 'Akong wallet QR')} icon={QrCode} tone="navy"
+          disabled={!wallet?.wallet?.walletNumber} onPress={() => router.push('/wallet-action/qr')} />
+      )}
+      {/* Wallet QR scanning, for sending transfers: older office-system APKs have no barcode scanner. */}
+      {(!IS_SHARED_BACKEND || (canTransfer && BARCODE_SCANNER)) && <QuickAction style={s.gridItem} label={t('Scan QR', 'I-scan ang QR')} icon={ScanLine} tone="primary" onPress={() => router.push('/scan')} />}
+      {!aid.supported && <QuickAction style={s.gridItem} label={t('Claim status', 'Kahimtang sa claim')} icon={ListChecks} tone="green" onPress={() => go('claim-status')} />}
+    </View>
+  );
   return (
     <Page tabs title={t('My Assistance', 'Akong Ayuda')} back={false}>
       {!linked ? (
@@ -728,93 +763,88 @@ export function WalletScreen() {
           <Button variant="outline" icon={QrCode} onPress={() => go('qr-pass')}>{t('QR claim pass', 'QR claim pass')}</Button>
         </>
       ) : walletLoading && !wallet ? (
-        <LoadingSkeleton label={t('Loading wallet records…', 'Nag-load sa wallet records…')} />
+        <LoadingSkeleton label={t('Loading your assistance…', 'Nag-load sa imong ayuda…')} />
       ) : walletError ? (
         <>
           <Notice tone="error">
-            {t('Your claim and wallet records could not be loaded.', 'Wala ma-load ang imong claim ug wallet records.')}
+            {t('Your assistance records could not be loaded.', 'Wala ma-load ang imong rekord sa ayuda.')}
           </Notice>
           <Button variant="outline" onPress={() => void refreshWallet()}>
             {t('Try again', 'Sulayi pag-usab')}
           </Button>
         </>
+      ) : aid.supported ? (
+        <>
+          {/* Physical cash and goods pickups (staff backend 31daa13). */}
+          <GradientCard>
+            <View style={[styles.row, { justifyContent: 'space-between' }]}>
+              <Txt variant="caption" style={{ color: '#D2E5FC' }}>{t('TOTAL CASH REMAINING', 'KINATIBUK-ANG CASH NGA NABILIN')}</Txt>
+              <Banknote size={22} color="#D2E5FC" />
+            </View>
+            <Txt variant="number" style={{ color: c.onPrimary, fontSize: 38 }} accessibilityLabel={`${t('Total cash remaining', 'Kinatibuk-ang cash nga nabilin')}: ${peso(aid.cashRemaining)}`}>
+              {peso(aid.cashRemaining)}
+            </Txt>
+            <View style={[styles.row, { gap: 10, alignItems: 'stretch' }]}>
+              <View style={s.split}>
+                <Txt variant="small" style={{ color: '#D9E6FF' }}>{t('Scheduled for pickup', 'Naka-iskedyul nga kuhaon')}</Txt>
+                <Txt variant="label" style={{ color: c.onPrimary }}>{peso(aid.scheduledCash)}</Txt>
+              </View>
+              <View style={s.split}>
+                <Txt variant="small" style={{ color: '#D9E6FF' }}>{t('Ready for handover', 'Andam na ihatag')}</Txt>
+                <Txt variant="label" style={{ color: c.onPrimary }}>{peso(aid.readyCash)}</Txt>
+              </View>
+            </View>
+          </GradientCard>
+          <Notice>
+            {t('Scheduled for pickup: cash assigned to an event that staff have not verified yet. Ready for handover: staff verified your claim and DSWD authorized the cash, so collect it at the counter. The total goes down only after staff confirm the handover.',
+              'Naka-iskedyul nga kuhaon: cash nga gi-assign sa event nga wala pa ma-verify sa staff. Andam na ihatag: na-verify sa staff ang imong claim ug gi-awtorisar sa DSWD ang cash, busa kuhaa kini sa counter. Mokunhod lang ang total human i-confirm sa staff ang paghatag.')}
+          </Notice>
+          <SectionHeader title={t('Cash to pick up', 'Cash nga kuhaon')} />
+          {aid.cash.length
+            ? aid.cash.map((pickup) => <PickupCard key={pickup.scheduleId} pickup={pickup} t={t} />)
+            : <Notice>{t('No cash pickup is assigned to you right now.', 'Walay cash pickup nga gi-assign kanimo karon.')}</Notice>}
+          <SectionHeader title={t('Goods to pick up', 'Mga butang nga kuhaon')} />
+          {aid.goods.length
+            ? aid.goods.map((pickup) => <PickupCard key={pickup.scheduleId} pickup={pickup} t={t} />)
+            : <Notice>{t('No food packs, kits or other goods are assigned to you right now.', 'Walay food pack, kit o uban pang butang nga gi-assign kanimo karon.')}</Notice>}
+          <SectionHeader title={t('Received history', 'Kasaysayan sa nadawat')} />
+          {aid.received.length
+            ? aid.received.map((claim) => <ReceivedCard key={claim.id} claim={claim} t={t} />)
+            : <Notice>{t('Pickups you receive appear here with their receipts.', 'Makita dinhi ang mga pickup nga imong nadawat uban ang ilang resibo.')}</Notice>}
+        </>
       ) : (
         <>
           <GradientCard>
             <View style={[styles.row, { justifyContent: 'space-between' }]}>
-              <Txt variant="caption" style={{ color: '#D2E5FC' }}>
-                {aid.payoutsSupported || IS_SHARED_BACKEND ? t('AVAILABLE FOR PAYOUT', 'MAKUHA PARA SA PAYOUT') : t('RECORDED BALANCE', 'NAREKORD NGA BALANSE')}
-              </Txt>
+              <Txt variant="caption" style={{ color: '#D2E5FC' }}>{t('RECORDED BALANCE', 'NAREKORD NGA BALANSE')}</Txt>
               <WalletIcon size={22} color="#D2E5FC" />
             </View>
             <Txt variant="number" style={{ color: c.onPrimary, fontSize: 38 }}>
-              {peso(aid.available ?? 0)}
+              {peso(wallet?.wallet?.balance ?? 0)}
             </Txt>
             {!wallet?.wallet && (
               <Txt variant="small" style={{ color: '#D9E6FF' }}>{t('No credit posted yet', 'Wala pay narekord nga credit')}</Txt>
             )}
-            {aid.program ? (
-              <View style={{ gap: 2 }}>
-                <Txt variant="label" style={{ color: c.onPrimary }}>{aid.program}</Txt>
-                {aid.approvedAmount !== null && (
-                  <Txt variant="small" style={{ color: '#D9E6FF' }}>{t('Approved amount', 'Naaprubahan nga kantidad')}: {peso(aid.approvedAmount)}</Txt>
-                )}
-              </View>
-            ) : null}
-            {wallet?.wallet?.reservedPayoutAmount ? (
-              <Txt variant="small" style={{ color: '#D9E6FF' }}>
-                {t('Waiting for payout', 'Naghulat sa payout')}: {peso(wallet.wallet.reservedPayoutAmount)}
-              </Txt>
-            ) : null}
             {wallet?.wallet?.walletNumber ? (
               <Txt selectable variant="label" style={{ color: '#D9E6FF', letterSpacing: 0.5 }}>
                 {t('Wallet no.', 'Wallet no.')} {wallet.wallet.walletNumber}
               </Txt>
             ) : null}
             <Badge tone="light">{t('Simulation only · no real funds', 'Simulation lamang · walay tinuod nga kuwarta')}</Badge>
-            {/* The barangay office system offers wallet creation and transfers once its server says so. */}
             {wallet && !wallet.wallet && canCreateWallet ? (
               <Button variant="white" icon={Plus} onPress={() => router.push('/wallet-action/create')}>
                 {t('Create wallet', 'Paghimo og wallet')}
               </Button>
             ) : null}
           </GradientCard>
-          <NextAidAction aid={aid} t={t} openPayout={openPayout} />
-          <View style={s.grid}>
-            {/* Standalone demo server only: credit added by hand. The office system credits verified claims itself. */}
-            {!IS_SHARED_BACKEND && <QuickAction style={s.gridItem} label={t('Add credit', 'Dugang credit')} icon={Plus} tone="green"
-              disabled={!wallet?.wallet?.walletNumber} caption={wallet?.wallet && !wallet.wallet.walletNumber ? t('Not on this server', 'Wala niini nga server') : undefined}
-              onPress={() => router.push('/wallet-action/credit')} />}
-            {canTransfer && (
-              <QuickAction style={s.gridItem} label={t('Transfer', 'Ibalhin')} icon={Send} tone="accent"
-                disabled={!wallet?.wallet?.walletNumber} caption={wallet?.wallet && !wallet.wallet.walletNumber ? t('Not on this server', 'Wala niini nga server') : undefined}
-                onPress={() => router.push('/wallet-action/transfer')} />
-            )}
-            <QuickAction style={s.gridItem} label={t('History', 'Kasaysayan')} icon={History} onPress={() => go('transactions')} />
-            {/* On the office system My QR claim pass is on the next-step card above. */}
-            {(!IS_SHARED_BACKEND || wallet?.wallet?.walletNumber) && (
-              <QuickAction style={s.gridItem} label={t('My wallet QR', 'Akong wallet QR')} icon={QrCode} tone="navy"
-                disabled={!wallet?.wallet?.walletNumber} onPress={() => router.push('/wallet-action/qr')} />
-            )}
-            {/* Wallet QR scanning, for sending transfers: older office-system APKs have no barcode scanner. */}
-            {(!IS_SHARED_BACKEND || (canTransfer && BARCODE_SCANNER)) && <QuickAction style={s.gridItem} label={t('Scan QR', 'I-scan ang QR')} icon={ScanLine} tone="primary" onPress={() => router.push('/scan')} />}
-            <QuickAction style={s.gridItem} label={t('Claim status', 'Kahimtang sa claim')} icon={ListChecks} tone="green" onPress={() => go('claim-status')} />
-          </View>
+          {walletTools}
           <Notice>
-            {aid.payoutsSupported || (IS_SHARED_BACKEND && !canTransfer)
-              ? t(
-                  'Simulation · No real funds transferred. Staff verify your claim with the QR pass, the credit is posted here, and you can then ask for a simulated GCash payout.',
-                  'Simulation · Walay tinuod nga kuwarta nga gibalhin. Ang staff mo-verify sa imong claim gamit ang QR pass, makita dinhi ang credit, ug dayon makapangayo ka og simulated GCash payout.',
-                )
-              : wallet?.wallet?.walletNumber
+            {wallet?.wallet?.walletNumber
               ? t(
                   'Credits and transfers here are simulated for demonstration. No real money is held or moved. Released assistance appears in your claim history.',
                   'Ang credit ug pagbalhin dinhi kay simulated alang sa demonstration. Walay tinuod nga kuwarta nga matipig o mabalhin. Ang nadawat nga ayuda makita sa kasaysayan sa claim.',
                 )
-              : canTransfer && IS_SHARED_BACKEND ? t(
-                  'Create your wallet to receive credits from verified claims and to send simulated transfers.',
-                  'Paghimo og wallet aron makadawat og credit gikan sa na-verify nga claim ug makapadala og simulated transfer.',
-                ) : t(
+              : t(
                   'This wallet records assistance issued to you. It cannot send or transfer money.',
                   'Kini nga wallet nagrekord sa ayuda nga imong nadawat. Dili kini makapadala o makabalhin og kuwarta.',
                 )}
@@ -830,12 +860,7 @@ export function WalletScreen() {
               <DetailRow icon={WalletIcon} label={t('Recorded value', 'Narekord nga kantidad')} value={peso(currentClaim.amount)} />
               <ClaimReleaseDetails claim={currentClaim} />
               {currentClaim.status === 'not_claimed' && (
-                <Txt variant="small">
-                  {t(
-                    'Authorized staff will record the result after checking your claim pass.',
-                    'Ang awtorisadong staff maoy morekord sa resulta human susihon ang imong claim pass.',
-                  )}
-                </Txt>
+                <Button icon={QrCode} onPress={() => go('qr-pass', { distributionId: currentClaim.distributionId })}>{t('Show Claim QR', 'Ipakita ang Claim QR')}</Button>
               )}
             </Card>
           ) : (
@@ -846,64 +871,71 @@ export function WalletScreen() {
         </>
       )}
       {linked && !walletError && (
-        <Button variant="ghost" loading={walletLoading} onPress={() => void refreshWallet()}>
+        <Button variant="ghost" loading={walletLoading} onPress={() => void refresh.current()}>
           {t('Refresh records', 'I-refresh ang records')}
         </Button>
       )}
       {linked && !walletError && (!walletLoading || !!wallet) && (
         <>
-          <SectionHeader title={t('Claim history', 'Kasaysayan sa claim')} />
-          {claims.length ? claims.map(claim => <Card key={claim.id}>
-            <View style={[styles.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }]}>
-              <Txt variant="label" style={{ flexShrink: 1 }}>{claim.program.name}</Txt>
-              <Badge tone={claimTone(claim)}>{formatClaimStatus(claim.status, t, claim.deliveryMode)}</Badge>
-            </View>
-            <DetailRow label={t('Schedule', 'Iskedyul')} value={formatDate(claim.date)} />
-            <DetailRow label={t('Recorded value', 'Narekord nga kantidad')} value={peso(claim.amount)} />
-            <ClaimReleaseDetails claim={claim} />
-            {claim.payout ? (
-              <Pressable accessibilityRole="button" onPress={() => openPayout(payoutState(claim.payout!) === 'completed' ? 'receipt' : 'status', claim.id)}
-                style={[styles.row, { justifyContent: 'space-between', gap: 8 }]}>
-                <Txt variant="small">{t('GCash payout', 'GCash payout')} · {claim.payout.maskedDestination}</Txt>
-                <Badge tone={payoutStateTone(payoutState(claim.payout))}>{payoutStateLabel(payoutState(claim.payout), t)}</Badge>
-              </Pressable>
+          {claims.length > 0 || !aid.supported ? <>
+            <SectionHeader title={aid.supported ? t('Earlier claim records', 'Mga miaging claim records') : t('Claim history', 'Kasaysayan sa claim')} />
+            {claims.length ? claims.map(claim => <Card key={claim.id}>
+              <View style={[styles.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }]}>
+                <Txt variant="label" style={{ flexShrink: 1 }}>{claim.program.name}</Txt>
+                <Badge tone={claimTone(claim)}>{formatClaimStatus(claim.status, t, claim.deliveryMode)}</Badge>
+              </View>
+              <DetailRow label={t('Schedule', 'Iskedyul')} value={formatDate(claim.date)} />
+              <DetailRow label={t('Recorded value', 'Narekord nga kantidad')} value={peso(claim.amount)} />
+              <ClaimReleaseDetails claim={claim} />
+            </Card>) : <Notice>{t('No earlier claim records yet.', 'Wala pay miaging claim records.')}</Notice>}
+          </> : null}
+          {aid.supported && (canTransfer || entries.length > 0) && <>
+            {/* The demo wallet stays for simulated transfers; the pickups above never depend on it. */}
+            <SectionHeader title={t('Demo wallet', 'Demo wallet')} />
+            {wallet && !wallet.wallet && canCreateWallet ? (
+              <Button variant="outline" icon={Plus} onPress={() => router.push('/wallet-action/create')}>
+                {t('Create wallet', 'Paghimo og wallet')}
+              </Button>
             ) : null}
-          </Card>) : <Notice>{t('No earlier claim records yet.', 'Wala pay miaging claim records.')}</Notice>}
-          <SectionHeader
-            title={t('Recent transactions', 'Bag-ong mga transaksyon')}
-            action={t('View all', 'Tan-awa tanan')}
-            onAction={() => go('transactions')}
-          />
-          {entries.length ? (
-            <Card style={{ gap: 0, paddingVertical: 2 }}>
-              {entries.slice(0, 5).map((entry, index) => (
-                <TransactionCard
-                  key={entry.id}
-                  first={index === 0}
-                  icon={entry.amount < 0 ? ArrowUpRight : ArrowDownLeft}
-                  negative={entry.amount < 0}
-                  title={formatTransactionType(entry.type, t)}
-                  subtitle={`${transactionSource(entry, t)} · ${formatDateTime(entry.createdAt)}`}
-                  meta={`${entry.reference} · ${formatStatus(entry.status)}`}
-                  amount={signedPeso(entry.amount)}
-                  accessibilityLabel={`${t('Open receipt', 'Ablihi ang resibo')}: ${formatDateTime(entry.createdAt)}`}
-                  onPress={() => openEntry(entry)}
-                />
-              ))}
-            </Card>
-          ) : (
-            <EmptyState
-              icon={ReceiptIcon}
-              title={t('No wallet history yet', 'Wala pay wallet history')}
-              body={t(
-                'Wallet credits appear here when staff record a ledger entry. Physical assistance appears in claim history.',
-                'Makita dinhi ang wallet credits kon morekord ang staff. Ang pisikal nga ayuda makita sa kasaysayan sa claim.',
-              )}
+            {walletTools}
+          </>}
+          {!aid.supported && <>
+            <SectionHeader
+              title={t('Recent transactions', 'Bag-ong mga transaksyon')}
+              action={t('View all', 'Tan-awa tanan')}
+              onAction={() => go('transactions')}
             />
-          )}
-          <Button variant="outline" icon={FileText} onPress={() => go('transactions')}>
-            {t('View transaction history', 'Tan-awa ang kasaysayan')}
-          </Button>
+            {entries.length ? (
+              <Card style={{ gap: 0, paddingVertical: 2 }}>
+                {entries.slice(0, 5).map((entry, index) => (
+                  <TransactionCard
+                    key={entry.id}
+                    first={index === 0}
+                    icon={entry.amount < 0 ? ArrowUpRight : ArrowDownLeft}
+                    negative={entry.amount < 0}
+                    title={formatTransactionType(entry.type, t)}
+                    subtitle={`${transactionSource(entry, t)} · ${formatDateTime(entry.createdAt)}`}
+                    meta={`${entry.reference} · ${formatStatus(entry.status)}`}
+                    amount={signedPeso(entry.amount)}
+                    accessibilityLabel={`${t('Open receipt', 'Ablihi ang resibo')}: ${formatDateTime(entry.createdAt)}`}
+                    onPress={() => setSelected(entry)}
+                  />
+                ))}
+              </Card>
+            ) : (
+              <EmptyState
+                icon={ReceiptIcon}
+                title={t('No wallet history yet', 'Wala pay wallet history')}
+                body={t(
+                  'Wallet credits appear here when staff record a ledger entry. Physical assistance appears in claim history.',
+                  'Makita dinhi ang wallet credits kon morekord ang staff. Ang pisikal nga ayuda makita sa kasaysayan sa claim.',
+                )}
+              />
+            )}
+            <Button variant="outline" icon={FileText} onPress={() => go('transactions')}>
+              {t('View transaction history', 'Tan-awa ang kasaysayan')}
+            </Button>
+          </>}
         </>
       )}
       <SheetModal
@@ -916,50 +948,6 @@ export function WalletScreen() {
         <Button onPress={() => setSelected(null)}>{t('Close', 'Sirad-i')}</Button>
       </SheetModal>
     </Page>
-  );
-}
-
-/** The one thing to do next with the aid, from the saved records: verify, wait, request, follow or view the payout. */
-function NextAidAction({ aid, t, openPayout }: {
-  aid: ReturnType<typeof assistanceSummary>;
-  t: Translate;
-  openPayout: (step: 'request' | 'status' | 'receipt', claimId: string) => void;
-}) {
-  const next = aid.next;
-  const qr = <Button variant={next.kind === 'qr-pass' ? 'primary' : 'outline'} icon={QrCode} onPress={() => go('qr-pass')}>{t('My QR claim pass', 'Akong QR claim pass')}</Button>;
-  const state = aid.payout ? payoutState(aid.payout) : null;
-  const content = {
-    'qr-pass': { title: t('Next: show your QR claim pass', 'Sunod: ipakita ang imong QR claim pass'),
-      body: t('Staff scan it at the distribution to verify your claim. Your credit is posted here after verification.',
-        'Iscan kini sa staff sa distribution aron ma-verify ang imong claim. Makita dinhi ang imong credit human sa verification.') },
-    'wait-credit': { title: t('Verified · waiting for the credit', 'Na-verify · naghulat sa credit'),
-      body: t('Staff verified your claim. The credit appears here once DSWD records it.', 'Na-verify sa staff ang imong claim. Makita dinhi ang credit inig rekord sa DSWD.') },
-    'request-payout': { title: t('Your credit is posted', 'Narekord na ang imong credit'),
-      body: t('Ask for a simulated payout to your own GCash number. DSWD approves it from the web app.',
-        'Pangayo og simulated payout sa imong kaugalingong GCash number. Ang DSWD ang mo-apruba gikan sa web app.') },
-    'payout-status': { title: t('Your payout request', 'Imong hangyo sa payout'),
-      body: t('Your payout request is saved. Follow it here; you get a notice when it completes.',
-        'Natipig ang imong hangyo sa payout. Sundi kini dinhi; makadawat ka og pahibalo inig kompleto.') },
-    'payout-failed': { title: t('Your payout request', 'Imong hangyo sa payout'),
-      body: t('Your assistance is still recorded. Open the payout status or talk to staff.', 'Narekord gihapon ang imong ayuda. Ablihi ang kahimtang sa payout o pakigsulti sa staff.') },
-    'payout-receipt': { title: t('Your payout', 'Imong payout'),
-      body: t('Your receipt shows the program, amount, masked number, date and reference.', 'Ang imong resibo nagpakita sa programa, kantidad, masked nga numero, petsa ug reperensya.') },
-    none: { title: t('No assistance assigned yet', 'Wala pay ayuda nga gi-assign'),
-      body: t('Your aid appears here when the office approves a program and assigns a claiming schedule.',
-        'Makita dinhi ang imong ayuda inig apruba sa opisina og programa ug pag-assign og iskedyul.') },
-  }[next.kind];
-  return (
-    <Card style={{ gap: 12 }}>
-      <View style={[styles.row, { justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }]}>
-        <Txt variant="label" style={{ flexShrink: 1 }}>{content.title}</Txt>
-        {state && <Badge tone={payoutStateTone(state)}>{payoutStateLabel(state, t)}</Badge>}
-      </View>
-      <Txt variant="small">{content.body}</Txt>
-      {next.kind === 'request-payout' && <Button icon={Send} onPress={() => openPayout('request', next.claimId)}>{t('Request simulated payout', 'Pangayo og simulated payout')}</Button>}
-      {(next.kind === 'payout-status' || next.kind === 'payout-failed') && <Button icon={Clock3} onPress={() => openPayout('status', next.claimId)}>{t('View payout status', 'Tan-awa ang kahimtang sa payout')}</Button>}
-      {next.kind === 'payout-receipt' && <Button icon={ReceiptIcon} onPress={() => openPayout('receipt', next.claimId)}>{t('View payout receipt', 'Tan-awa ang resibo sa payout')}</Button>}
-      {qr}
-    </Card>
   );
 }
 
@@ -1133,6 +1121,7 @@ export const s = StyleSheet.create({
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   gridItem: { flexBasis: '30%', minWidth: 80 },
   gridItemWide: { flexBasis: '45%', minWidth: 120 },
+  split: { flex: 1, gap: 2, padding: 10, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.12)' },
   queueIcon: { width: 56, height: 56, borderRadius: 16, backgroundColor: c.card, alignItems: 'center', justifyContent: 'center' },
   botBubble: {
     width: 50,

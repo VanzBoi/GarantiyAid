@@ -32,6 +32,8 @@ function loadSource(file, mocks, globals = {}) {
       if (name === '../birth-date-picker') return { BirthDatePicker: 'BirthDatePicker' };
       if (name === '../build' && !(name in mocks)) return { BARCODE_SCANNER: true };
       if (name === '../assistance' && !(name in mocks)) return loadSource('assistance.ts', {});
+      // Pickup cards and receipts are their own screen; the screens that show them get stand-ins.
+      if (name === './pickup' && !(name in mocks)) return { PickupCard: 'PickupCard', ReceivedCard: 'ReceivedCard', openPickupReceipt: () => {}, openPickupQr: () => {} };
       assert.ok(name in mocks, `Unexpected import: ${name}`);
       // Screens may memoize callbacks or refresh on focus; tests render once, so these are no-ops.
       if (name === 'react') return { useCallback: (callback) => callback, ...mocks.react };
@@ -1638,11 +1640,11 @@ test('wallet empty history appears only after a successful load', () => {
   });
   const content = () => JSON.stringify(source.WalletScreen());
   state.walletLoading = true;
-  assert.ok(content().includes('Loading wallet records'));
+  assert.ok(content().includes('Loading your assistance'));
   assert.ok(!content().includes('No wallet history yet'));
   state.walletLoading = false;
   state.walletError = true;
-  assert.ok(content().includes('Your claim and wallet records could not be loaded.'));
+  assert.ok(content().includes('Your assistance records could not be loaded.'));
   assert.ok(!content().includes('No wallet history yet'));
   state.walletError = false;
   state.wallet = wallet('empty');
@@ -1678,8 +1680,8 @@ test('wallet distinguishes physical release evidence, pending verification, miss
   for (const language of ['en', 'bs']) {
     state.t = (en, bs) => language === 'en' ? en : bs;
     const result = content();
-    for (const value of ['Saved food package', '1 pack', 'SAVED-RECEIPT-001', '−₱1,000.00']) assert.ok(result.includes(value));
-    assert.ok(result.includes(language === 'en' ? 'Released' : 'Nahatag'));
+    for (const value of ['Saved food package', '1 pack', 'SAVED-RECEIPT-001', '−₱1,000.00']) assert.ok(result.includes(value), value);
+    assert.ok(result.includes(language === 'en' ? 'Received' : 'Nadawat'));
     assert.ok(result.includes(language === 'en' ? 'No credit posted yet' : 'Wala pay narekord nga credit'));
     assert.ok(result.includes(language === 'en' ? 'Staff are reviewing' : 'Gisusi pa sa staff'));
     assert.ok(result.includes(language === 'en' ? 'Assistance reversal' : 'Pagbalik sa narekord'));
@@ -2271,7 +2273,7 @@ test('an open QR pass checks for the staff scan while focused and then shows the
   assert.ok(screen.content().includes('Wait for them to release'));
   screen.state.wallet = { currentClaim: null, claims: [{ distributionId: 'event', status: 'claimed', deliveryMode: 'physical_goods', verifiedAt: '2026-11-10T00:05:00Z', claimedAt: '2026-11-10T00:09:00Z' }] };
   assert.ok(screen.content().includes('Assistance received'));
-  assert.ok(screen.content().includes('released'));
+  assert.ok(screen.content().includes('as received'));
   screen.state.t = (_en, bs) => bs;
   assert.ok(screen.content().includes('Nadawat na ang ayuda'));
   stop?.();
@@ -2360,12 +2362,14 @@ test('Wallet before the link explains it and keeps the QR pass reachable, withou
   const state = { wallet: null, walletLoading: false, walletError: true, beneficiary: { linkStatus: 'PENDING' }, t: (en) => en,
     refreshWallet: async () => { reads++; }, refreshOverview: async () => { reads++; } };
   const components = new Proxy({}, { get: (_, key) => String(key) });
-  let focus;
+  // The screen registers more than one focus effect (records on focus, and the check while a pickup is under way).
+  let effects = [];
+  const focus = () => effects.forEach((effect) => effect());
   const source = loadSource('screens/main.tsx', {
     react: { createElement: (type, props, ...children) => ({ type, props, children }), useState: (initial) => [initial, () => {}],
       useRef: (current) => ({ current }), useCallback: (fn) => fn },
     'react-native': { StyleSheet: { create: (styles) => styles } },
-    'expo-router': { useFocusEffect: (effect) => { focus = effect; } },
+    'expo-router': { useFocusEffect: (effect) => { effects.push(effect); } },
     'lucide-react-native': components, '../components': components,
     '../state': { useDemo: () => state, peso: String, signedPeso: String },
     '../api': { isLinked: (account) => account?.linkStatus === 'LINKED', IS_SHARED_BACKEND: true },
@@ -2378,6 +2382,7 @@ test('Wallet before the link explains it and keeps the QR pass reachable, withou
   assert.ok(text.includes('QR claim pass'));
   assert.ok(!text.includes('could not be loaded'), 'A refused request before the link is not shown as an error');
   state.beneficiary = { linkStatus: 'LINKED' };
+  effects = [];
   source.WalletScreen();
   focus();
   assert.equal(reads, 2, 'Linked: claims and schedule are read on focus');

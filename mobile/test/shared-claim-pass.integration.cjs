@@ -192,7 +192,7 @@ test('a phone sign-up becomes a linked, identity-approved beneficiary whose QR p
   assert.equal(released.deliveryMode, 'physical_goods');
   assert.deepEqual({ ...released.package }, { name: 'Relief pack', unit: 'pack', quantity: 1 });
   assert.ok(released.releasedAt);
-  assert.equal(format.formatClaimStatus(released.status, (en) => en, released.deliveryMode), 'Released');
+  assert.equal(format.formatClaimStatus(released.status, (en) => en, released.deliveryMode), 'Received');
   assert.deepEqual(records.claims.map((claim) => claim.distributionId).sort(), [distributionId, goods.distributionId].sort(), 'History lists both events');
   assert.equal(records.wallet.balance, 1000, 'Goods never become wallet credit');
   assert.ok(Array.isArray(await api.getNotifications(token)));

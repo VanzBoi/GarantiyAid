@@ -104,63 +104,103 @@ test('pull to refresh reloads the account and the focused screen only, and only 
   assert.equal(find(render(), 'RefreshControl').props.refreshing, false);
 });
 
-test('My Assistance shows the aid and its next step from QR verification through a completed simulated payout', () => {
+test('My Assistance totals cash pickups and lists goods separately; the total drops only after a cash handover', () => {
   const aid = loadPure('assistance.ts');
-  const t = (en) => en;
-  const program = { id: 'p', code: 'AICS', name: 'AICS cash aid' };
-  const claim = { id: 'c1', distributionId: 'd1', scheduleId: 's1', date: '2026-12-02', amount: 1000, program, deliveryMode: 'simulated_wallet', needsReview: false };
-  const credit = { id: 't1', claimId: 'c1', type: 'benefit_credit', status: 'completed', amount: 1000 };
-  const overview = (state) => ({ capabilities: undefined, ...state });
+  const program = (name) => ({ id: name, code: name, name });
+  const slot = { slotStart: '2026-12-03T09:00:00+08:00', slotEnd: '2026-12-03T10:00:00+08:00', location: 'Barangay Hall' };
+  const pickup = (id, mode, status, extra = {}) => ({ scheduleId: `s-${id}`, distributionId: `d-${id}`, title: `Event ${id}`, program: program(`P${id}`),
+    status, mode, amount: mode === 'cash' ? 1000 : null, package: mode === 'cash' ? null : { name: 'Food pack', unit: 'pack', quantity: 1 },
+    ...slot, queueNumber: 3, canShowQr: status === 'scheduled', ...extra });
+  const records = (pickups, claims = [], transactions = []) => ({ wallet: null, currentClaim: null, claims, transactions, pickups,
+    cashRemaining: pickups.reduce((sum, item) => sum + (item.amount ?? 0), 0) });
 
-  // Before verification: the QR claim pass is the next step.
-  let summary = aid.assistanceSummary(overview({ wallet: null, currentClaim: { ...claim, id: null, status: 'not_claimed', queueNumber: 1, location: 'Hall' }, claims: [], transactions: [] }));
-  assert.equal(summary.next.kind, 'qr-pass');
-  assert.equal(summary.approvedAmount, 1000);
-  assert.equal(summary.available, null);
+  // Two cash pickups (one scheduled, one verified and authorized) and two goods pickups on one account.
+  const a = pickup('a', 'cash', 'scheduled'), b = pickup('b', 'cash', 'ready_for_handover', { amount: 1500 });
+  const g1 = pickup('g1', 'goods', 'scheduled'), g2 = pickup('g2', 'goods', 'scheduled', { package: { name: 'Hygiene kit', unit: 'kit', quantity: 2 } });
+  let summary = aid.assistanceSummary(records([a, b, g1, g2]));
+  assert.equal(summary.supported, true);
+  assert.equal(summary.cashRemaining, 2500);
+  assert.equal(summary.scheduledCash, 1000);
+  assert.equal(summary.readyCash, 1500);
+  assert.deepEqual(summary.cash.map((item) => item.scheduleId), ['s-a', 's-b']);
+  assert.deepEqual(summary.goods.map((item) => item.scheduleId), ['s-g1', 's-g2']);
+  assert.equal(aid.pickupWhat(g1, (en) => en), '1 food pack');
+  assert.equal(aid.pickupWhat(g2, (en) => en), '2 hygiene kits');
+  assert.equal(aid.formatPackage({ name: 'Rice', unit: 'sack', quantity: 3 }), '3 sacks rice');
+  assert.equal(aid.formatPackage({ name: 'Rice', unit: 'kg', quantity: 5 }), '5 kg rice');
+  assert.equal(aid.formatPackage({ name: 'Rice', unit: 'kg', quantity: 5 }), '5 kg rice');
+  assert.equal(aid.formatPackage({ name: 'NFA rice', unit: 'sack', quantity: 1 }), '1 sack NFA rice');
+  assert.equal(aid.pickupWhat(a, (en) => en), '₱1,000 cash');
+  assert.equal(aid.pesoShort(1250.5), '₱1,250.50');
+  assert.equal(aid.pickupDate('2026-12-02T23:30:00Z'), '2026-12-03', 'dates are read in Philippine time');
+  assert.equal(aid.pickupStateLabel(a, (en) => en), 'Scheduled for pickup');
+  assert.equal(aid.pickupStateLabel(b, (en) => en), 'Ready for handover');
 
-  // Credit posted: ₱1,000 available and a payout can be requested.
-  summary = aid.assistanceSummary(overview({ wallet: { balance: 1000, availableBalance: 1000, reservedPayoutAmount: 0 }, currentClaim: null,
-    claims: [{ ...claim, status: 'claimed', payout: null }], transactions: [credit] }));
-  assert.deepEqual({ ...summary.next }, { kind: 'request-payout', claimId: 'c1' });
-  assert.equal(summary.available, 1000);
-  assert.equal(summary.program, 'AICS cash aid');
+  // Staff verify pickup A and DSWD authorizes it: it moves to ready, and the total stays the same.
+  summary = aid.assistanceSummary(records([{ ...a, status: 'ready_for_handover', canShowQr: false }, b, g1, g2]));
+  assert.equal(summary.cashRemaining, 2500);
+  assert.equal(summary.readyCash, 2500);
 
-  // Requested: the same request is followed, and nothing is left available.
-  const payout = { claimId: 'c1', referenceNo: 'GYA-SIM-PAYOUT-1', status: 'PENDING', amount: '1000.00', maskedDestination: '09•• ••• 4321', requestedAt: '2026-12-02T01:00:00Z', completedAt: null };
-  summary = aid.assistanceSummary(overview({ wallet: { balance: 1000, availableBalance: 0, reservedPayoutAmount: 1000 }, currentClaim: null,
-    claims: [{ ...claim, status: 'claimed', payout }], transactions: [credit] }));
-  assert.deepEqual({ ...summary.next }, { kind: 'payout-status', claimId: 'c1' });
-  assert.equal(summary.available, 0);
-  assert.equal(aid.payoutStateLabel(aid.payoutState(payout), t), 'Awaiting DSWD approval');
+  // Staff confirm the handover of B: only B leaves the list, gets its receipt, and the total drops by its amount.
+  const received = { id: 'claim-b', distributionId: 'd-b', scheduleId: 's-b', status: 'claimed', deliveryMode: 'physical_cash', amount: 1500,
+    program: program('Pb'), date: '2026-12-03', releasedAt: '2026-12-03T01:30:00Z', receipt: { number: 'RCPT-1', issuedAt: '2026-12-03T01:30:00Z' } };
+  const handover = { id: 'tx', claimId: 'claim-b', type: 'cash_handover', reference: 'GYA-CASH-1', amount: -1500 };
+  const after = records([a, g1, g2], [received], [handover]);
+  summary = aid.assistanceSummary(after);
+  assert.equal(summary.cashRemaining, 1000);
+  assert.deepEqual(summary.cash.map((item) => item.scheduleId), ['s-a']);
+  assert.equal(summary.goods.length, 2);
+  assert.deepEqual(summary.received.map((claim) => claim.id), ['claim-b']);
+  assert.equal(aid.handoverEntry(after, 'claim-b').reference, 'GYA-CASH-1');
 
-  // Completed: ₱0 available and the receipt is the next thing to see; the notice reference finds it.
-  const done = { ...payout, status: 'COMPLETED', completedAt: '2026-12-02T02:00:00Z' };
-  const completed = overview({ wallet: { balance: 0, availableBalance: 0, reservedPayoutAmount: 0 }, currentClaim: null,
-    claims: [{ ...claim, status: 'claimed', payout: done }], transactions: [credit, { id: 't2', claimId: 'c1', type: 'simulated_gcash_payout', status: 'completed', amount: -1000 }] });
-  summary = aid.assistanceSummary(completed);
-  assert.deepEqual({ ...summary.next }, { kind: 'payout-receipt', claimId: 'c1' });
-  assert.equal(summary.available, 0);
-  assert.equal(aid.findPayoutClaim(completed, { reference: 'GYA-SIM-PAYOUT-1' }).id, 'c1');
-  assert.equal(aid.findPayoutClaim(completed, { reference: 'other' }), null);
-  assert.equal(aid.payoutStateLabel(aid.payoutState(done), t), 'Completed (simulated)');
-  assert.equal(aid.payoutStateLabel(aid.payoutState({ status: 'FAILED' }), t), 'Failed');
-  assert.equal(aid.payoutStateLabel(aid.payoutState({ status: 'PROCESSING' }), t), 'Processing');
-
-  // A server without payouts (no availableBalance) never offers one; physical goods never become payouts.
-  summary = aid.assistanceSummary(overview({ wallet: { balance: 1000 }, currentClaim: null, claims: [{ ...claim, status: 'claimed' }], transactions: [credit] }));
-  assert.equal(summary.payoutsSupported, false);
-  assert.notEqual(summary.next.kind, 'request-payout');
-  summary = aid.assistanceSummary(overview({ wallet: { balance: 1000, availableBalance: 1000 }, currentClaim: null,
-    claims: [{ ...claim, status: 'claimed', deliveryMode: 'physical_goods' }], transactions: [credit] }));
-  assert.notEqual(summary.next.kind, 'request-payout');
+  // A staff backend without pickups keeps the older layout.
+  assert.equal(aid.assistanceSummary({ wallet: null, currentClaim: null, claims: [], transactions: [] }).supported, false);
 });
 
-test('GCash numbers are typed in any common form, checked, and shown masked', () => {
+test('Pickup notices name the aid and open the matching pickup, or the receipt once it is handed over', () => {
   const aid = loadPure('assistance.ts');
-  assert.equal(aid.normalizeGcashInput('+63 917 123 4321'), '09171234321');
-  assert.equal(aid.normalizeGcashInput('9171234321'), '09171234321');
-  assert.equal(aid.normalizeGcashInput('0917-123-4321'), '09171234321');
-  assert.equal(aid.isGcashNumber('09171234321'), true);
-  for (const value of ['0917123432', '08171234321', '091712343210', '']) assert.equal(aid.isGcashNumber(value), false);
-  assert.equal(aid.maskGcashNumber('09171234321'), '09•• ••• 4321');
+  const t = (en) => en;
+  const base = { slotStart: '2026-12-03T09:00:00+08:00', slotEnd: '2026-12-03T10:00:00+08:00', location: 'Hall', queueNumber: 1, title: 'Event' };
+  const cash = { ...base, scheduleId: 's-cash', distributionId: 'd-cash', program: { name: 'AICS' }, status: 'scheduled', mode: 'cash', amount: 1000, package: null, canShowQr: true };
+  const food = { ...base, scheduleId: 's-food', distributionId: 'd-food', program: { name: 'Food aid' }, status: 'scheduled', mode: 'goods', amount: null,
+    package: { name: 'Food pack', unit: 'pack', quantity: 1 }, canShowQr: true };
+  const records = { wallet: null, currentClaim: null, transactions: [], pickups: [cash, food], cashRemaining: 1000, claims: [] };
+
+  let notice = aid.pickupNotice({ title: 'Claiming schedule available', scheduleId: 's-cash', distributionId: 'd-cash' }, records, t);
+  assert.equal(notice.title, '₱1,000 cash pickup scheduled');
+  // The text is written from the pickup, in Philippine time, never the server's raw timestamps.
+  assert.equal(notice.message, 'AICS · Event. Hall · Thu, Dec 3 · 9:00 AM–10:00 AM · Queue #001.');
+  assert.deepEqual({ ...notice.target }, { kind: 'pickup', scheduleId: 's-cash' });
+  notice = aid.pickupNotice({ title: 'Claiming schedule available', scheduleId: 's-food', distributionId: 'd-food' }, records, t);
+  assert.equal(notice.title, '1 food pack ready for pickup');
+  assert.deepEqual({ ...notice.target }, { kind: 'pickup', scheduleId: 's-food' });
+  // The credit notice carries only the event; it still finds the pickup.
+  notice = aid.pickupNotice({ title: 'Cash pickup ready', scheduleId: null, distributionId: 'd-cash' }, records, t);
+  assert.equal(notice.title, '₱1,000 cash ready for handover');
+  assert.deepEqual({ ...notice.target }, { kind: 'pickup', scheduleId: 's-cash' });
+
+  // After the handovers: the received notices open the receipts, and the old scheduled notice opens the receipt too.
+  const claimed = (id, scheduleId, distributionId, deliveryMode, extra) => ({ id, scheduleId, distributionId, status: 'claimed', deliveryMode,
+    program: { name: id }, date: '2026-12-03', amount: 1000, ...extra });
+  const done = { ...records, pickups: [], cashRemaining: 0, claims: [
+    claimed('claim-cash', 's-cash', 'd-cash', 'physical_cash', { package: null }),
+    claimed('claim-food', 's-food', 'd-food', 'physical_goods', { package: { name: 'Food pack', unit: 'pack', quantity: 1 } }),
+  ] };
+  notice = aid.pickupNotice({ title: 'Cash handover recorded', scheduleId: 's-cash', distributionId: 'd-cash' }, done, t);
+  assert.equal(notice.title, 'Cash received');
+  assert.equal(notice.message, '₱1,000 cash handed over for claim-cash.');
+  assert.deepEqual({ ...notice.target }, { kind: 'receipt', claimId: 'claim-cash' });
+  notice = aid.pickupNotice({ title: 'Assistance release recorded', scheduleId: 's-food', distributionId: 'd-food' }, done, t);
+  assert.equal(notice.title, 'Goods received');
+  assert.deepEqual({ ...notice.target }, { kind: 'receipt', claimId: 'claim-food' });
+  notice = aid.pickupNotice({ title: 'Claiming schedule available', scheduleId: 's-food', distributionId: 'd-food' }, done, t);
+  assert.equal(notice.title, '1 food pack ready for pickup');
+  assert.deepEqual({ ...notice.target }, { kind: 'receipt', claimId: 'claim-food' });
+
+  assert.equal(aid.pickupNotice({ title: 'Claim identity verified', scheduleId: 's-food', distributionId: 'd-food' }, done, t).title, 'Claim verified · 1 food pack');
+  // A cancelled pickup has nothing to open; other notices and older servers keep their own text.
+  assert.equal(aid.pickupNotice({ title: 'Pickup cancelled', scheduleId: 's-cash', distributionId: 'd-cash' }, records, t).target, null);
+  assert.equal(aid.pickupNotice({ title: 'Enrollment approved', scheduleId: null, distributionId: null }, records, t), null);
+  assert.equal(aid.pickupNotice({ title: 'Claiming schedule available', scheduleId: 's-other', distributionId: 'd-other' }, records, t), null);
+  assert.equal(aid.pickupNotice({ title: 'Claiming schedule available', scheduleId: 's-cash' }, { ...records, pickups: undefined }, t), null);
 });

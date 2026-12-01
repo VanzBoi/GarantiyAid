@@ -19,10 +19,13 @@ export type BeneficiaryUpdate = {
 
 /** Which records each kind of update changes. */
 export function recordsForUpdate(type: string) {
-  const claim = ['CLAIM_VERIFIED', 'ASSISTANCE_RELEASED', 'BENEFIT_CREDITED_SIMULATED', 'BENEFIT_REVERSED_SIMULATED', 'SIMULATED_PAYOUT_COMPLETED'].includes(type);
+  const claim = ['CLAIM_VERIFIED', 'ASSISTANCE_RELEASED', 'BENEFIT_CREDITED_SIMULATED', 'BENEFIT_REVERSED_SIMULATED', 'SIMULATED_PAYOUT_COMPLETED',
+    'CASH_PICKUP_CREDITED', 'CASH_PICKUP_COMPLETED'].includes(type);
+  // Pickups are listed in the assistance (wallet) reply, so a published, moved or cancelled pickup reads it again too.
+  const schedule = type.startsWith('SCHEDULE_') || type.startsWith('PICKUP_');
   return {
-    wallet: claim || type === 'TRANSFER_RECEIVED_SIMULATED',
-    overview: claim || type.startsWith('SCHEDULE_') || type.startsWith('ENROLLMENT_'),
+    wallet: claim || schedule || type === 'TRANSFER_RECEIVED_SIMULATED',
+    overview: claim || schedule || type.startsWith('ENROLLMENT_'),
     notifications: true,
   };
 }
