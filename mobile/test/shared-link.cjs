@@ -3,7 +3,8 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 
-const shared = path.resolve(__dirname, '../../shared-backend');
+// SHARED_BACKEND_DIR points the tests at another checkout, such as a worktree with a patch under review.
+const shared = process.env.SHARED_BACKEND_DIR || path.resolve(__dirname, '../../shared-backend');
 const load = (file) => import(pathToFileURL(path.join(shared, file)).href);
 
 /**

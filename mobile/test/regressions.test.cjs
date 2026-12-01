@@ -642,8 +642,16 @@ test('existing accounts finish signup through the correct login or registration 
     await send(); // A second tap while the first request is pending must not issue another code.
     gate.resolve();
     await sending;
-    assert.deepEqual(requests, scenario === 'login' ? ['login']
-      : scenario === 'pending-signup' ? ['create', 'register'] : ['create', 'register', 'login']);
+    // A number that is already verified needs no code (none is texted): its owner logs in with the password.
+    assert.deepEqual(requests, ['create', 'register']);
+    if (scenario === 'verified-signup') {
+      assert.equal(navigation, undefined, 'No code screen');
+      const screen = render();
+      assert.ok(JSON.stringify(screen).includes('already has a verified account'));
+      nodes(screen.props.footer).find((node) => node.type === 'Button').props.onPress();
+      assert.equal(navigation.step, 'login');
+      continue;
+    }
     assert.equal(navigation.step, 'otp');
     assert.equal(navigation.developmentOtp, '123456');
     assert.equal(navigation.intent, scenario === 'pending-signup' ? 'register' : 'login');
@@ -1295,7 +1303,7 @@ test('on the barangay office system, features it does not serve are unavailable 
   // Each of these is answered with 401 by the office system, which would otherwise end the session.
   for (const call of [
     () => source.getPushDevice('s'), () => source.getNotificationPreferences('s'),
-    () => source.askAssistant('s', [], 'en'), () => source.getAssistantMessages('s'), () => source.createWallet('s'),
+    () => source.askAssistant('s', [], 'en'), () => source.getAssistantMessages('s'), () => source.addSimulatedCredit('s', { amount: 1, requestId: 'r' }),
     () => source.getFaceChallenge('s', 'enroll'),
   ]) {
     await assert.rejects(call(), (error) => source.isUnavailableOnServer(error) && error.status === 404);
@@ -1308,8 +1316,13 @@ test('on the barangay office system, features it does not serve are unavailable 
   await source.getSupportRequest('s', 'thread/1');
   await source.markNotificationRead('s', 'n1');
   await source.issueClaimPass('s');
+  // Wallet actions go out; the app offers them only when the wallet reply lists them in capabilities.
+  await source.createWallet('s');
+  await source.lookupRecipient('s', 'GA-1A2B3C4D');
+  await source.sendSimulatedTransfer('s', { recipientWalletNumber: 'GA-1A2B3C4D', amount: 5, requestId: 'r' });
   assert.deepEqual(requests, ['POST /auth/otp/request', 'GET /beneficiaries/me', 'GET /beneficiaries/me/support?page=2',
-    'GET /beneficiaries/me/support/thread%2F1', 'PATCH /beneficiaries/me/notifications/n1/read', 'POST /beneficiaries/me/claim-pass']);
+    'GET /beneficiaries/me/support/thread%2F1', 'PATCH /beneficiaries/me/notifications/n1/read', 'POST /beneficiaries/me/claim-pass',
+    'POST /beneficiaries/me/wallet', 'GET /beneficiaries/me/wallet/recipients/GA-1A2B3C4D', 'POST /beneficiaries/me/wallet/simulated-transfers']);
   assert.equal(source.isSharedBackendRoute('DELETE', '/beneficiaries/me'), false);
 });
 

@@ -620,10 +620,13 @@ function Transactions() {
   return (
     <>
       <Notice>
-        {t(
-          'This wallet records assistance issued to you. It cannot send or transfer money.',
-          'Kini nga wallet nagrekord sa ayuda nga imong nadawat. Dili kini makapadala o makabalhin og kuwarta.',
-        )}
+        {wallet?.wallet?.walletNumber
+          ? t('Credits from verified claims and simulated transfers. No real money is held or moved.',
+            'Mga credit gikan sa na-verify nga claim ug mga simulated transfer. Walay tinuod nga kuwarta nga matipig o mabalhin.')
+          : t(
+            'This wallet records assistance issued to you. It cannot send or transfer money.',
+            'Kini nga wallet nagrekord sa ayuda nga imong nadawat. Dili kini makapadala o makabalhin og kuwarta.',
+          )}
       </Notice>
       {walletLoading && !wallet ? (
         <LoadingSkeleton label={t('Loading wallet records…', 'Nag-load sa wallet records…')} />

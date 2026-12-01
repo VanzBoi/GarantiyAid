@@ -41,7 +41,7 @@ test('Home and the Wallet tab read claim records again when opened', () => {
   assert.match(home, /refreshWallet\(\)/);
   assert.match(home, /refreshNotifications\(\)/);
   const wallet = main.slice(main.indexOf('export function WalletScreen'));
-  assert.match(wallet.slice(0, 900), /useFocusEffect\(useCallback\(/);
+  assert.match(wallet.slice(0, 1600), /useFocusEffect\(useCallback\(/);
 });
 
 test('Home progress counts a released claim for the scheduled event even before the schedule is read again', () => {

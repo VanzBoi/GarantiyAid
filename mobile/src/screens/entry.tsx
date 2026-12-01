@@ -569,6 +569,8 @@ function PhoneEntry({ login }: { login: boolean }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [waitSeconds, setWaitSeconds] = useState(0);
+  // Sign-up with a number that already has a verified account: log in with its password instead of texting a code.
+  const [existingAccount, setExistingAccount] = useState(false);
   const sendingCode = useRef(false);
   const deliveryFailedAt = useRef(0);
   useEffect(() => {
@@ -642,8 +644,10 @@ function PhoneEntry({ login }: { login: boolean }) {
               developmentOtp = (await requestOtp(value, 'register')).developmentOtp;
             } catch (verificationError) {
               if (!(verificationError instanceof ApiRequestError) || verificationError.code !== 'ACCOUNT_ALREADY_VERIFIED') throw verificationError;
-              purpose = 'login';
-              developmentOtp = (await requestOtp(value, purpose)).developmentOtp;
+              // The number is already verified, so no code is needed: its owner logs in with the password.
+              setPhone(value);
+              setExistingAccount(true);
+              return;
             }
           } else {
             throw requestError;
@@ -673,13 +677,15 @@ function PhoneEntry({ login }: { login: boolean }) {
     <Page
       footer={
         <>
-          <Button onPress={send} loading={loading} disabled={waitSeconds > 0}>
+          {existingAccount ? (
+            <Button onPress={() => flow('login')}>{t('Log in with my password', 'Log in gamit akong password')}</Button>
+          ) : <Button onPress={send} loading={loading} disabled={waitSeconds > 0}>
             {waitSeconds
               ? t(`Try again in ${waitLabel}`, `Sulayi pag-usab sa ${waitLabel}`)
               : login
                 ? t('Send Login Code', 'Ipadala ang Login Code')
                 : t('Send Code', 'Ipadala ang Code')}
-          </Button>
+          </Button>}
           {login ? (
             <TextLink onPress={() => router.push('/reset-password')}>
               {t('Trouble signing in? Recover account', 'Dili maka-log in? Irecover ang account')}
@@ -726,9 +732,18 @@ function PhoneEntry({ login }: { login: boolean }) {
         onChangeText={(text) => {
           setValue(text);
           setError('');
+          setExistingAccount(false);
         }}
         error={error}
       />
+      {existingAccount && (
+        <Notice tone="success">
+          {t(
+            'This number already has a verified account, so no code is needed. Log in with the password you set before. If you do not remember it, use Forgot password on the log in screen.',
+            'Naa nay verified nga account kini nga numero, mao nga dili na kinahanglan og code. Log in gamit ang password nga imong gihimo kaniadto. Kung nakalimtan nimo, gamita ang Forgot password sa log in screen.',
+          )}
+        </Notice>
+      )}
       {!login && (
         <>
           <PasswordInput

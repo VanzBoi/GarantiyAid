@@ -23,6 +23,7 @@ import {
   addSimulatedCredit,
   ApiRequestError,
   createWallet,
+  IS_SHARED_BACKEND,
   isUnavailableOnServer,
   lookupRecipient,
   newRequestId,
@@ -103,12 +104,35 @@ export function WalletActionScreen() {
     );
   }
   if (action === 'create' || !wallet?.wallet) return <CreateWallet title={titles.create} />;
-  if (action === 'credit') return <AddCredit title={titles.credit} />;
+  // The barangay office system credits a wallet only from a claim that staff verify; the app cannot add credit.
+  if (action === 'credit') return IS_SHARED_BACKEND ? <CreditFromClaims title={t('Wallet credit', 'Credit sa wallet')} /> : <AddCredit title={titles.credit} />;
   if (action === 'transfer') return <Transfer title={titles.transfer} />;
   if (action === 'qr') return <WalletQr title={titles.qr} />;
   return (
     <Page title="GarantiyAid">
       <Notice>{t('This wallet action is unavailable.', 'Dili magamit kini nga aksyon sa wallet.')}</Notice>
+    </Page>
+  );
+}
+
+function CreditFromClaims({ title }: { title: string }) {
+  const { wallet, t } = useDemo();
+  const credits = (wallet?.transactions ?? []).filter((entry) => entry.type === 'benefit_credit');
+  return (
+    <Page title={title}>
+      <ScreenIntro icon={CirclePlus} tone="green" size={60} title={t('Credit comes after verification', 'Ang credit moabot human sa verification')} />
+      <Notice>
+        {t(
+          'Your simulated wallet is credited by the barangay office when staff verify your claim at a distribution that pays into the wallet. Show your QR claim pass; the credit appears here and in your history once they verify it.',
+          'Ang imong simulated wallet ma-credit sa barangay office inig verify sa staff sa imong claim sa distribution nga mobayad sa wallet. Ipakita ang imong QR claim pass; makita dinhi ug sa kasaysayan ang credit human nila kini ma-verify.',
+        )}
+      </Notice>
+      <Card>
+        <KeyValue label={t('Credits received', 'Nadawat nga credit')} value={String(credits.length)} />
+        <KeyValue label={t('Balance', 'Balanse')} value={peso(wallet?.wallet?.balance ?? 0)} />
+      </Card>
+      <SimulationBanner t={t} />
+      <Button icon={QrCode} onPress={() => router.push({ pathname: '/[page]', params: { page: 'qr-pass' } })}>{t('Open my QR claim pass', 'Ablihi akong QR claim pass')}</Button>
     </Page>
   );
 }
@@ -280,7 +304,9 @@ function Transfer({ title }: { title: string }) {
   const review = () => {
     const walletNumber = recipientText.trim().toUpperCase();
     const amount = parseAmountInput(amountText);
-    if (!/^GA-[0-9A-F]{8}$/.test(walletNumber)) return setError(t('Enter a wallet number like GA-1A2B3C4D, or scan it.', 'Isulod ang wallet number sama sa GA-1A2B3C4D, o i-scan kini.'));
+    if (!/^GA-[0-9A-F]{8}$/.test(walletNumber)) return setError(IS_SHARED_BACKEND
+      ? t('Enter a wallet number like GA-1A2B3C4D.', 'Isulod ang wallet number sama sa GA-1A2B3C4D.')
+      : t('Enter a wallet number like GA-1A2B3C4D, or scan it.', 'Isulod ang wallet number sama sa GA-1A2B3C4D, o i-scan kini.'));
     if (walletNumber === wallet?.wallet?.walletNumber) return setError(t('Choose another person’s wallet.', 'Pagpili og wallet sa laing tawo.'));
     if (amount === null || amount < 1 || amount > TRANSFER_LIMIT) return setError(t(`Enter an amount from ₱1 to ₱${TRANSFER_LIMIT.toLocaleString('en-PH')}.`, `Isulod ang kantidad gikan ₱1 hangtod ₱${TRANSFER_LIMIT.toLocaleString('en-PH')}.`));
     if (amount > balance) return setError(t('Your simulated balance is not enough for this transfer.', 'Kulang ang imong simulated nga balanse alang niini.'));
@@ -347,7 +373,8 @@ function Transfer({ title }: { title: string }) {
         <KeyValue label={t('Available (simulated)', 'Magamit (simulated)')} value={peso(balance)} strong />
         <Field label={t('Recipient wallet number', 'Wallet number sa makadawat')} value={recipientText} editable={!busy}
           onChangeText={(text) => { setRecipientText(text.toUpperCase()); setError(''); }} autoCapitalize="characters" placeholder="GA-1A2B3C4D" maxLength={11} />
-        <Button variant="ghost" icon={ScanLine} disabled={busy} onPress={() => router.push('/scan')}>{t('Scan wallet QR', 'I-scan ang wallet QR')}</Button>
+        {/* Shared-backend builds leave the barcode scanner out; the number is typed there. */}
+        {!IS_SHARED_BACKEND && <Button variant="ghost" icon={ScanLine} disabled={busy} onPress={() => router.push('/scan')}>{t('Scan wallet QR', 'I-scan ang wallet QR')}</Button>}
         <Field label={t('Amount', 'Kantidad')} value={amountText} keyboardType="decimal-pad" editable={!busy}
           onChangeText={(text) => { setAmountText(text); setError(''); }} placeholder="₱ 200.00" />
         <Field label={t('Note (optional)', 'Nota (opsyonal)')} value={note} editable={!busy} onChangeText={setNote} maxLength={120} />
@@ -372,7 +399,9 @@ function WalletQr({ title }: { title: string }) {
   return (
     <Page title={title}>
       <Txt style={{ textAlign: 'center', color: c.muted }}>
-        {t('Let another GarantiyAid user scan this to send you a simulated transfer.', 'Paa-scan kini sa laing GarantiyAid user aron makapadala og simulated transfer.')}
+        {IS_SHARED_BACKEND
+          ? t('Give this wallet number to another beneficiary so they can send you a simulated transfer.', 'Ihatag kini nga wallet number sa laing beneficiary aron makapadala siya og simulated transfer.')
+          : t('Let another GarantiyAid user scan this to send you a simulated transfer.', 'Paa-scan kini sa laing GarantiyAid user aron makapadala og simulated transfer.')}
       </Txt>
       <Card style={{ alignItems: 'center', gap: 14 }}>
         <View accessibilityLabel={t(`Wallet QR code for ${walletNumber}`, `Wallet QR code alang sa ${walletNumber}`)} style={{ padding: 14, borderRadius: 20, borderWidth: 1, borderColor: c.outline }}>
@@ -387,12 +416,17 @@ function WalletQr({ title }: { title: string }) {
         setShareError(false);
         Share.share({ message: t(`My GarantiyAid demo wallet number: ${walletNumber}`, `Akong GarantiyAid demo wallet number: ${walletNumber}`) }).catch(() => setShareError(true));
       }}>{t('Share wallet number', 'I-share ang wallet number')}</Button>
-      <Pressable accessibilityRole="button" onPress={() => router.push('/scan')}>
-        <Card style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-          <QrCode size={22} color={c.primary} />
-          <Txt variant="label" style={{ flex: 1 }}>{t('Scan someone else’s wallet QR', 'I-scan ang wallet QR sa uban')}</Txt>
-        </Card>
-      </Pressable>
+      {!IS_SHARED_BACKEND && (
+        <Pressable accessibilityRole="button" onPress={() => router.push('/scan')}>
+          <Card style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <QrCode size={22} color={c.primary} />
+            <Txt variant="label" style={{ flex: 1 }}>{t('Scan someone else’s wallet QR', 'I-scan ang wallet QR sa uban')}</Txt>
+          </Card>
+        </Pressable>
+      )}
+      {IS_SHARED_BACKEND && (
+        <Button variant="outline" icon={Send} onPress={() => router.push('/wallet-action/transfer')}>{t('Send a transfer', 'Pagpadala og transfer')}</Button>
+      )}
     </Page>
   );
 }

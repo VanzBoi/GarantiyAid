@@ -620,6 +620,7 @@ const claimTone = (claim: { status: string; needsReview?: boolean }) =>
 export function ReceiptBody({ entry, t }: { entry: WalletTransaction; t: Translate }) {
   const [shareError, setShareError] = useState(false);
   const negative = entry.amount < 0;
+  const transfer = entry.type.includes('transfer');
   const share = async () => {
     setShareError(false);
     try {
@@ -651,17 +652,21 @@ export function ReceiptBody({ entry, t }: { entry: WalletTransaction; t: Transla
       <Divider dashed />
       <View style={{ gap: 12 }}>
         <KeyValue label={t('Reference No.', 'Numero sa reperensya')} value={entry.reference} strong />
-        <KeyValue label={entry.program ? t('Program', 'Programa') : t('Source', 'Gikan')} value={transactionSource(entry, t)} />
+        <KeyValue label={entry.program ? t('Program', 'Programa') : transfer ? (entry.amount < 0 ? t('Sent to', 'Gipadala ngadto') : t('Received from', 'Nadawat gikan')) : t('Source', 'Gikan')} value={transactionSource(entry, t)} />
+        {entry.note ? <KeyValue label={t('Note', 'Nota')} value={entry.note} /> : null}
         <KeyValue label={t('Recorded', 'Girekord')} value={formatDateTime(entry.createdAt)} />
         <KeyValue label={t('Status', 'Kahimtang')} value={formatStatus(entry.status)} />
         {entry.claimStatus ? <KeyValue label={t('Claim status', 'Kahimtang sa claim')} value={formatStatus(entry.claimStatus)} /> : null}
       </View>
       <Divider dashed />
       <Notice>
-        {t(
-          'This receipt is a recorded assistance entry. This app does not transfer funds.',
-          'Kini nga resibo usa ka rekord sa ayuda. Kini nga app dili magbalhin og kuwarta.',
-        )}
+        {transfer
+          ? t('This receipt is for a simulated transfer between demo wallets. No real money moved.',
+            'Kini nga resibo para sa simulated transfer tali sa mga demo wallet. Walay tinuod nga kuwarta nga nabalhin.')
+          : t(
+            'This receipt is a recorded assistance entry. This app does not transfer funds.',
+            'Kini nga resibo usa ka rekord sa ayuda. Kini nga app dili magbalhin og kuwarta.',
+          )}
       </Notice>
       {shareError && <Notice tone="error">{t('Sharing is not available on this device.', 'Dili magamit ang pag-share niini nga device.')}</Notice>}
       <Button variant="outline" icon={Share2} onPress={() => void share()}>
@@ -676,6 +681,9 @@ export function WalletScreen() {
   const [selected, setSelected] = useState<WalletTransaction | null>(null);
   // Claim records exist only once the office links the account; before that the server refuses them.
   const linked = isLinked(beneficiary);
+  // The barangay office server lists what its mobile API allows besides reading the wallet.
+  const canCreateWallet = !IS_SHARED_BACKEND || !!wallet?.capabilities?.includes('create_wallet');
+  const canTransfer = !IS_SHARED_BACKEND || !!wallet?.capabilities?.includes('transfer');
   const linkedNow = useRef(linked);
   linkedNow.current = linked;
   // Claim records change at the distribution (QR scanned, assistance released), so read them again when the tab
@@ -736,34 +744,31 @@ export function WalletScreen() {
               </Txt>
             ) : null}
             <Badge tone="light">{t('Simulation only · no real funds', 'Simulation lamang · walay tinuod nga kuwarta')}</Badge>
-            {/* The barangay office system keeps wallet records only; it has no simulated wallet to create or use. */}
-            {wallet && !wallet.wallet && !IS_SHARED_BACKEND ? (
+            {/* The barangay office system offers wallet creation and transfers once its server says so. */}
+            {wallet && !wallet.wallet && canCreateWallet ? (
               <Button variant="white" icon={Plus} onPress={() => router.push('/wallet-action/create')}>
                 {t('Create wallet', 'Paghimo og wallet')}
               </Button>
             ) : null}
           </GradientCard>
           <View style={s.grid}>
-            {!IS_SHARED_BACKEND && (
-              <>
-                <QuickAction style={s.gridItem} label={t('Add credit', 'Dugang credit')} icon={Plus} tone="green"
-                  disabled={!wallet?.wallet?.walletNumber} caption={wallet?.wallet && !wallet.wallet.walletNumber ? t('Not on this server', 'Wala niini nga server') : undefined}
-                  onPress={() => router.push('/wallet-action/credit')} />
-                <QuickAction style={s.gridItem} label={t('Transfer', 'Ibalhin')} icon={Send} tone="accent"
-                  disabled={!wallet?.wallet?.walletNumber} caption={wallet?.wallet && !wallet.wallet.walletNumber ? t('Not on this server', 'Wala niini nga server') : undefined}
-                  onPress={() => router.push('/wallet-action/transfer')} />
-              </>
+            {/* On the barangay office system, credit comes from claims staff verify; the screen explains how. */}
+            <QuickAction style={s.gridItem} label={IS_SHARED_BACKEND ? t('Wallet credit', 'Credit sa wallet') : t('Add credit', 'Dugang credit')} icon={Plus} tone="green"
+              disabled={!IS_SHARED_BACKEND && !wallet?.wallet?.walletNumber} caption={!IS_SHARED_BACKEND && wallet?.wallet && !wallet.wallet.walletNumber ? t('Not on this server', 'Wala niini nga server') : undefined}
+              onPress={() => router.push('/wallet-action/credit')} />
+            {canTransfer && (
+              <QuickAction style={s.gridItem} label={t('Transfer', 'Ibalhin')} icon={Send} tone="accent"
+                disabled={!wallet?.wallet?.walletNumber} caption={wallet?.wallet && !wallet.wallet.walletNumber ? t('Not on this server', 'Wala niini nga server') : undefined}
+                onPress={() => router.push('/wallet-action/transfer')} />
             )}
             <QuickAction style={s.gridItem} label={t('History', 'Kasaysayan')} icon={History} onPress={() => go('transactions')} />
-            {IS_SHARED_BACKEND
-              ? <QuickAction style={s.gridItem} label={t('QR claim pass', 'QR claim pass')} icon={QrCode} tone="navy" onPress={() => go('qr-pass')} />
-              : (
-                <>
-                  <QuickAction style={s.gridItem} label={t('My wallet QR', 'Akong wallet QR')} icon={QrCode} tone="navy"
-                    disabled={!wallet?.wallet?.walletNumber} onPress={() => router.push('/wallet-action/qr')} />
-                  <QuickAction style={s.gridItem} label={t('Scan QR', 'I-scan ang QR')} icon={ScanLine} tone="primary" onPress={() => router.push('/scan')} />
-                </>
-              )}
+            {IS_SHARED_BACKEND && <QuickAction style={s.gridItem} label={t('QR claim pass', 'QR claim pass')} icon={QrCode} tone="navy" onPress={() => go('qr-pass')} />}
+            {(!IS_SHARED_BACKEND || wallet?.wallet?.walletNumber) && (
+              <QuickAction style={s.gridItem} label={t('My wallet QR', 'Akong wallet QR')} icon={QrCode} tone="navy"
+                disabled={!wallet?.wallet?.walletNumber} onPress={() => router.push('/wallet-action/qr')} />
+            )}
+            {/* Shared-backend builds leave the barcode scanner out, so wallet numbers are typed there. */}
+            {!IS_SHARED_BACKEND && <QuickAction style={s.gridItem} label={t('Scan QR', 'I-scan ang QR')} icon={ScanLine} tone="primary" onPress={() => router.push('/scan')} />}
             <QuickAction style={s.gridItem} label={t('Claim status', 'Kahimtang sa claim')} icon={ListChecks} tone="green" onPress={() => go('claim-status')} />
           </View>
           <Notice>
@@ -772,7 +777,10 @@ export function WalletScreen() {
                   'Credits and transfers here are simulated for demonstration. No real money is held or moved. Released assistance appears in your claim history.',
                   'Ang credit ug pagbalhin dinhi kay simulated alang sa demonstration. Walay tinuod nga kuwarta nga matipig o mabalhin. Ang nadawat nga ayuda makita sa kasaysayan sa claim.',
                 )
-              : t(
+              : canTransfer && IS_SHARED_BACKEND ? t(
+                  'Create your wallet to receive credits from verified claims and to send simulated transfers.',
+                  'Paghimo og wallet aron makadawat og credit gikan sa na-verify nga claim ug makapadala og simulated transfer.',
+                ) : t(
                   'This wallet records assistance issued to you. It cannot send or transfer money.',
                   'Kini nga wallet nagrekord sa ayuda nga imong nadawat. Dili kini makapadala o makabalhin og kuwarta.',
                 )}

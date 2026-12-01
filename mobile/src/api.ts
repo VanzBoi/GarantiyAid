@@ -36,6 +36,9 @@ const SHARED_BACKEND_ROUTES: [method: string, path: RegExp][] = [
   ['GET', /^\/intakes$/],
   ['POST', /^\/intakes$/],
   ['POST', /^\/beneficiaries\/me\/enrollments$/],
+  // Simulated wallet actions, on staff backends whose wallet reply lists them in `capabilities`.
+  ['POST', /^\/beneficiaries\/me\/wallet(\/simulated-transfers)?$/],
+  ['GET', /^\/beneficiaries\/me\/wallet\/recipients\/[^/]+$/],
 ];
 
 export function isSharedBackendRoute(method: string, path: string) {
@@ -300,6 +303,8 @@ export type WalletTransaction = {
 };
 
 export type WalletOverview = {
+  /** Shared staff backend: actions its mobile API allows besides reading (create_wallet, transfer). */
+  capabilities?: string[];
   wallet: {
     id: string;
     walletNumber?: string;
