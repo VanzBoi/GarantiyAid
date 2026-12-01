@@ -13,7 +13,7 @@ const { linkPhone } = require('./shared-link.cjs');
 // One signed-in phone session, kept from before the office links it until staff scan its QR. The pass must follow the
 // server each time it is asked for, and with several appointments it must be for the one that uses QR.
 test('the same session gets its QR pass after staff link, approve and open the event, for the QR appointment', async (t) => {
-  const shared = path.resolve(__dirname, '../../shared-backend');
+  const shared = process.env.SHARED_BACKEND_DIR || path.resolve(__dirname, '../../shared-backend');
   require(path.join(shared, 'node_modules/dotenv')).config({ path: path.join(shared, '.env'), quiet: true });
   assert.ok(['localhost', '127.0.0.1'].includes(new URL(process.env.DATABASE_URL).hostname), 'Use a local test database only.');
   process.env.AUTH_RATE_LIMIT_PER_15_MINUTES = '100';

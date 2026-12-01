@@ -84,6 +84,8 @@ export function formatTransactionType(type: string, t: (en: string, bs: string) 
   if (type === 'simulated_credit') return t('Simulated credit', 'Simulated nga credit');
   if (type === 'simulated_transfer_out') return t('Simulated transfer sent', 'Simulated nga gipadala');
   if (type === 'simulated_transfer_in') return t('Simulated transfer received', 'Simulated nga nadawat');
+  if (type === 'simulated_gcash_payout') return t('Simulated GCash payout', 'Simulated GCash payout');
+  if (type === 'benefit_credit') return t('Assistance credit', 'Credit sa ayuda');
   return t('Assistance ledger entry', 'Narekord nga ayuda');
 }
 

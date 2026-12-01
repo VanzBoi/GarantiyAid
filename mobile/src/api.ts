@@ -5,6 +5,20 @@ const configuredUrl = process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, '');
 export const API_URL =
   configuredUrl ?? (Platform.OS === 'android' ? 'http://10.0.2.2:3000' : 'http://127.0.0.1:3000');
 export const IS_SHARED_BACKEND = API_URL.endsWith('/api/v1/mobile');
+/** The staff backend's public help chatbot, next to its mobile routes. */
+const CHATBOT_URL = IS_SHARED_BACKEND ? `${API_URL.slice(0, -'/mobile'.length)}/chatbot` : '';
+/** The staff backend's Socket.IO server; beneficiaries use its /mobile namespace. */
+export const REALTIME_URL = IS_SHARED_BACKEND ? `${API_URL.slice(0, -'/api/v1/mobile'.length)}/mobile` : '';
+
+// Features the staff backend lists on the profile (`serverFeatures`). Older servers list none, so the app keeps
+// working with them and only calls these routes once a newer server says it has them.
+let serverFeatures = new Set<string>();
+export function setServerFeatures(features: readonly string[] | undefined) {
+  serverFeatures = new Set(features ?? []);
+}
+export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime') {
+  return !IS_SHARED_BACKEND || serverFeatures.has(feature);
+}
 
 export class ApiRequestError extends Error {
   constructor(
@@ -39,11 +53,19 @@ const SHARED_BACKEND_ROUTES: [method: string, path: RegExp][] = [
   // Simulated wallet actions, on staff backends whose wallet reply lists them in `capabilities`.
   ['POST', /^\/beneficiaries\/me\/wallet(\/simulated-transfers)?$/],
   ['GET', /^\/beneficiaries\/me\/wallet\/recipients\/[^/]+$/],
+  // Simulated GCash payout of a verified claim's credit; DSWD approves it from the web app.
+  ['POST', /^\/beneficiaries\/me\/wallet\/payouts$/],
+];
+const FEATURE_ROUTES: [feature: 'push_device', method: string, path: RegExp][] = [
+  ['push_device', 'GET', /^\/beneficiaries\/me\/push-device$/],
+  ['push_device', 'PUT', /^\/beneficiaries\/me\/push-device$/],
+  ['push_device', 'DELETE', /^\/beneficiaries\/me\/push-device$/],
 ];
 
 export function isSharedBackendRoute(method: string, path: string) {
   const route = path.split('?')[0];
-  return SHARED_BACKEND_ROUTES.some(([allowed, pattern]) => allowed === method.toUpperCase() && pattern.test(route));
+  return SHARED_BACKEND_ROUTES.some(([allowed, pattern]) => allowed === method.toUpperCase() && pattern.test(route))
+    || FEATURE_ROUTES.some(([feature, allowed, pattern]) => serverFeatures.has(feature) && allowed === method.toUpperCase() && pattern.test(route));
 }
 
 async function request<T>(path: string, init?: RequestInit, timeoutMs = 10_000): Promise<T> {
@@ -115,6 +137,8 @@ export type Beneficiary = {
   linkNote?: string | null;
   identityStatus?: IdentityStatus;
   identityNote?: string | null;
+  /** Shared staff backend: what it offers beyond the basic routes (see `hasServerFeature`). */
+  serverFeatures?: string[];
 };
 
 /** REQUIRED: not sent yet. MATCHED: waiting for an administrator. CORRECTION: retake. APPROVED: claim pass available. */
@@ -275,7 +299,22 @@ export type ClaimRecord = {
   releasedAt?: string | null;
   package?: { name: string; unit: string; quantity: number } | null;
   receipt?: { number: string; issuedAt: string } | null;
+  /** Office system: the simulated GCash payout requested for this claim's credit. */
+  payout?: SimulatedPayout | null;
   needsReview?: boolean;
+};
+
+/** A simulated GCash payout of a claim's credit. The server keeps only the number's last four digits. */
+export type SimulatedPayout = {
+  claimId: string;
+  referenceNo: string;
+  /** PENDING until DSWD approves it, then COMPLETED or FAILED. */
+  status: string;
+  /** Decimal string, for example "1000.00". */
+  amount: string;
+  maskedDestination: string;
+  requestedAt: string;
+  completedAt: string | null;
 };
 
 export type CurrentClaim = Omit<ClaimRecord, 'id' | 'createdAt'> & {
@@ -310,6 +349,9 @@ export type WalletOverview = {
     walletNumber?: string;
     simulated?: boolean;
     balance: number;
+    /** Office system with payouts: balance not reserved for a requested payout. */
+    availableBalance?: number;
+    reservedPayoutAmount?: number;
     currency: string;
     status: string;
     lastTransactionAt: string | null;
@@ -329,6 +371,8 @@ export type BeneficiaryNotification = {
   message: string;
   messageBs: string | null;
   notificationType: string;
+  /** A completed simulated payout's reference, so the notice can open its receipt. */
+  payoutReference?: string | null;
   sentAt: string;
   readAt: string | null;
 };
@@ -596,7 +640,8 @@ export async function requestProgram(accessToken: string, input: { programCode: 
 }
 
 /** Asks the AI assistant. The server adds the person's own records and keeps the AI key private. */
-export async function askAssistant(accessToken: string, messages: { role: 'user' | 'assistant'; text: string }[], language: 'en' | 'bs') {
+export async function askAssistant(accessToken: string, messages: { role: 'user' | 'assistant'; text: string }[], language: 'en' | 'bs'): Promise<AssistantReply> {
+  if (IS_SHARED_BACKEND) return askOfficeChatbot(messages.filter((message) => message.role === 'user').at(-1)?.text ?? '', language);
   return (await request<{ data: { text: string } }>('/beneficiaries/me/assistant/reply', {
     method: 'POST', headers: auth(accessToken), body: JSON.stringify({ messages, language }),
   }, 90_000)).data;
@@ -902,17 +947,182 @@ export async function verifyFace(accessToken: string, frames: string[], challeng
   }, 60_000)).data;
 }
 
-export type AssistantMessage = { id: string; role: 'user' | 'assistant'; text: string; createdAt: string };
+export type AssistantMessage = { id: string; role: 'user' | 'assistant' | 'staff'; text: string; createdAt: string };
+export type AssistantReply = {
+  text: string;
+  /** Office chatbot: the conversation now waits for a staff reply. */
+  escalated?: boolean;
+};
 export async function getAssistantMessages(accessToken: string) {
+  if (IS_SHARED_BACKEND) return officeChatMessages();
   return (await request<{ data: AssistantMessage[] }>('/beneficiaries/me/assistant/messages', { headers: auth(accessToken) })).data;
 }
 export async function saveAssistantMessages(accessToken: string, messages: { role: 'user' | 'assistant'; text: string }[]) {
+  // The office chatbot saves each question and answer itself.
+  if (IS_SHARED_BACKEND) return;
   await request<unknown>('/beneficiaries/me/assistant/messages', {
     method: 'POST', headers: auth(accessToken), body: JSON.stringify({ messages }),
   });
 }
 export async function clearAssistantMessages(accessToken: string) {
+  if (IS_SHARED_BACKEND) return clearOfficeChats();
   await request<null>('/beneficiaries/me/assistant/messages', { method: 'DELETE', headers: auth(accessToken) });
+}
+
+// ───────────── Office chatbot (shared staff backend) ─────────────
+// The staff backend's help chatbot answers general questions from its approved knowledge, saves each conversation,
+// and can hand it to staff, who reply from the web app. A conversation is opened with a private token that is kept
+// on this phone; it never carries the person's login or records.
+export type OfficeChat = { sessionId: string; token: string; startedAt: string };
+export type OfficeChatStore = { load: () => Promise<OfficeChat[]>; save: (chats: OfficeChat[]) => Promise<void> };
+let officeChatMemory: OfficeChat[] = [];
+let officeChatStore: OfficeChatStore = {
+  load: async () => officeChatMemory,
+  save: async (chats) => { officeChatMemory = chats; },
+};
+/** The app keeps the conversation tokens in secure storage for the signed-in person (see state.tsx). */
+export function configureOfficeChatStore(store: OfficeChatStore) {
+  officeChatStore = store;
+}
+const OFFICE_CHATS_KEPT = 10;
+export type OfficeChatSession = { sessionId: string; status: 'ACTIVE' | 'ESCALATED' | 'RESOLVED' | 'ENDED'; isEscalated: boolean };
+type OfficeChatMessage = { messageId: string; senderType: 'USER' | 'BOT' | 'STAFF'; messageText: string; createdAt: string };
+
+async function chatbotRequest<T>(path: string, chat: OfficeChat | null, init?: RequestInit): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const response = await fetch(`${CHATBOT_URL}${path}`, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', ...(chat ? { 'X-Chatbot-Session-Token': chat.token } : {}) },
+      signal: controller.signal,
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new ApiRequestError(body?.error?.code ?? 'REQUEST_FAILED', body?.error?.message ?? 'The request could not be completed.', response.status);
+    }
+    return body?.data as T;
+  } catch (error) {
+    if (error instanceof ApiRequestError) throw error;
+    throw new ApiRequestError('NETWORK_ERROR', 'Cannot reach the GarantiyAid server. Check your internet connection and try again.');
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+const chatLanguage = (language: 'en' | 'bs') => (language === 'bs' ? 'ceb' : 'en');
+// A conversation that ended, was resolved, expired or was removed takes no new messages; a new one is opened.
+const CLOSED_CHAT_CODES = new Set(['CHATBOT_SESSION_EXPIRED', 'CHATBOT_SESSION_ENDED', 'CHATBOT_SESSION_RESOLVED', 'CHATBOT_SESSION_NOT_FOUND']);
+
+async function openOfficeChat(language: 'en' | 'bs') {
+  const created = await chatbotRequest<{ session: { sessionId: string; startedAt: string }; sessionToken: string }>('/sessions', null, {
+    method: 'POST', body: JSON.stringify({ language: chatLanguage(language) }),
+  });
+  const chat = { sessionId: created.session.sessionId, token: created.sessionToken, startedAt: created.session.startedAt };
+  const kept = await officeChatStore.load();
+  await officeChatStore.save([...kept, chat].slice(-OFFICE_CHATS_KEPT));
+  return chat;
+}
+
+async function askOfficeChatbot(question: string, language: 'en' | 'bs'): Promise<AssistantReply> {
+  const text = question.trim();
+  if (!text) throw new ApiRequestError('VALIDATION_ERROR', 'Type a question first.', 400);
+  let chat = (await officeChatStore.load()).at(-1) ?? await openOfficeChat(language);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const turn = await chatbotRequest<{ botMessage: OfficeChatMessage; session: OfficeChatSession }>(
+        `/sessions/${encodeURIComponent(chat.sessionId)}/messages`, chat, { method: 'POST', body: JSON.stringify({ messageText: text.slice(0, 1000) }) },
+      );
+      return { text: turn.botMessage.messageText, escalated: turn.session.isEscalated };
+    } catch (error) {
+      if (attempt > 0 || !(error instanceof ApiRequestError) || !CLOSED_CHAT_CODES.has(error.code)) throw error;
+      chat = await openOfficeChat(language);
+    }
+  }
+}
+
+/** Hands the current conversation to staff; they reply from the web app and the reply shows in the chat. */
+export async function escalateOfficeChat(language: 'en' | 'bs') {
+  const chat = (await officeChatStore.load()).at(-1) ?? await openOfficeChat(language);
+  try {
+    const result = await chatbotRequest<{ session: OfficeChatSession }>(`/sessions/${encodeURIComponent(chat.sessionId)}/escalate`, chat, {
+      method: 'POST', body: JSON.stringify({ reason: 'HUMAN_REQUESTED' }),
+    });
+    return result.session;
+  } catch (error) {
+    // The chatbot already handed it over by itself (for a question it could not answer).
+    if (!(error instanceof ApiRequestError) || error.code !== 'CHATBOT_ALREADY_ESCALATED') throw error;
+    return (await chatbotRequest<{ session: OfficeChatSession }>(`/sessions/${encodeURIComponent(chat.sessionId)}`, chat)).session;
+  }
+}
+
+/** The current conversation and its messages, including staff replies. */
+export async function currentOfficeChat() {
+  const chat = (await officeChatStore.load()).at(-1);
+  if (!chat) return null;
+  try {
+    const [session, messages] = await Promise.all([
+      chatbotRequest<{ session: OfficeChatSession }>(`/sessions/${encodeURIComponent(chat.sessionId)}`, chat),
+      chatMessages(chat),
+    ]);
+    return { session: session.session, messages };
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.code === 'CHATBOT_SESSION_NOT_FOUND') return null;
+    throw error;
+  }
+}
+
+async function chatMessages(chat: OfficeChat): Promise<AssistantMessage[]> {
+  const messages: AssistantMessage[] = [];
+  for (let page = 1; page <= 10; page++) {
+    const result = await chatbotRequest<{ messages: OfficeChatMessage[]; pagination: { totalPages: number } }>(
+      `/sessions/${encodeURIComponent(chat.sessionId)}/messages?page=${page}&pageSize=50`, chat,
+    );
+    messages.push(...result.messages.map((message) => ({
+      id: message.messageId, text: message.messageText, createdAt: message.createdAt,
+      role: message.senderType === 'USER' ? 'user' as const : message.senderType === 'STAFF' ? 'staff' as const : 'assistant' as const,
+    })));
+    if (page >= result.pagination.totalPages) break;
+  }
+  return messages;
+}
+
+async function officeChatMessages() {
+  const chats = await officeChatStore.load();
+  const kept: OfficeChat[] = [];
+  const messages: AssistantMessage[] = [];
+  for (const chat of chats) {
+    try {
+      messages.push(...await chatMessages(chat));
+      kept.push(chat);
+    } catch (error) {
+      // The office deletes conversations after its retention period; they are forgotten here too.
+      if (error instanceof ApiRequestError && error.code === 'CHATBOT_SESSION_NOT_FOUND') continue;
+      throw error;
+    }
+  }
+  if (kept.length !== chats.length) await officeChatStore.save(kept);
+  // Conversations are kept oldest first and each lists its messages in order.
+  return messages;
+}
+
+async function clearOfficeChats() {
+  const chats = await officeChatStore.load();
+  await officeChatStore.save([]);
+  // Ending a conversation stops new messages on it; the office keeps its record for its retention period.
+  await Promise.allSettled(chats.map((chat) => chatbotRequest(`/sessions/${encodeURIComponent(chat.sessionId)}/end`, chat, {
+    method: 'POST', body: JSON.stringify({}),
+  })));
+}
+
+/**
+ * Asks DSWD to pay a claim's credit out to the person's own GCash number (simulated; no money moves). Asking again for
+ * the same claim returns the saved request.
+ */
+export async function requestSimulatedPayout(accessToken: string, claimId: string, destination: string) {
+  return (await request<{ data: { payout: SimulatedPayout } }>('/beneficiaries/me/wallet/payouts', {
+    method: 'POST', headers: auth(accessToken), body: JSON.stringify({ claimId, destination }),
+  }, 20_000)).data.payout;
 }
 
 /** Random identifier so a retried wallet request is applied only once. */

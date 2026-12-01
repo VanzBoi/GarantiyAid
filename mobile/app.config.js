@@ -39,8 +39,10 @@ function withSmallerRelease(config) {
   });
 }
 
-// Builds for the barangay office system (shared API) hide the wallet QR scanner, so they leave out the ML Kit
-// barcode scanner and its native code (expo-camera is built from source for this; see package.json).
+// Shared-API APKs before runtime shared-apk-3 left out the ML Kit barcode scanner and its native code (expo-camera is
+// built from source for this; see package.json). From shared-apk-3 they include it, so beneficiaries can scan another
+// person's wallet QR. `extra.barcodeScanner` tells the app's JavaScript which kind of APK it runs in; an update
+// published for an older runtime is built with the same rule, so it never offers a scanner that APK lacks.
 // expo-camera still references the scanner's classes in code that never runs there, so R8 is told not to look for them.
 const BARCODE_RULES = `
 # Barcode scanning is left out of this build; expo-camera's scanner code is never reached.
@@ -58,9 +60,17 @@ function withoutBarcodeScanner(config) {
   }]);
 }
 
+function sharedRuntimeHasScanner(runtimeVersion) {
+  const match = /^shared-apk-(\d+)$/.exec(runtimeVersion ?? '');
+  return !match || Number(match[1]) >= 3;
+}
+
 module.exports = ({ config }) => {
   let result = withSmallerRelease(config);
-  if (process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, '').endsWith('/api/v1/mobile')) result = withoutBarcodeScanner(result);
+  const shared = process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, '').endsWith('/api/v1/mobile');
+  const barcodeScanner = !shared || sharedRuntimeHasScanner(process.env.TEST_RUNTIME_VERSION);
+  if (!barcodeScanner) result = withoutBarcodeScanner(result);
+  result = { ...result, extra: { ...result.extra, barcodeScanner } };
   if (process.env.ALLOW_HTTP_API === '1') return withCleartextTraffic({ ...result, runtimeVersion: 'lan-apk-2' });
   if (process.env.TEST_RUNTIME_VERSION) return { ...result, runtimeVersion: process.env.TEST_RUNTIME_VERSION };
   return result;

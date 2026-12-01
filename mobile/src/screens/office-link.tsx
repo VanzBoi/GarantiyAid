@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { CalendarDays, Landmark, RefreshCw, Send, UserRound } from 'lucide-react-native';
 import { router } from 'expo-router';
 import { BarangayPicker } from '../barangay-picker';
-import { Badge, Button, Card, DetailRow, go, Notice, Page, ScreenIntro, TextLink, Txt } from '../components';
+import { Badge, Button, Card, DetailRow, go, Notice, Page, ScreenIntro, TextLink, Txt, usePullRefresh } from '../components';
 import { ApiRequestError, getOfficeBarangays, getOfficeLink, IS_SHARED_BACKEND, requestOfficeLink, type Barangay, type OfficeLink } from '../api';
 import { formatDate } from '../format';
 import { isOfficeRecoveryNote, RegistrationRecovery } from '../registration-recovery';
@@ -63,6 +63,7 @@ export function OfficeLinkScreen() {
     }
   };
   useEffect(() => { void load(); }, [accessToken]);
+  usePullRefresh(load);
 
   if (!accessToken || !beneficiary) {
     return <Page title={title}><Notice>{t('Log in first.', 'Log in una.')}</Notice></Page>;

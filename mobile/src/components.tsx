@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -8,6 +8,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text as RNText,
@@ -20,7 +21,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import {
   ArrowLeft,
   Bell,
@@ -460,6 +461,36 @@ export function Header({
     </View>
   );
 }
+// Pull to refresh: the screen in front adds what only it shows (its QR pass, requests, programs) to the reload of the
+// profile, schedule, wallet and notices. Screens behind it are not focused, so they do not reload.
+const pullRefreshers = new Set<{ current: () => unknown }>();
+export function usePullRefresh(refresh: () => unknown) {
+  const latest = useRef(refresh);
+  latest.current = refresh;
+  useFocusEffect(useCallback(() => {
+    pullRefreshers.add(latest);
+    return () => { pullRefreshers.delete(latest); };
+  }, []));
+}
+// Keeps the spinner long enough to be seen when the server answers at once.
+const MIN_REFRESH_MS = 600;
+function usePageRefresh() {
+  const { accessToken, refreshAll } = useDemo();
+  const [refreshing, setRefreshing] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+  const onRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    const started = Date.now();
+    await Promise.allSettled([refreshAll(), ...[...pullRefreshers].map((item) => Promise.resolve().then(item.current))]);
+    const remaining = MIN_REFRESH_MS - (Date.now() - started);
+    if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
+    if (mounted.current) setRefreshing(false);
+  };
+  // Signed-out screens (welcome, sign-up, log in) have nothing to reload.
+  return accessToken ? { refreshing, onRefresh } : null;
+}
 export function Page({
   children,
   title,
@@ -479,6 +510,7 @@ export function Page({
   style?: ViewStyle;
   contentStyle?: ViewStyle;
 }) {
+  const pull = usePageRefresh();
   return (
     <SafeAreaView
       edges={tabs ? ['top', 'left', 'right'] : ['top', 'left', 'right', 'bottom']}
@@ -491,6 +523,15 @@ export function Page({
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ flexGrow: 1 }}
           style={{ flex: 1 }}
+          refreshControl={pull ? (
+            <RefreshControl
+              refreshing={pull.refreshing}
+              onRefresh={() => void pull.onRefresh()}
+              colors={[c.primary]}
+              tintColor={c.primary}
+              progressBackgroundColor="#FFFFFF"
+            />
+          ) : undefined}
         >
           <FadeIn style={[styles.pageContent, contentStyle]}>{children}</FadeIn>
         </ScrollView>
@@ -1442,7 +1483,7 @@ export function BottomLinks({ active = 'home' }: { active?: string }) {
   const { t } = useDemo();
   const links = [
     { id: 'home', path: '/(tabs)/home', label: t('Home', 'Home'), Icon: Home },
-    { id: 'wallet', path: '/(tabs)/wallet', label: t('Wallet', 'Wallet'), Icon: Wallet },
+    { id: 'wallet', path: '/(tabs)/wallet', label: t('Assistance', 'Ayuda'), Icon: Wallet },
     { id: 'help', path: '/(tabs)/help', label: t('Help', 'Tabang'), Icon: CircleHelp },
     { id: 'profile', path: '/(tabs)/profile', label: t('Profile', 'Profile'), Icon: UserRound },
   ];

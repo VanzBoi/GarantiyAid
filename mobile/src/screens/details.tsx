@@ -59,10 +59,11 @@ import {
   Timeline,
   TransactionCard,
   Txt,
+  usePullRefresh,
 } from '../components';
 import { appointment as a, peso, signedPeso, useDemo } from '../state';
 import { colors as c } from '../theme';
-import { ApiRequestError, getBarangays, getCurrentBeneficiary, isLinked, issueClaimPass, requestOtp, MAX_DOCUMENT_BYTES, IS_SHARED_BACKEND, type Barangay, type Beneficiary, type ProfileUpdate, type BeneficiaryDocument, type DocumentType, type ClaimPass as ClaimPassData, type BeneficiaryOverview } from '../api';
+import { ApiRequestError, getBarangays, getCurrentBeneficiary, hasServerFeature, isLinked, issueClaimPass, requestOtp, MAX_DOCUMENT_BYTES, IS_SHARED_BACKEND, type Barangay, type Beneficiary, type ProfileUpdate, type BeneficiaryDocument, type DocumentType, type ClaimPass as ClaimPassData, type BeneficiaryOverview } from '../api';
 import {
   formatDate,
   formatDateTime,
@@ -340,7 +341,7 @@ export function noPassGuide(
 const SCAN_CHECK_MS = 15_000;
 
 function ClaimPass() {
-  const { accessToken, reset, t, wallet, refreshWallet, refreshOverview, overview, beneficiary, refreshAccount } = useDemo();
+  const { accessToken, reset, t, wallet, refreshWallet, refreshOverview, overview, beneficiary, refreshAccount, liveUpdates } = useDemo();
   const [pass, setPass] = useState<ClaimPassData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiRequestError | null>(null);
@@ -397,6 +398,7 @@ function ClaimPass() {
     if (isLinked(latest ?? beneficiary)) void refreshOverview();
   };
   const refresh = () => { void syncAccount(); void load(); };
+  usePullRefresh(() => Promise.all([syncAccount(), load()]));
   useEffect(() => {
     void load();
     void syncAccount();
@@ -430,8 +432,9 @@ function ClaimPass() {
   const scanned = pass ? scannedClaim(wallet, pass.schedule.distributionId) : undefined;
   const reloadClaims = useRef(refreshWallet);
   reloadClaims.current = refreshWallet;
+  // With live updates the server says when staff scan or release; the timer is only for when that is unavailable.
   useFocusEffect(useCallback(() => {
-    if (!pass || (scanned && scanned.status !== 'verified')) return;
+    if (!pass || liveUpdates || (scanned && scanned.status !== 'verified')) return;
     let timer: ReturnType<typeof setInterval> | null = null;
     const start = () => { timer ??= setInterval(() => void reloadClaims.current(), SCAN_CHECK_MS); };
     const stop = () => { if (timer) clearInterval(timer); timer = null; };
@@ -440,7 +443,7 @@ function ClaimPass() {
       if (state === 'active') { void reloadClaims.current(); start(); } else stop();
     });
     return () => { stop(); subscription.remove(); };
-  }, [pass, scanned?.status]));
+  }, [pass, scanned?.status, liveUpdates]));
   // The schedule's status changes with the scan, so Home and Schedule are read again too.
   useEffect(() => { if (scanned) void refreshOverview(); }, [scanned?.status]);
   const openClaimStatus = () => { void refreshWallet(); void refreshOverview(); router.navigate('/(tabs)/wallet'); };
@@ -667,7 +670,10 @@ function Transactions() {
                   meta={`${entry.reference} · ${formatStatus(entry.status)}`}
                   amount={signedPeso(entry.amount)}
                   accessibilityLabel={`${t('Open receipt', 'Ablihi ang resibo')}: ${formatTransactionType(entry.type, t)}, ${signedPeso(entry.amount)}, ${formatDateTime(entry.createdAt)}`}
-                  onPress={() => go('receipt', { id: entry.id })}
+                  // A payout entry opens its payout receipt (program, masked number, date, reference).
+                  onPress={() => entry.type === 'simulated_gcash_payout' && entry.claimId
+                    ? router.push({ pathname: '/payout/[step]', params: { step: 'receipt', claimId: entry.claimId } })
+                    : go('receipt', { id: entry.id })}
                 />
               ))}
             </Card>
@@ -728,7 +734,7 @@ function Receipt() {
 }
 
 function Notifications() {
-  const { accessToken, notifications, notificationsLoading, notificationsError, refreshNotifications, t } = useDemo();
+  const { accessToken, notifications, notificationsLoading, notificationsError, refreshNotifications, markRead, t } = useDemo();
   const [unreadOnly, setUnreadOnly] = useState(false);
   useEffect(() => { void refreshNotifications(); }, [accessToken]);
   const icons: Record<string, typeof Bell> = {
@@ -760,8 +766,8 @@ function Notifications() {
           {t('Your notifications could not be loaded. Try again.', 'Wala ma-load ang imong mga pahibalo. Sulayi pag-usab.')}
         </Notice>
       )}
-      {!notificationsLoading && !notificationsError && notifications.length === 0 && (IS_SHARED_BACKEND ? <>
-        {/* The barangay office system sends its notices by text message; the app reads the records themselves. */}
+      {!notificationsLoading && !notificationsError && notifications.length === 0 && (!hasServerFeature('notifications') ? <>
+        {/* An older office system sends its notices by text message only; the app reads the records themselves. */}
         <EmptyState
           icon={Bell}
           title={t('No notices in the app yet', 'Wala pay pahibalo sa app')}
@@ -790,7 +796,13 @@ function Notifications() {
           time={formatDateTime(notice.sentAt)}
           unread={!notice.readAt}
           accessibilityLabel={`${t(notice.title, notice.titleBs ?? notice.title)}. ${notice.readAt ? t('Read', 'Nabasa na') : t('Unread', 'Wala pa mabasa')}`}
-          onPress={() => go('notification-details', { id: notice.id })}
+          onPress={() => {
+            // A completed payout notice opens its receipt directly; it is marked read there like any other open.
+            if (notice.payoutReference) {
+              if (!notice.readAt) void markRead(notice.id).catch(() => false);
+              router.push({ pathname: '/payout/[step]', params: { step: 'receipt', reference: notice.payoutReference } });
+            } else go('notification-details', { id: notice.id });
+          }}
         />
       ))}
       <Button variant="ghost" loading={notificationsLoading} onPress={() => void refreshNotifications()}>
@@ -870,8 +882,13 @@ function NotificationDetails() {
           <Button onPress={() => setReadAttempt((value) => value + 1)}>{t('Retry saving', 'Sulayi pagtipig pag-usab')}</Button>
         </>
       )}
-      {notice.notificationType === 'claim' && (
-        <Button onPress={() => router.replace('/(tabs)/wallet')}>{t('View my wallet', 'Tan-awa akong wallet')}</Button>
+      {notice.payoutReference ? <>
+        <Badge center tone="info">{t('Simulation · No real funds transferred', 'Simulation · Walay tinuod nga kuwarta nga gibalhin')}</Badge>
+        <Button onPress={() => router.replace({ pathname: '/payout/[step]', params: { step: 'receipt', reference: notice.payoutReference! } })}>
+          {t('View payout receipt', 'Tan-awa ang resibo sa payout')}
+        </Button>
+      </> : notice.notificationType === 'claim' && (
+        <Button onPress={() => router.replace('/(tabs)/wallet')}>{t('Open My Assistance', 'Ablihi ang Akong Ayuda')}</Button>
       )}
       {(notice.notificationType === 'schedule' || notice.notificationType === 'reminder') && (
         <Button onPress={() => go('schedule')}>{t('View current schedule', 'Tan-awa ang kasamtangang iskedyul')}</Button>
@@ -1613,7 +1630,7 @@ function Programs() {
 
 /** Registered → enrollment approved → scheduled → claimed, from saved records only. */
 function ClaimStatus() {
-  const { beneficiary, overview, overviewLoading, overviewError, refreshOverview, wallet, walletLoading, walletError, refreshWallet, t } = useDemo();
+  const { beneficiary, overview, overviewLoading, overviewError, refreshOverview, wallet, walletLoading, walletError, refreshWallet, liveUpdates, t } = useDemo();
   const loading = (overviewLoading && !overview) || (walletLoading && !wallet);
   const steps = claimProgress(t, beneficiary, overview, wallet);
   const current = wallet?.currentClaim;
@@ -1624,7 +1641,9 @@ function ClaimStatus() {
         tone="green"
         size={60}
         title={t('Your claim progress', 'Pag-uswag sa imong claim')}
-        subtitle={t('Each step updates when staff save a decision.', 'Ma-update ang matag lakang kon motipig ang staff og desisyon.')}
+        subtitle={liveUpdates
+          ? t('Live: each step updates the moment staff save a decision.', 'Live: ma-update dayon ang matag lakang inig tipig sa staff og desisyon.')
+          : t('Each step updates when staff save a decision.', 'Ma-update ang matag lakang kon motipig ang staff og desisyon.')}
       />
       {loading ? (
         <LoadingSkeleton label={t('Loading your claim status…', 'Nag-load sa kahimtang sa claim…')} lines={4} />

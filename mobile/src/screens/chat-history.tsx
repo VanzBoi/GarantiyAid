@@ -14,6 +14,7 @@ import {
   Page,
   SectionHeader,
   Txt,
+  usePullRefresh,
 } from '../components';
 import { ApiRequestError, clearAssistantMessages, getAssistantMessages, isUnavailableOnServer, type AssistantMessage } from '../api';
 import { useDemo } from '../state';
@@ -56,6 +57,7 @@ export function ChatHistoryScreen() {
     }
   };
   useEffect(() => { void load(); return () => { request.current++; }; }, [accessToken]);
+  usePullRefresh(load);
   const search = query.trim().toLocaleLowerCase();
   const conversations = groupConversations(messages ?? []).filter((group) =>
     !search || group.some((message) => message.text.toLocaleLowerCase().includes(search)));
@@ -93,7 +95,8 @@ export function ChatHistoryScreen() {
                   <Txt variant="small">{formatDateTime(group[0].createdAt)} · {t(`${group.length} messages`, `${group.length} ka mensahe`)}</Txt>
                 </View>
                 {expanded && group.map((message) => (
-                  <View key={message.id} style={{ alignItems: message.role === 'user' ? 'flex-end' : 'flex-start' }}>
+                  <View key={message.id} style={{ alignItems: message.role === 'user' ? 'flex-end' : 'flex-start', gap: 2 }}>
+                    {message.role === 'staff' && <Txt variant="small" style={{ color: c.greenInk }}>{t('Staff reply', 'Tubag sa staff')}</Txt>}
                     <View style={{ maxWidth: '88%', borderRadius: 18, paddingVertical: 10, paddingHorizontal: 14,
                       backgroundColor: message.role === 'user' ? c.primary : c.surface, borderWidth: message.role === 'user' ? 0 : 1, borderColor: c.outline }}>
                       <Txt selectable style={{ color: message.role === 'user' ? c.onPrimary : c.text }}>{message.text}</Txt>

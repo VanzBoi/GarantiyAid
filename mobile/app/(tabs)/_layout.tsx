@@ -37,7 +37,7 @@ export default function TabLayout() {
       <Tabs.Screen
         name="wallet"
         options={{
-          title: t('Wallet', 'Wallet'),
+          title: t('Assistance', 'Ayuda'),
           tabBarIcon: ({ color, focused }) => <TabIcon icon={Wallet} color={color} focused={focused} />,
         }}
       />

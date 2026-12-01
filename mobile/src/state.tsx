@@ -14,6 +14,9 @@ import {
   revokeBiometricConsent,
   saveAssistantMessages,
   isLinked,
+  configureOfficeChatStore,
+  setServerFeatures,
+  type OfficeChat,
   type BiometricOverview,
   type BiometricConsentInput,
   type Beneficiary,
@@ -25,7 +28,7 @@ import {
   type DocumentType,
 } from './api';
 import type { DocumentPickerAsset } from 'expo-document-picker';
-import { clearStoredToken, getStoredToken, storeToken } from './session-storage';
+import { clearOfficeChats, clearStoredToken, getStoredToken, loadOfficeChats, saveOfficeChats, storeToken } from './session-storage';
 
 type Language = 'en' | 'bs';
 export type RegistrationInfo = {
@@ -97,6 +100,11 @@ type DemoState = {
   restoreSession: () => Promise<void>;
   /** Applies a newer profile; when the account just became linked, loads the records that needed the link. */
   refreshAccount: (latest: Beneficiary) => Promise<void>;
+  /** Pull to refresh: reads the profile again, then every record it has (schedule, wallet, notices, documents). */
+  refreshAll: () => Promise<void>;
+  /** True while the office system sends this account live updates (Socket.IO); screens then stop asking on a timer. */
+  liveUpdates: boolean;
+  setLiveUpdates: (live: boolean) => void;
   name: string;
   setName: (value: string) => void;
   registration: RegistrationInfo;
@@ -152,6 +160,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
   const [documents, setDocuments] = useState<BeneficiaryDocument[] | null>(null);
   const [documentsLoading, setDocumentsLoading] = useState(false);
   const [documentsError, setDocumentsError] = useState(false);
+  const [liveUpdates, setLiveUpdates] = useState(false);
   const documentRequest = useRef(0);
   const overviewRequest = useRef(0);
   const walletRequest = useRef(0);
@@ -181,9 +190,16 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     setDocuments(null);
     setDocumentsLoading(false);
     setDocumentsError(false);
-    await clearStoredToken();
+    setServerFeatures([]);
+    await Promise.all([clearStoredToken(), clearOfficeChats()]);
   };
   const applyBeneficiary = (beneficiary: Beneficiary) => {
+    setServerFeatures(beneficiary.serverFeatures);
+    // Office chatbot conversations belong to the person signed in; another account on this phone starts empty.
+    configureOfficeChatStore({
+      load: () => loadOfficeChats<OfficeChat>(beneficiary.contactNumber),
+      save: (chats) => saveOfficeChats(beneficiary.contactNumber, chats),
+    });
     setBeneficiary(beneficiary);
     setPhone(beneficiary.contactNumber.replace(/^\+63/, ''));
     setName(
@@ -431,6 +447,27 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     applyBeneficiary(latest);
     if (!wasLinked && isLinked(latest)) await loadLinkedRecords(accessToken, version, latest);
   };
+  const refreshAll = async () => {
+    const version = renderedSessionVersion;
+    if (!accessToken || version !== sessionVersion.current) return;
+    let latest = beneficiary;
+    try {
+      latest = await getCurrentBeneficiary(accessToken);
+      if (version !== sessionVersion.current) return;
+      applyBeneficiary(latest);
+    } catch (error) {
+      if (version !== sessionVersion.current) return;
+      if (error instanceof ApiRequestError && error.status === 401) {
+        await reset();
+        return;
+      }
+      // Offline or a server error: still try the records with the profile already shown.
+    }
+    await Promise.all([
+      latest ? loadLinkedRecords(accessToken, version, latest) : Promise.resolve(),
+      documents !== null ? loadDocuments(accessToken, version) : Promise.resolve(),
+    ]);
+  };
   return (
     <Context.Provider
       value={{
@@ -468,6 +505,9 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
         startSession,
         restoreSession,
         refreshAccount,
+        refreshAll,
+        liveUpdates,
+        setLiveUpdates,
         name,
         setName,
         registration,

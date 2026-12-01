@@ -31,6 +31,7 @@ import {
   type WalletTransaction,
 } from '../api';
 import { peso, signedPeso, useDemo } from '../state';
+import { BARCODE_SCANNER } from '../build';
 import { formatDateTime } from '../format';
 import { colors as c } from '../theme';
 import type { Translate } from '../format';
@@ -373,8 +374,8 @@ function Transfer({ title }: { title: string }) {
         <KeyValue label={t('Available (simulated)', 'Magamit (simulated)')} value={peso(balance)} strong />
         <Field label={t('Recipient wallet number', 'Wallet number sa makadawat')} value={recipientText} editable={!busy}
           onChangeText={(text) => { setRecipientText(text.toUpperCase()); setError(''); }} autoCapitalize="characters" placeholder="GA-1A2B3C4D" maxLength={11} />
-        {/* Shared-backend builds leave the barcode scanner out; the number is typed there. */}
-        {!IS_SHARED_BACKEND && <Button variant="ghost" icon={ScanLine} disabled={busy} onPress={() => router.push('/scan')}>{t('Scan wallet QR', 'I-scan ang wallet QR')}</Button>}
+        {/* Older office-system APKs have no barcode scanner; the number is typed there. */}
+        {BARCODE_SCANNER && <Button variant="ghost" icon={ScanLine} disabled={busy} onPress={() => router.push('/scan')}>{t('Scan wallet QR', 'I-scan ang wallet QR')}</Button>}
         <Field label={t('Amount', 'Kantidad')} value={amountText} keyboardType="decimal-pad" editable={!busy}
           onChangeText={(text) => { setAmountText(text); setError(''); }} placeholder="₱ 200.00" />
         <Field label={t('Note (optional)', 'Nota (opsyonal)')} value={note} editable={!busy} onChangeText={setNote} maxLength={120} />
@@ -416,7 +417,7 @@ function WalletQr({ title }: { title: string }) {
         setShareError(false);
         Share.share({ message: t(`My GarantiyAid demo wallet number: ${walletNumber}`, `Akong GarantiyAid demo wallet number: ${walletNumber}`) }).catch(() => setShareError(true));
       }}>{t('Share wallet number', 'I-share ang wallet number')}</Button>
-      {!IS_SHARED_BACKEND && (
+      {BARCODE_SCANNER && (
         <Pressable accessibilityRole="button" onPress={() => router.push('/scan')}>
           <Card style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
             <QrCode size={22} color={c.primary} />

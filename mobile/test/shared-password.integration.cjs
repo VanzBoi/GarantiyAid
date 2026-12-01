@@ -11,7 +11,7 @@ const { pathToFileURL } = require('node:url');
 // Runs this app's real API client against a local checkout of the staff backend (../../shared-backend): a phone that
 // signed up with a texted code adds a password, logs in with it, is locked after repeated wrong passwords, and resets it.
 test('a verified phone sets a password, logs in with it, is locked after wrong tries, and resets it with a code', async (t) => {
-  const shared = path.resolve(__dirname, '../../shared-backend');
+  const shared = process.env.SHARED_BACKEND_DIR || path.resolve(__dirname, '../../shared-backend');
   assert.ok(fs.existsSync(path.join(shared, '.env')), 'Prepare the shared-backend checkout, private .env and migrated test database first.');
   require(path.join(shared, 'node_modules/dotenv')).config({ path: path.join(shared, '.env'), quiet: true });
   // Uploaded test files go to a temporary folder, not the working directory.

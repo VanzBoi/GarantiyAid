@@ -1,41 +1,19 @@
-From 6ba8948be6d8b5f1cf4469f64158cccd2205cebe Mon Sep 17 00:00:00 2001
-From: GarantiyAid mobile <mobile@example.invalid>
-Date: Tue, 1 Dec 2026 10:42:07 +0800
-Subject: [PATCH] Let approved beneficiaries open a simulated wallet and send
- simulated transfers from the app
-
-- POST /beneficiaries/me/wallet, GET /beneficiaries/me/wallet/recipients/:walletNumber,
-  POST /beneficiaries/me/wallet/simulated-transfers (identity approval required)
-- Wallet numbers are GA- and the first 8 hex digits of the wallet id (no migration)
-- The mobile wallet reply adds the wallet number, transfers with their counterpart,
-  and capabilities so the app offers only what the server supports
-- Credits still come only from claims staff verify
----
- src/modules/mobile/mobile.routes.js           |  15 ++
- src/modules/mobile/mobile.schemas.js          |  10 ++
- src/modules/mobile/mobileWallet.service.js    |  22 ++-
- .../mobile/mobileWalletActions.service.js     | 139 ++++++++++++++++++
- test/mobileWalletActions.test.js              |  24 +++
- 5 files changed, 206 insertions(+), 4 deletions(-)
- create mode 100644 src/modules/mobile/mobileWalletActions.service.js
- create mode 100644 test/mobileWalletActions.test.js
-
 diff --git a/src/modules/mobile/mobile.routes.js b/src/modules/mobile/mobile.routes.js
-index 01e73e3..c7795c6 100644
+index ac4cbf8..90fa353 100644
 --- a/src/modules/mobile/mobile.routes.js
 +++ b/src/modules/mobile/mobile.routes.js
-@@ -12,6 +12,8 @@ import { mobileDocumentRequirementQuerySchema } from "./mobile.schemas.js";
- import { getMobileOverview } from "./mobileOverview.service.js";
+@@ -13,6 +13,8 @@ import { getMobileOverview } from "./mobileOverview.service.js";
  import { issueMobileClaimPass } from "./mobileClaimPass.service.js";
  import { getMobileWallet } from "./mobileWallet.service.js";
+ import { requestSimulatedPayout } from "../wallets/simulatedPayout.service.js";
 +import { createMobileWallet, findTransferRecipient, mobileTransferEntry, mobileWalletSummary, sendMobileTransfer } from "./mobileWalletActions.service.js";
 +import { mobileWalletRecipientParamsSchema, mobileWalletTransferSchema } from "./mobile.schemas.js";
  import { getMobileBiometrics, giveMobileBiometricConsent, revokeMobileBiometricConsent } from "./mobileBiometrics.service.js";
  import { mobileBiometricConsentSchema, mobileBiometricConsentParamsSchema } from "./mobile.schemas.js";
  import { getMobileNotifications, readMobileNotification } from "./mobileNotifications.service.js";
-@@ -96,6 +98,19 @@ mobileRoutes.post("/beneficiaries/me/enrollments", validateBody(z.object({ progr
- mobileRoutes.get("/beneficiaries/me/wallet", asyncHandler(async (req, res) => {
-   res.set("Cache-Control", "private, no-store").json({ success: true, data: await getMobileWallet(req.mobileSession) });
+@@ -104,6 +106,19 @@ mobileRoutes.post("/beneficiaries/me/wallet/payouts", validateBody(z.object({
+   const payout = await requestSimulatedPayout(req.mobileSession, req.validatedBody);
+   res.status(200).json({ success: true, data: { payout } });
  }));
 +mobileRoutes.post("/beneficiaries/me/wallet", asyncHandler(async (req, res) => {
 +  const { wallet, created } = await createMobileWallet(req.mobileSession);
@@ -72,12 +50,12 @@ index b4091a7..5dbf884 100644
 +  note: z.string().trim().max(120).optional().transform((value) => value || undefined),
 +}).strict();
 diff --git a/src/modules/mobile/mobileWallet.service.js b/src/modules/mobile/mobileWallet.service.js
-index 72d9c4d..9b662d4 100644
+index 40eda3e..1a89a22 100644
 --- a/src/modules/mobile/mobileWallet.service.js
 +++ b/src/modules/mobile/mobileWallet.service.js
-@@ -2,6 +2,10 @@ import prisma from "../../lib/prisma.js";
- import { distributionSlotToResponse } from "../distributions/distributionSlot.service.js";
+@@ -3,6 +3,10 @@ import { distributionSlotToResponse } from "../distributions/distributionSlot.se
  import { transactionSignedAmount } from "../wallets/wallet.service.js";
+ import { payoutToResponse } from "../wallets/simulatedPayout.service.js";
  import { getMobileOverview } from "./mobileOverview.service.js";
 +import { mobileTransferEntry, mobileWalletSummary, walletNumberFor } from "./mobileWalletActions.service.js";
 +
@@ -86,7 +64,7 @@ index 72d9c4d..9b662d4 100644
  
  const programSelect = { programId: true, programCode: true, programName: true };
  const program = value => ({ id: value.programId, code: value.programCode, name: value.programName });
-@@ -58,6 +62,16 @@ export async function getMobileWallet(session) {
+@@ -60,6 +64,16 @@ export async function getMobileWallet(session) {
        }, orderBy: [{ createdAt: "desc" }, { transactionId: "desc" }] }),
        getMobileOverview(session, tx),
      ]);
@@ -103,11 +81,13 @@ index 72d9c4d..9b662d4 100644
      const history = claims.map(mobileClaim);
      const schedule = overview.nextSchedule;
      let currentClaim = null;
-@@ -84,17 +98,17 @@ export async function getMobileWallet(session) {
+@@ -86,19 +100,17 @@ export async function getMobileWallet(session) {
        }
      }
      return {
 -      wallet: wallet ? { id: wallet.walletId, balance: Number(wallet.balance), currency: wallet.currency,
+-        availableBalance: Number(wallet.balance.minus(wallet.reservedPayoutAmount)),
+-        reservedPayoutAmount: Number(wallet.reservedPayoutAmount),
 -        status: wallet.accountStatus.toLowerCase(), lastTransactionAt: iso(wallet.lastTransactionAt) } : null,
 +      capabilities: MOBILE_WALLET_CAPABILITIES,
 +      wallet: wallet ? mobileWalletSummary(wallet) : null,
@@ -127,10 +107,10 @@ index 72d9c4d..9b662d4 100644
  }
 diff --git a/src/modules/mobile/mobileWalletActions.service.js b/src/modules/mobile/mobileWalletActions.service.js
 new file mode 100644
-index 0000000..ca5fcba
+index 0000000..ea8f1a0
 --- /dev/null
 +++ b/src/modules/mobile/mobileWalletActions.service.js
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,143 @@
 +import prisma from "../../lib/prisma.js";
 +import { AppError } from "../../utils/AppError.js";
 +import { generateTransactionReference } from "../wallets/wallet.service.js";
@@ -221,12 +201,14 @@ index 0000000..ca5fcba
 +      return { transaction: previous, wallet, counterpartyWalletNumber: recipientWalletNumber, replayed: true };
 +    }
 +    if (wallet.accountStatus !== "ACTIVE") throw new AppError(403, "WALLET_INACTIVE", "This wallet is not active.");
++    // Assistance reserved for a requested GCash payout cannot be sent elsewhere.
++    const required = wallet.reservedPayoutAmount.plus(amountString);
 +    const recipient = await walletByNumber(tx, recipientWalletNumber);
 +    if (!recipient) throw recipientNotFound();
 +    if (recipient.walletId === wallet.walletId) throw new AppError(422, "SELF_TRANSFER", "Choose another person's wallet.");
 +    const now = new Date();
 +    const debited = await tx.walletAccount.updateMany({
-+      where: { walletId: wallet.walletId, accountStatus: "ACTIVE", balance: { gte: amountString } },
++      where: { walletId: wallet.walletId, accountStatus: "ACTIVE", balance: { gte: required.toFixed(2) } },
 +      data: { balance: { decrement: amountString }, lastTransactionAt: now },
 +    });
 +    if (debited.count !== 1) throw new AppError(422, "INSUFFICIENT_BALANCE", "Your simulated balance is not enough for this transfer.");
@@ -257,6 +239,8 @@ index 0000000..ca5fcba
 +  return {
 +    id: wallet.walletId, walletNumber: walletNumberFor(wallet.walletId), simulated: true,
 +    balance: Number(wallet.balance), currency: wallet.currency, status: wallet.accountStatus.toLowerCase(),
++    availableBalance: Number(wallet.balance) - Number(wallet.reservedPayoutAmount ?? 0),
++    reservedPayoutAmount: Number(wallet.reservedPayoutAmount ?? 0),
 +    lastTransactionAt: wallet.lastTransactionAt?.toISOString() ?? null,
 +  };
 +}
@@ -300,6 +284,3 @@ index 0000000..958573b
 +  assert.equal(mobileTransferEntry({ ...base, transactionType: "SIMULATED_TRANSFER_OUT" }, "GA-1").amount, -250.5);
 +  assert.equal(mobileTransferEntry({ ...base, transactionType: "SIMULATED_TRANSFER_IN" }, "GA-2").amount, 250.5);
 +});
--- 
-2.53.0.windows.1
-

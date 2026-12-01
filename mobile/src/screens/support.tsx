@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { TextInput, View } from 'react-native';
 import { router } from 'expo-router';
-import { Badge, Button, Card, Chip, EmptyState, Notice, ScreenIntro, SectionHeader, styles, Txt } from '../components';
+import { Badge, Button, Card, Chip, EmptyState, Notice, ScreenIntro, SectionHeader, styles, Txt, usePullRefresh } from '../components';
 import { ApiRequestError, createSupportRequest, getSupportRequest, getSupportRequests, replySupportRequest,
   type SupportList, type SupportThread } from '../api';
 import { useDemo } from '../state';
@@ -36,6 +36,7 @@ function SupportWorkspace() {
   const mounted = useRef(true), pending = useRef(false), listRead = useRef(0), threadRead = useRef(0);
   const attempt = useRef<{ key: string; id: string; language: string } | null>(null);
   useEffect(() => { mounted.current = true; void loadList(); return () => { mounted.current = false; }; }, []);
+  usePullRefresh(() => Promise.all([loadList(), selectedId ? loadThread(selectedId) : null]));
   async function failed(cause: unknown) {
     if (!mounted.current) return;
     if (cause instanceof ApiRequestError && cause.status === 401) { await reset(); return; }

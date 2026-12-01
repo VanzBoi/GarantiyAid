@@ -10,7 +10,7 @@ const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
 
 test('mobile consent is owned, persistent, revocable, and used by facilitator enrollment without exposing templates', async (t) => {
-  const shared = path.resolve(__dirname, '../../shared-backend');
+  const shared = process.env.SHARED_BACKEND_DIR || path.resolve(__dirname, '../../shared-backend');
   require(path.join(shared, 'node_modules/dotenv')).config({ path: path.join(shared, '.env'), quiet: true });
   // Uploaded test files go to a temporary folder, not the working directory.
   process.env.UPLOAD_ROOT = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'garantiyaid-test-uploads-'));

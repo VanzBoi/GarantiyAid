@@ -13,7 +13,7 @@ const { tmpdir } = require('node:os');
 // disposable database. A program chosen at registration with every document becomes an enrollment for review when the
 // office links the account; one with a missing document links anyway, and the app sends the document and applies.
 test('programs chosen in the app reach enrollment review at the link, or after the app sends what was missing', async (t) => {
-  const shared = path.resolve(__dirname, '../../shared-backend');
+  const shared = process.env.SHARED_BACKEND_DIR || path.resolve(__dirname, '../../shared-backend');
   assert.ok(fs.existsSync(path.join(shared, '.env')), 'Prepare the shared-backend checkout, private .env and migrated test database first.');
   require(path.join(shared, 'node_modules/dotenv')).config({ path: path.join(shared, '.env'), quiet: true });
   assert.ok(['localhost', '127.0.0.1'].includes(new URL(process.env.DATABASE_URL).hostname), 'Use a local test database only.');

@@ -61,6 +61,36 @@ export async function storeFaceLoginDevice(device: FaceLoginDevice) {
   await SecureStore.setItemAsync(FACE_LOGIN_KEY, JSON.stringify(device));
 }
 
+// Office chatbot conversations of the signed-in person (their private session tokens). Cleared at logout so the
+// next person on a shared phone cannot read them.
+const OFFICE_CHATS_KEY = 'garantiy-aid.office-chats';
+type StoredChats<T> = { owner: string; chats: T[] };
+async function readSecure(key: string) {
+  if (Platform.OS === 'web') return typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
+  return SecureStore.getItemAsync(key);
+}
+async function writeSecure(key: string, value: string | null) {
+  if (Platform.OS === 'web') {
+    if (typeof localStorage === 'undefined') return;
+    if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value);
+  } else if (value === null) await SecureStore.deleteItemAsync(key);
+  else await SecureStore.setItemAsync(key, value);
+}
+export async function loadOfficeChats<T>(owner: string): Promise<T[]> {
+  try {
+    const stored = JSON.parse((await readSecure(OFFICE_CHATS_KEY)) ?? 'null') as StoredChats<T> | null;
+    return stored?.owner === owner && Array.isArray(stored.chats) ? stored.chats : [];
+  } catch {
+    return [];
+  }
+}
+export async function saveOfficeChats<T>(owner: string, chats: T[]) {
+  await writeSecure(OFFICE_CHATS_KEY, chats.length ? JSON.stringify({ owner, chats }) : null);
+}
+export async function clearOfficeChats() {
+  try { await writeSecure(OFFICE_CHATS_KEY, null); } catch { /* Nothing saved. */ }
+}
+
 export async function clearFaceLoginDevice() {
   if (Platform.OS === 'web') return;
   try { await SecureStore.deleteItemAsync(FACE_LOGIN_KEY); } catch { /* Nothing saved. */ }

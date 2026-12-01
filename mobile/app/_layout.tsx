@@ -11,6 +11,7 @@ import { DemoProvider, useDemo } from '../src/state';
 import { colors } from '../src/theme';
 import { Button, Notice, Page, ScreenIntro, useReducedMotion } from '../src/components';
 import { PushBridge } from '../src/push-bridge';
+import { RealtimeBridge } from '../src/realtime';
 import { BrandSplash } from '../src/brand-splash';
 import { useState } from 'react';
 
@@ -36,6 +37,7 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
   return (
     <>
       <PushBridge navigationReady={fontsReady && !authLoading && !authError} />
+      <RealtimeBridge />
       <RootContent fontsReady={fontsReady} />
     </>
   );

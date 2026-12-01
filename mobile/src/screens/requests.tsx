@@ -6,7 +6,7 @@ import {
   BookOpen, Camera, Check, CircleAlert, FileText, FolderOpen, HeartHandshake, IdCard, Plus, RefreshCw, ScanFace, Send, Trash2, UserRound,
 } from 'lucide-react-native';
 import {
-  Badge, Button, Card, Chip, EmptyState, Field, LoadingSkeleton, Notice, Page, ScreenIntro, StepProgress, TextLink, Txt, flow,
+  Badge, Button, Card, Chip, EmptyState, Field, LoadingSkeleton, Notice, Page, ScreenIntro, StepProgress, TextLink, Txt, flow, usePullRefresh,
 } from '../components';
 import { BirthDatePicker } from '../birth-date-picker';
 import {
@@ -251,6 +251,7 @@ export function RegistrationRequestScreen() {
     try { setPrograms(await getOpenPrograms(accessToken)); } catch { setProgramsError(true); }
   };
   useEffect(() => { void loadPrograms(); }, [accessToken]);
+  usePullRefresh(loadPrograms);
 
   // Prefill: a returned request, else a saved draft, else the sign-up details this app already has.
   useEffect(() => {
@@ -667,6 +668,7 @@ export function RequestsScreen() {
     finally { setLoading(false); }
   };
   useFocusEffect(React.useCallback(() => { void load(); }, [accessToken]));
+  usePullRefresh(load);
 
   const title = t('My requests', 'Akong mga request');
   if (!IS_SHARED_BACKEND || !accessToken) return <Page title={title}><Notice>{t('Requests are handled by your barangay office.', 'Ang barangay office ang modumala sa mga request.')}</Notice></Page>;

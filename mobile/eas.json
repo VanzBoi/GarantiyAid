@@ -31,7 +31,7 @@
       },
       "env": {
         "EXPO_PUBLIC_API_URL": "https://api-production-7b41.up.railway.app/api/v1/mobile",
-        "TEST_RUNTIME_VERSION": "shared-apk-2"
+        "TEST_RUNTIME_VERSION": "shared-apk-3"
       }
     },
     "shared-apk-arm64": {
@@ -42,7 +42,7 @@
       },
       "env": {
         "EXPO_PUBLIC_API_URL": "https://api-production-7b41.up.railway.app/api/v1/mobile",
-        "TEST_RUNTIME_VERSION": "shared-apk-2",
+        "TEST_RUNTIME_VERSION": "shared-apk-3",
         "ANDROID_ABIS": "arm64-v8a"
       }
     }

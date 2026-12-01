@@ -16,7 +16,7 @@ const preferencesOnBackend = fs.readFileSync(path.resolve(__dirname, '../../shar
 test('the real mobile API shares accounts, schedules, QR verification, releases, ledger history, documents, and logout with staff', {
   skip: !preferencesOnBackend && 'The staff backend has no notification preferences (mobile-notification-preferences.patch not applied).',
 }, async () => {
-  const shared = path.resolve(__dirname, '../../shared-backend');
+  const shared = process.env.SHARED_BACKEND_DIR || path.resolve(__dirname, '../../shared-backend');
   assert.ok(fs.existsSync(path.join(shared, '.env')), 'Prepare the shared-backend checkout, private .env, and migrated test database using docs/shared-backend-integration.md.');
   require(path.join(shared, 'node_modules/dotenv')).config({ path: path.join(shared, '.env'), quiet: true });
   process.env.AUTH_RATE_LIMIT_PER_15_MINUTES = '100';

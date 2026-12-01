@@ -12,7 +12,7 @@ const { tmpdir } = require('node:os');
 // Runs this app's real API client against a local checkout of the staff backend (../../shared-backend) and its own
 // disposable database, following a beneficiary from sign-up to a QR pass that the staff web app scans.
 test('a phone sign-up becomes a linked, identity-approved beneficiary whose QR pass the staff scanner accepts', async (t) => {
-  const shared = path.resolve(__dirname, '../../shared-backend');
+  const shared = process.env.SHARED_BACKEND_DIR || path.resolve(__dirname, '../../shared-backend');
   assert.ok(fs.existsSync(path.join(shared, '.env')), 'Prepare the shared-backend checkout, private .env and migrated test database first.');
   require(path.join(shared, 'node_modules/dotenv')).config({ path: path.join(shared, '.env'), quiet: true });
   assert.ok(['localhost', '127.0.0.1'].includes(new URL(process.env.DATABASE_URL).hostname), 'Use a local test database only.');

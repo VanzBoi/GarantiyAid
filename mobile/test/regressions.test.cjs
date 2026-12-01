@@ -6,6 +6,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 // Exercise the source with controlled requests and storage, without an emulator.
+const withPullRefresh = (components) => new Proxy(components, { get: (target, key) => (key === 'usePullRefresh' && !(key in target) ? () => {} : target[key]) });
 function loadSource(file, mocks, globals = {}) {
   const output = ts.transpileModule(
     fs.readFileSync(path.join(__dirname, '..', 'src', file), 'utf8'),
@@ -16,6 +17,8 @@ function loadSource(file, mocks, globals = {}) {
     ...globals,
     exports,
     require: (name) => {
+      // Pull to refresh only registers a handler; a screen rendered outside navigation has nothing to register.
+      if (name === '../components' && mocks[name]) return withPullRefresh(mocks[name]);
       // The program catalog has no imports, so screens use the real one unless a test overrides it.
       if (name === '../programs' && !(name in mocks)) return loadSource('programs.ts', {});
       if (name === './biometrics') return { BiometricSummary: 'BiometricSummary', BiometricPrivacy: 'BiometricPrivacy', BiometricConsentScreen: 'BiometricConsentScreen', BiometricEnrollmentScreen: 'BiometricEnrollmentScreen' };
@@ -27,6 +30,8 @@ function loadSource(file, mocks, globals = {}) {
       if (name === './phone-alerts') return { PhoneAlerts: 'PhoneAlerts' };
       if (name === '../barangay-picker') return { BarangayPicker: 'BarangayPicker' };
       if (name === '../birth-date-picker') return { BirthDatePicker: 'BirthDatePicker' };
+      if (name === '../build' && !(name in mocks)) return { BARCODE_SCANNER: true };
+      if (name === '../assistance' && !(name in mocks)) return loadSource('assistance.ts', {});
       assert.ok(name in mocks, `Unexpected import: ${name}`);
       // Screens may memoize callbacks or refresh on focus; tests render once, so these are no-ops.
       if (name === 'react') return { useCallback: (callback) => callback, ...mocks.react };
@@ -421,7 +426,7 @@ test('Help asks the AI assistant with the conversation and falls back to saved-r
     const source = loadSource('screens/help.tsx', {
       react: { createElement: (type, props, ...children) => ({ type, props, children }),
         useState: initial => { const index = cursor++; if (!(index in slots)) slots[index] = initial; return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }]; },
-        useRef: initial => { const index = cursor++; if (!(index in slots)) slots[index] = { current: initial }; return slots[index]; } },
+        useRef: initial => { const index = cursor++; if (!(index in slots)) slots[index] = { current: initial }; return slots[index]; }, useEffect: () => {} },
       'react-native': { ...Object.fromEntries(['View', 'Pressable', 'ScrollView', 'TextInput', 'KeyboardAvoidingView', 'ActivityIndicator'].map(name => [name, name])), StyleSheet: { create: value => value }, Platform: { OS: 'web' } },
       'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' }, 'lucide-react-native': components, '../components': components,
       '../theme': { colors: {} }, '../state': { useDemo: () => state }, '../format': {},
@@ -463,7 +468,7 @@ test('Help distinguishes unavailable, loading and confirmed empty schedules and 
     const components = new Proxy({}, { get: (_, key) => String(key) });
     const source = loadSource('screens/help.tsx', {
       react: { createElement: (type, props, ...children) => ({ type, props, children }),
-        useState: initial => { const index = cursor++; if (!(index in slots)) slots[index] = initial; return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }]; }, useRef: () => ({ current: null }) },
+        useState: initial => { const index = cursor++; if (!(index in slots)) slots[index] = initial; return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }]; }, useRef: () => ({ current: null }), useEffect: () => {} },
       'react-native': { ...Object.fromEntries(['View', 'Pressable', 'ScrollView', 'TextInput', 'KeyboardAvoidingView', 'ActivityIndicator'].map(name => [name, name])), StyleSheet: { create: value => value }, Platform: { OS: 'web' } },
       'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' }, 'lucide-react-native': components, '../components': components,
       '../theme': { colors: {} }, '../state': { useDemo: () => state }, '../format': {},
@@ -909,12 +914,17 @@ function provider(api = {}, storage = {}) {
       uploadDocument: async () => document('saved'),
       // Standalone backend: every account can read its records.
       isLinked: () => true,
+      setServerFeatures: () => {},
+      configureOfficeChatStore: () => {},
       ...api,
     },
     './session-storage': {
       getStoredToken: async () => 'restored',
       storeToken: async () => {},
       clearStoredToken: async () => {},
+      loadOfficeChats: async () => [],
+      saveOfficeChats: async () => {},
+      clearOfficeChats: async () => {},
       ...storage,
     },
   });
@@ -1304,7 +1314,7 @@ test('on the barangay office system, features it does not serve are unavailable 
   // Each of these is answered with 401 by the office system, which would otherwise end the session.
   for (const call of [
     () => source.getPushDevice('s'), () => source.getNotificationPreferences('s'),
-    () => source.askAssistant('s', [], 'en'), () => source.getAssistantMessages('s'), () => source.addSimulatedCredit('s', { amount: 1, requestId: 'r' }),
+    () => source.addSimulatedCredit('s', { amount: 1, requestId: 'r' }),
     () => source.getFaceChallenge('s', 'enroll'),
   ]) {
     await assert.rejects(call(), (error) => source.isUnavailableOnServer(error) && error.status === 404);
@@ -1325,6 +1335,78 @@ test('on the barangay office system, features it does not serve are unavailable 
     'GET /beneficiaries/me/support/thread%2F1', 'PATCH /beneficiaries/me/notifications/n1/read', 'POST /beneficiaries/me/claim-pass',
     'POST /beneficiaries/me/wallet', 'GET /beneficiaries/me/wallet/recipients/GA-1A2B3C4D', 'POST /beneficiaries/me/wallet/simulated-transfers']);
   assert.equal(source.isSharedBackendRoute('DELETE', '/beneficiaries/me'), false);
+  // Phone alerts go out only once the server lists them on the profile, and stop again at logout.
+  assert.equal(source.hasServerFeature('push_device'), false);
+  source.setServerFeatures(['notifications', 'push_device', 'realtime']);
+  assert.equal(source.hasServerFeature('realtime'), true);
+  requests.length = 0;
+  await source.getPushDevice('s');
+  assert.deepEqual(requests, ['GET /beneficiaries/me/push-device']);
+  source.setServerFeatures([]);
+  await assert.rejects(source.getPushDevice('s'), (error) => source.isUnavailableOnServer(error));
+  assert.equal(source.REALTIME_URL, 'https://office.example/mobile');
+});
+
+test('on the office system the assistant is its chatbot: one saved conversation, reopened when closed, handed to staff, with history', async () => {
+  const requests = [];
+  let sessions = 0;
+  let closeNext = false;
+  const replies = {
+    'POST /sessions': () => ({ status: 201, data: { session: { sessionId: `chat-${++sessions}`, startedAt: '2026-12-01T00:00:00Z' }, sessionToken: `token-${sessions}` } }),
+    'POST /messages': () => closeNext
+      ? (closeNext = false, { status: 409, error: { code: 'CHATBOT_SESSION_EXPIRED', message: 'Expired.' } })
+      : { status: 201, data: { botMessage: { messageText: 'Bring your QR pass.' }, session: { isEscalated: false } } },
+    'POST /escalate': () => ({ status: 200, data: { session: { sessionId: 'chat-2', status: 'ESCALATED', isEscalated: true } } }),
+    'POST /end': () => ({ status: 200, data: {} }),
+    'GET /messages': () => ({ status: 200, data: { pagination: { totalPages: 1 }, messages: [
+      { messageId: 'm1', senderType: 'USER', messageText: 'What do I bring?', createdAt: '2026-12-01T00:00:01Z' },
+      { messageId: 'm2', senderType: 'BOT', messageText: 'Bring your QR pass.', createdAt: '2026-12-01T00:00:02Z' },
+      { messageId: 'm3', senderType: 'STAFF', messageText: 'See you at the hall.', createdAt: '2026-12-01T00:00:03Z' },
+    ] } }),
+  };
+  const source = loadSource('api.ts', { 'react-native': { Platform: { OS: 'android' } } }, {
+    process: { env: { EXPO_PUBLIC_API_URL: 'https://office.example/api/v1/mobile' } }, AbortController, setTimeout, clearTimeout,
+    fetch: async (url, init) => {
+      const method = init.method ?? 'GET';
+      const route = url.replace('https://office.example/api/v1/chatbot', '');
+      requests.push({ line: `${method} ${route}`, token: init.headers['X-Chatbot-Session-Token'] ?? null, body: init.body ? JSON.parse(init.body) : null });
+      const key = `${method} ${route === '/sessions' ? '/sessions' : `/${route.split('?')[0].split('/').at(-1)}`}`;
+      const reply = replies[key]();
+      return { status: reply.status, ok: reply.status < 400, json: async () => reply.error ? { error: reply.error } : { data: reply.data } };
+    },
+  });
+  let saved = [];
+  source.configureOfficeChatStore({ load: async () => saved, save: async (chats) => { saved = chats; } });
+
+  assert.deepEqual({ ...await source.askAssistant('s', [{ role: 'assistant', text: 'Hi' }, { role: 'user', text: ' What do I bring? ' }], 'bs') },
+    { text: 'Bring your QR pass.', escalated: false });
+  assert.deepEqual(requests.map((request) => request.line), ['POST /sessions', 'POST /sessions/chat-1/messages']);
+  assert.deepEqual(requests[0].body, { language: 'ceb' });
+  assert.equal(requests[0].token, null, 'opening a conversation sends no login or token');
+  assert.deepEqual(requests[1], { line: 'POST /sessions/chat-1/messages', token: 'token-1', body: { messageText: 'What do I bring?' } });
+  assert.equal(JSON.stringify(requests).includes('Bearer'), false, 'the login token never goes to the chatbot');
+
+  // The same conversation continues; an expired one is replaced once and the question is asked there.
+  requests.length = 0;
+  closeNext = true;
+  await source.askAssistant('s', [{ role: 'user', text: 'And then?' }], 'en');
+  assert.deepEqual(requests.map((request) => request.line), ['POST /sessions/chat-1/messages', 'POST /sessions', 'POST /sessions/chat-2/messages']);
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.map((chat) => chat.sessionId))), ['chat-1', 'chat-2']);
+
+  requests.length = 0;
+  assert.equal((await source.escalateOfficeChat('en')).isEscalated, true);
+  assert.deepEqual(requests.map((request) => [request.line, request.token, request.body]), [['POST /sessions/chat-2/escalate', 'token-2', { reason: 'HUMAN_REQUESTED' }]]);
+
+  // History lists every saved conversation, with staff replies, in time order; nothing is sent to save it again.
+  const history = await source.getAssistantMessages('s');
+  assert.deepEqual(JSON.parse(JSON.stringify(history.map((message) => message.role).slice(0, 3))), ['user', 'assistant', 'staff']);
+  assert.equal(history.length, 6);
+  await source.saveAssistantMessages('s', [{ role: 'user', text: 'x' }]);
+
+  requests.length = 0;
+  await source.clearAssistantMessages('s');
+  assert.equal(saved.length, 0);
+  assert.deepEqual(requests.map((request) => request.line).sort(), ['POST /sessions/chat-1/end', 'POST /sessions/chat-2/end']);
 });
 
 test('a pre-upload document list cannot hide a confirmed upload', async () => {
@@ -1598,7 +1680,7 @@ test('wallet distinguishes physical release evidence, pending verification, miss
     const result = content();
     for (const value of ['Saved food package', '1 pack', 'SAVED-RECEIPT-001', '−₱1,000.00']) assert.ok(result.includes(value));
     assert.ok(result.includes(language === 'en' ? 'Released' : 'Nahatag'));
-    assert.ok(result.includes(language === 'en' ? 'No wallet account yet' : 'Wala pay wallet account'));
+    assert.ok(result.includes(language === 'en' ? 'No credit posted yet' : 'Wala pay narekord nga credit'));
     assert.ok(result.includes(language === 'en' ? 'Staff are reviewing' : 'Gisusi pa sa staff'));
     assert.ok(result.includes(language === 'en' ? 'Assistance reversal' : 'Pagbalik sa narekord'));
   }
@@ -1609,7 +1691,7 @@ test('wallet distinguishes physical release evidence, pending verification, miss
   assert.ok(content().includes('Verified · awaiting release'));
   state.wallet.wallet = { balance: 0 };
   assert.ok(content().includes('₱0.00'));
-  assert.ok(!content().includes('No wallet account yet'));
+  assert.ok(!content().includes('No credit posted yet'));
 });
 
 test('notification screens render saved records, translations, and honest loading/error/empty states', () => {
@@ -1627,7 +1709,7 @@ test('notification screens render saved records, translations, and honest loadin
     react, 'react-native': { StyleSheet: { create: (styles) => styles } },
     'expo-router': { useLocalSearchParams: () => params },
     'lucide-react-native': components, '../components': components,
-    '../state': { useDemo: () => state, peso: String }, '../api': { isLinked: () => true },
+    '../state': { useDemo: () => state, peso: String }, '../api': { isLinked: () => true, hasServerFeature: () => true },
     '../format': { formatDateTime: (value) => value }, '../theme': { colors: {}, fonts: {} },
   };
   const source = loadSource('screens/details.tsx', {

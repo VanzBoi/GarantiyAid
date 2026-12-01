@@ -1,0 +1,1519 @@
+diff --git a/.env.example b/.env.example
+index 17633f7..bdb2888 100644
+--- a/.env.example
++++ b/.env.example
+@@ -120,3 +120,9 @@ MOBILE_SMS_PROVIDER=AUTO
+ SMSGATE_USERNAME=
+ SMSGATE_PASSWORD=
+ SMSGATE_DEVICE_ID=
++
++# Beneficiary phone alerts through the Expo push service (FCM on Android). DISABLED keeps the in-app inbox only.
++# EXPO needs MOBILE_AUTH_SECRET and FIELD_ENCRYPTION_KEY (device tokens are stored encrypted).
++# The access token is optional; set it only if "enhanced push security" is on for the Expo project.
++MOBILE_PUSH_MODE=DISABLED
++MOBILE_PUSH_EXPO_ACCESS_TOKEN=
+diff --git a/prisma/migrations/20261202010000_mobile_push_devices/migration.sql b/prisma/migrations/20261202010000_mobile_push_devices/migration.sql
+new file mode 100644
+index 0000000..e6b802e
+--- /dev/null
++++ b/prisma/migrations/20261202010000_mobile_push_devices/migration.sql
+@@ -0,0 +1,79 @@
++-- Additive: per-session Android push opt-in and a post-commit delivery outbox for beneficiary notices. Existing rows are unchanged.
++-- CreateTable
++CREATE TABLE "beneficiary_mobile_push_devices" (
++    "device_id" UUID NOT NULL,
++    "registration_id" UUID NOT NULL,
++    "account_id" UUID NOT NULL,
++    "session_id" UUID NOT NULL,
++    "token_hash" CHAR(64) NOT NULL,
++    "token_ciphertext" TEXT NOT NULL,
++    "platform" VARCHAR(10) NOT NULL,
++    "language" VARCHAR(2) NOT NULL DEFAULT 'en',
++    "disabled_at" TIMESTAMPTZ(6),
++    "disabled_reason" VARCHAR(40),
++    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
++    "updated_at" TIMESTAMPTZ(6) NOT NULL,
++
++    CONSTRAINT "beneficiary_mobile_push_devices_pkey" PRIMARY KEY ("device_id")
++);
++
++-- CreateTable
++CREATE TABLE "beneficiary_mobile_push_deliveries" (
++    "delivery_id" UUID NOT NULL,
++    "notification_id" UUID NOT NULL,
++    "device_id" UUID NOT NULL,
++    "status" VARCHAR(20) NOT NULL DEFAULT 'PENDING',
++    "attempt_count" INTEGER NOT NULL DEFAULT 0,
++    "next_attempt_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
++    "processing_token" UUID,
++    "processing_started_at" TIMESTAMPTZ(6),
++    "ticket_id" VARCHAR(100),
++    "receipt_check_after" TIMESTAMPTZ(6),
++    "receipt_status" VARCHAR(20),
++    "last_error_code" VARCHAR(50),
++    "sent_at" TIMESTAMPTZ(6),
++    "sent_registration_id" UUID,
++    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
++    "updated_at" TIMESTAMPTZ(6) NOT NULL,
++
++    CONSTRAINT "beneficiary_mobile_push_deliveries_pkey" PRIMARY KEY ("delivery_id")
++);
++
++-- CreateIndex
++CREATE UNIQUE INDEX "beneficiary_mobile_push_devices_session_id_key" ON "beneficiary_mobile_push_devices"("session_id");
++
++-- CreateIndex
++CREATE UNIQUE INDEX "beneficiary_mobile_push_devices_token_hash_key" ON "beneficiary_mobile_push_devices"("token_hash");
++
++-- CreateIndex
++CREATE INDEX "beneficiary_mobile_push_devices_account_id_idx" ON "beneficiary_mobile_push_devices"("account_id");
++
++-- CreateIndex
++CREATE INDEX "beneficiary_mobile_push_deliveries_status_next_attempt_at_idx" ON "beneficiary_mobile_push_deliveries"("status", "next_attempt_at");
++
++-- CreateIndex
++CREATE INDEX "beneficiary_mobile_push_deliveries_status_receipt_check_aft_idx" ON "beneficiary_mobile_push_deliveries"("status", "receipt_check_after");
++
++-- CreateIndex
++CREATE UNIQUE INDEX "beneficiary_mobile_push_deliveries_notification_id_device_i_key" ON "beneficiary_mobile_push_deliveries"("notification_id", "device_id");
++
++-- AddForeignKey
++ALTER TABLE "beneficiary_mobile_push_devices" ADD CONSTRAINT "beneficiary_mobile_push_devices_account_id_fkey" FOREIGN KEY ("account_id") REFERENCES "beneficiary_mobile_accounts"("account_id") ON DELETE CASCADE ON UPDATE CASCADE;
++
++-- AddForeignKey
++ALTER TABLE "beneficiary_mobile_push_devices" ADD CONSTRAINT "beneficiary_mobile_push_devices_session_id_fkey" FOREIGN KEY ("session_id") REFERENCES "beneficiary_mobile_sessions"("session_id") ON DELETE CASCADE ON UPDATE CASCADE;
++
++-- AddForeignKey
++ALTER TABLE "beneficiary_mobile_push_deliveries" ADD CONSTRAINT "beneficiary_mobile_push_deliveries_notification_id_fkey" FOREIGN KEY ("notification_id") REFERENCES "notifications"("notification_id") ON DELETE CASCADE ON UPDATE CASCADE;
++
++-- AddForeignKey
++ALTER TABLE "beneficiary_mobile_push_deliveries" ADD CONSTRAINT "beneficiary_mobile_push_deliveries_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "beneficiary_mobile_push_devices"("device_id") ON DELETE CASCADE ON UPDATE CASCADE;
++
++
++-- Reject values the dispatcher does not understand.
++ALTER TABLE "beneficiary_mobile_push_devices"
++  ADD CONSTRAINT "beneficiary_mobile_push_devices_platform_check" CHECK ("platform" IN ('android')),
++  ADD CONSTRAINT "beneficiary_mobile_push_devices_language_check" CHECK ("language" IN ('en', 'bs'));
++ALTER TABLE "beneficiary_mobile_push_deliveries"
++  ADD CONSTRAINT "beneficiary_mobile_push_deliveries_status_check" CHECK ("status" IN ('PENDING', 'SENT', 'FAILED', 'CANCELLED')),
++  ADD CONSTRAINT "beneficiary_mobile_push_deliveries_attempt_check" CHECK ("attempt_count" >= 0);
+diff --git a/prisma/schema.prisma b/prisma/schema.prisma
+index 124b714..f4a6abf 100644
+--- a/prisma/schema.prisma
++++ b/prisma/schema.prisma
+@@ -535,6 +535,7 @@ model BeneficiaryMobileAccount {
+   link MobileBeneficiaryAccount? @relation(fields: [linkId], references: [accountId], onDelete: Restrict)
+   challenges  BeneficiaryMobileOtp[]
+   sessions    BeneficiaryMobileSession[]
++  pushDevices BeneficiaryMobilePushDevice[]
+ 
+   @@map("beneficiary_mobile_accounts")
+ }
+@@ -567,11 +568,64 @@ model BeneficiaryMobileSession {
+   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+ 
+   account    BeneficiaryMobileAccount     @relation(fields: [accountId], references: [accountId], onDelete: Cascade)
++  pushDevice BeneficiaryMobilePushDevice?
+ 
+   @@index([accountId, expiresAt])
+   @@map("beneficiary_mobile_sessions")
+ }
+ 
++// Remote push is a separate per-device opt-in bound to the signed-in session that registered it.
++// The provider token is stored encrypted; its keyed hash enforces one owner per physical device.
++model BeneficiaryMobilePushDevice {
++  deviceId        String    @id @default(uuid()) @map("device_id") @db.Uuid
++  registrationId  String    @default(uuid()) @map("registration_id") @db.Uuid
++  accountId       String    @map("account_id") @db.Uuid
++  sessionId       String    @unique @map("session_id") @db.Uuid
++  tokenHash       String    @unique @map("token_hash") @db.Char(64)
++  tokenCiphertext String    @map("token_ciphertext") @db.Text
++  platform        String    @db.VarChar(10)
++  language        String    @default("en") @db.VarChar(2)
++  disabledAt      DateTime? @map("disabled_at") @db.Timestamptz(6)
++  disabledReason  String?   @map("disabled_reason") @db.VarChar(40)
++  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
++  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
++
++  account    BeneficiaryMobileAccount        @relation(fields: [accountId], references: [accountId], onDelete: Cascade)
++  session    BeneficiaryMobileSession        @relation(fields: [sessionId], references: [sessionId], onDelete: Cascade)
++  deliveries BeneficiaryMobilePushDelivery[]
++
++  @@index([accountId])
++  @@map("beneficiary_mobile_push_devices")
++}
++
++// Outbox rows are written after the staff action commits and sent by the dispatcher.
++model BeneficiaryMobilePushDelivery {
++  deliveryId          String    @id @default(uuid()) @map("delivery_id") @db.Uuid
++  notificationId      String    @map("notification_id") @db.Uuid
++  deviceId            String    @map("device_id") @db.Uuid
++  status              String    @default("PENDING") @db.VarChar(20)
++  attemptCount        Int       @default(0) @map("attempt_count")
++  nextAttemptAt       DateTime  @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
++  processingToken     String?   @map("processing_token") @db.Uuid
++  processingStartedAt DateTime? @map("processing_started_at") @db.Timestamptz(6)
++  ticketId            String?   @map("ticket_id") @db.VarChar(100)
++  receiptCheckAfter   DateTime? @map("receipt_check_after") @db.Timestamptz(6)
++  receiptStatus       String?   @map("receipt_status") @db.VarChar(20)
++  lastErrorCode       String?   @map("last_error_code") @db.VarChar(50)
++  sentAt              DateTime? @map("sent_at") @db.Timestamptz(6)
++  sentRegistrationId  String?   @map("sent_registration_id") @db.Uuid
++  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
++  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
++
++  notification Notification                @relation(fields: [notificationId], references: [notificationId], onDelete: Cascade)
++  device       BeneficiaryMobilePushDevice @relation(fields: [deviceId], references: [deviceId], onDelete: Cascade)
++
++  @@unique([notificationId, deviceId])
++  @@index([status, nextAttemptAt])
++  @@index([status, receiptCheckAfter])
++  @@map("beneficiary_mobile_push_deliveries")
++}
++
+ model MobileBeneficiaryAccount {
+   intakes MobileIntake[]
+   phoneLogin BeneficiaryMobileAccount?
+@@ -1199,6 +1253,7 @@ model Notification {
+   schedule     Schedule?     @relation(fields: [scheduleId], references: [scheduleId], onDelete: SetNull)
+   distribution Distribution? @relation(fields: [distributionId], references: [distributionId], onDelete: SetNull)
+   initiatedBy  User?         @relation("NotificationInitiator", fields: [initiatedById], references: [userId], onDelete: SetNull)
++  pushDeliveries BeneficiaryMobilePushDelivery[]
+ 
+   @@index([beneficiaryId, createdAt])
+   @@index([scheduleId, createdAt])
+diff --git a/src/config/env.js b/src/config/env.js
+index 10e4d51..c97fc8e 100644
+--- a/src/config/env.js
++++ b/src/config/env.js
+@@ -38,6 +38,10 @@ const environmentSchema = z.object({
+   SMSGATE_DEVICE_ID: optionalTrimmedString,
+   MOBILE_SMS_SENDER_NAME: optionalTrimmedString.pipe(z.string().max(11).optional()),
+   MOBILE_SMS_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(10_000).default(8_000),
++  MOBILE_PUSH_MODE: z.enum(["DISABLED", "EXPO"]).default("DISABLED"),
++  MOBILE_PUSH_EXPO_ACCESS_TOKEN: optionalTrimmedString,
++  MOBILE_PUSH_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(30_000).default(10_000),
++  MOBILE_PUSH_DISPATCH_INTERVAL_MS: z.coerce.number().int().min(1_000).max(60_000).default(3_000),
+   MOBILE_AUTH_PUBLIC_KEY: optionalTrimmedString,
+   MOBILE_AUTH_ISSUER: z.string().trim().min(3).max(200).default("garantiyaid-mobile"),
+   MOBILE_AUTH_AUDIENCE: z.string().trim().min(3).max(100).default("garantiyaid-beneficiary-api"),
+@@ -125,6 +129,10 @@ const environmentSchema = z.object({
+     }
+   }
+ 
++  if (value.MOBILE_PUSH_MODE === "EXPO" && (!value.MOBILE_AUTH_SECRET || !value.FIELD_ENCRYPTION_KEY)) {
++    context.addIssue({ code: "custom", path: ["MOBILE_PUSH_MODE"], message: "Expo push requires MOBILE_AUTH_SECRET and FIELD_ENCRYPTION_KEY to protect device tokens." });
++  }
++
+   if (value.MOBILE_SMS_PROVIDER === "SMSGATE") {
+     for (const name of ["SMSGATE_USERNAME", "SMSGATE_PASSWORD", "SMSGATE_DEVICE_ID"]) {
+       if (!value[name] || /\s/.test(value[name])) {
+@@ -274,6 +282,10 @@ export const env = {
+   smsGateDeviceId: parsedEnvironment.data.SMSGATE_DEVICE_ID,
+   mobileSmsSenderName: parsedEnvironment.data.MOBILE_SMS_SENDER_NAME,
+   mobileSmsTimeoutMs: parsedEnvironment.data.MOBILE_SMS_TIMEOUT_MS,
++  mobilePushMode: parsedEnvironment.data.MOBILE_PUSH_MODE,
++  mobilePushExpoAccessToken: parsedEnvironment.data.MOBILE_PUSH_EXPO_ACCESS_TOKEN,
++  mobilePushTimeoutMs: parsedEnvironment.data.MOBILE_PUSH_TIMEOUT_MS,
++  mobilePushDispatchIntervalMs: parsedEnvironment.data.MOBILE_PUSH_DISPATCH_INTERVAL_MS,
+   mobileAuthPublicKey: parsedEnvironment.data.MOBILE_AUTH_PUBLIC_KEY?.replaceAll("\\n", "\n"),
+   mobileAuthIssuer: parsedEnvironment.data.MOBILE_AUTH_ISSUER,
+   mobileAuthAudience: parsedEnvironment.data.MOBILE_AUTH_AUDIENCE,
+diff --git a/src/modules/enrollments/enrollment.controller.js b/src/modules/enrollments/enrollment.controller.js
+index 2682298..dfaf177 100644
+--- a/src/modules/enrollments/enrollment.controller.js
++++ b/src/modules/enrollments/enrollment.controller.js
+@@ -1,4 +1,5 @@
+ import prisma from "../../lib/prisma.js";
++import { notifyBeneficiaries } from "../mobile/mobileUpdates.service.js";
+ import { asyncHandler } from "../../utils/asyncHandler.js";
+ import { AppError } from "../../utils/AppError.js";
+ import { clientIpAddress } from "../../utils/clientIp.js";
+@@ -233,10 +234,19 @@ async function reviewEnrollment(req, res, {
+     where: { enrollmentId },
+     select: enrollmentSelect,
+   });
++  await notifyEnrollmentDecision(enrollment);
+ 
+   res.status(200).json({ success: true, data: { enrollment } });
+ }
+ 
++// The beneficiary's app hears of each review step once.
++function notifyEnrollmentDecision(enrollment) {
++  return notifyBeneficiaries([{
++    beneficiaryId: enrollment.beneficiaryId, type: `ENROLLMENT_${enrollment.status}`,
++    key: `ENROLLMENT_${enrollment.status}:${enrollment.enrollmentId}:${new Date(enrollment.reviewedAt ?? Date.now()).toISOString()}`,
++  }]);
++}
++
+ export const startEnrollmentReview = asyncHandler((req, res) => reviewEnrollment(req, res, {
+   allowedStatuses: ["PENDING"],
+   nextStatus: "FOR_VALIDATION",
+@@ -348,6 +358,7 @@ export const approveEnrollment = asyncHandler(async (req, res) => {
+     where: { enrollmentId },
+     select: enrollmentSelect,
+   });
++  await notifyEnrollmentDecision(enrollment);
+   res.status(200).json({
+     success: true,
+     data: { enrollment: enrollmentWithEligibility(enrollment) },
+diff --git a/src/modules/mobile/mobile.routes.js b/src/modules/mobile/mobile.routes.js
+index 90fa353..fa8242f 100644
+--- a/src/modules/mobile/mobile.routes.js
++++ b/src/modules/mobile/mobile.routes.js
+@@ -18,7 +18,10 @@ import { mobileWalletRecipientParamsSchema, mobileWalletTransferSchema } from ".
+ import { getMobileBiometrics, giveMobileBiometricConsent, revokeMobileBiometricConsent } from "./mobileBiometrics.service.js";
+ import { mobileBiometricConsentSchema, mobileBiometricConsentParamsSchema } from "./mobile.schemas.js";
+ import { getMobileNotifications, readMobileNotification } from "./mobileNotifications.service.js";
+-import { mobileNotificationParamsSchema } from "./mobile.schemas.js";
++import { mobileNotificationParamsSchema, mobilePushDeviceSchema } from "./mobile.schemas.js";
++import { getMobilePushDevice, registerMobilePushDevice, removeMobilePushDevice } from "./mobilePush.service.js";
++import { notifyBeneficiaries } from "./mobileUpdates.service.js";
++import { closeMobileSessionSockets } from "../../realtime/socket.js";
+ import { mobileAuthenticationRateLimiter } from "../../middleware/rateLimit.js";
+ import { mobileOtpRequestSchema, mobileOtpVerificationSchema, mobileProfileSchema, mobileRegistrationSchema } from "./mobile.schemas.js";
+ import { authenticateMobile, logoutMobile, mobileProfile, registerMobile, requestMobileOtp, updateMobileProfile, verifyMobileOtp } from "./mobile.service.js";
+@@ -81,6 +84,16 @@ mobileRoutes.get("/beneficiaries/me/document-requirements", validateQuery(mobile
+ mobileRoutes.put("/beneficiaries/me/password", mobileAuthenticationRateLimiter, validateBody(mobilePasswordChangeSchema), asyncHandler(async (req, res) => {
+   res.json({ success: true, data: await setMobilePassword(req.mobileSession, req.validatedBody) });
+ }));
++// Phone alerts are registered for the current session only, before or after the link; the token is never returned.
++mobileRoutes.get("/beneficiaries/me/push-device", asyncHandler(async (req, res) => {
++  res.json({ success: true, data: await getMobilePushDevice(req.mobileSession) });
++}));
++mobileRoutes.put("/beneficiaries/me/push-device", mobileAuthenticationRateLimiter, validateBody(mobilePushDeviceSchema), asyncHandler(async (req, res) => {
++  res.json({ success: true, data: await registerMobilePushDevice(req.mobileSession, req.validatedBody) });
++}));
++mobileRoutes.delete("/beneficiaries/me/push-device", asyncHandler(async (req, res) => {
++  res.json({ success: true, data: await removeMobilePushDevice(req.mobileSession) });
++}));
+ mobileRoutes.use("/beneficiaries/me", (req, res, next) => {
+   if (req.method === "PATCH" && req.path === "/") return next();
+   if (!req.mobileSession.account.beneficiaryId) return res.status(409).json({ success: false, error: { code: "LINK_REQUIRED", message: "Your barangay must link your account to its beneficiary record first." } });
+@@ -115,6 +128,10 @@ mobileRoutes.get("/beneficiaries/me/wallet/recipients/:walletNumber", mobileAuth
+ }));
+ mobileRoutes.post("/beneficiaries/me/wallet/simulated-transfers", mobileAuthenticationRateLimiter, validateBody(mobileWalletTransferSchema), asyncHandler(async (req, res) => {
+   const result = await sendMobileTransfer(req.mobileSession, req.validatedBody);
++  if (!result.replayed) {
++    await notifyBeneficiaries([{ beneficiaryId: result.recipientBeneficiaryId, type: "TRANSFER_RECEIVED_SIMULATED",
++      key: `TRANSFER_RECEIVED_SIMULATED:${result.transaction.transferGroupId}` }]);
++  }
+   res.status(result.replayed ? 200 : 201).set("Cache-Control", "private, no-store").json({ success: true, data: {
+     transaction: mobileTransferEntry(result.transaction, result.counterpartyWalletNumber), wallet: mobileWalletSummary(result.wallet),
+   } });
+@@ -158,6 +175,7 @@ mobileRoutes.patch("/beneficiaries/me", validateBody(mobileProfileSchema), async
+ }));
+ mobileRoutes.post("/auth/logout", asyncHandler(async (req, res) => {
+   await logoutMobile(req.mobileSession);
++  closeMobileSessionSockets(req.mobileSession.sessionId);
+   res.sendStatus(204);
+ }));
+ 
+diff --git a/src/modules/mobile/mobile.service.js b/src/modules/mobile/mobile.service.js
+index 907a051..4d08bbc 100644
+--- a/src/modules/mobile/mobile.service.js
++++ b/src/modules/mobile/mobile.service.js
+@@ -21,9 +21,13 @@ export function hashMobileSecret(value) {
+   return createHmac("sha256", env.mobileAuthSecret).update(value).digest("hex");
+ }
+ 
++// What this server offers the app beyond the basic routes, so older and newer servers both work with one app.
++export const MOBILE_SERVER_FEATURES = Object.freeze(["notifications", "push_device", "realtime"]);
++
+ export function mobileProfile(account) {
+   const person = account.link?.beneficiary ?? account.registration;
+   return {
++    serverFeatures: MOBILE_SERVER_FEATURES,
+     id: person.beneficiaryId ?? account.accountId,
+     firstName: person.firstName, middleName: person.middleName, lastName: person.lastName,
+     birthDate: new Date(person.birthDate).toISOString().slice(0, 10),
+@@ -250,6 +254,8 @@ export async function logoutMobile(session) {
+   await prisma.$transaction(async (tx) => {
+     const account = await lockedAccount(tx, session.accountId);
+     await tx.beneficiaryMobileSession.update({ where: { sessionId: session.sessionId }, data: { revokedAt: new Date() } });
++    // Signing out stops phone alerts for this session in the same commit (pending alerts cascade).
++    await tx.beneficiaryMobilePushDevice.deleteMany({ where: { sessionId: session.sessionId } });
+     await audit(tx, account, "MOBILE_SESSION_REVOKED");
+   });
+ }
+diff --git a/src/modules/mobile/mobileNotifications.service.js b/src/modules/mobile/mobileNotifications.service.js
+index 4b0c0a1..7234fb7 100644
+--- a/src/modules/mobile/mobileNotifications.service.js
++++ b/src/modules/mobile/mobileNotifications.service.js
+@@ -9,10 +9,20 @@ const events = {
+   CLAIM_VERIFIED: ["claim", "Claim identity verified", "Napamatud-an ang identidad sa claim", "Staff completed your claim verification. Release is recorded separately. Check Wallet for the current status.", "Nakompleto sa staff ang pag-verify sa imong claim. Gilain og rekord ang paghatag sa ayuda. Susihon ang Wallet alang sa kasamtangang kahimtang."],
+   ASSISTANCE_RELEASED: ["claim", "Assistance release recorded", "Narekord ang paghatag sa ayuda", "Staff recorded a physical assistance handover. Open Wallet to check the package, release time and available receipt number.", "Girekord sa staff ang paghatag sa pisikal nga ayuda. Ablihi ang Wallet aron makita ang pakete, oras sa paghatag ug anaa nga numero sa resibo."],
+   BENEFIT_CREDITED_SIMULATED: ["claim", "Simulated benefit credit recorded", "Narekord ang simulated benefit credit", "A prototype benefit credit was recorded. No real funds moved. Open Wallet for the ledger entry.", "Narekord ang prototype benefit credit. Walay tinuod nga kuwarta nga gibalhin. Ablihi ang Wallet alang sa rekord."],
++  SCHEDULE_CHANGED: ["schedule", "Claiming schedule changed", "Nausab ang iskedyul sa pag-claim", "Staff changed your claiming schedule. Open Home to check the new date, time, venue and queue number.", "Giusab sa staff ang imong iskedyul sa pag-claim. Ablihi ang Home aron makita ang bag-ong petsa, oras, lugar ug numero sa pila."],
++  SCHEDULE_CANCELLED: ["schedule", "Claiming schedule cancelled", "Gikansela ang iskedyul sa pag-claim", "Staff cancelled one of your claiming schedules. Open Home to check your current schedule.", "Gikansela sa staff ang usa sa imong iskedyul sa pag-claim. Ablihi ang Home aron makita ang imong kasamtangang iskedyul."],
++  TRANSFER_RECEIVED_SIMULATED: ["claim", "Simulated transfer received", "Nakadawat og simulated transfer", "Another beneficiary sent you a simulated wallet transfer. No real funds moved. Open Wallet for the ledger entry.", "Ang laing benepisyaryo nagpadala kanimo og simulated wallet transfer. Walay tinuod nga kuwarta nga gibalhin. Ablihi ang Wallet alang sa rekord."],
+   BENEFIT_REVERSED_SIMULATED: ["claim", "Simulated benefit credit reversed", "Gibali ang simulated benefit credit", "Staff reversed a prototype benefit credit. No real funds moved. Open Wallet for the updated ledger.", "Gibali sa staff ang prototype benefit credit. Walay tinuod nga kuwarta nga gibalhin. Ablihi ang Wallet alang sa bag-ong rekord."],
+   SIMULATED_PAYOUT_COMPLETED: ["claim", "Simulated GCash payout completed", "Kompleto ang simulated GCash payout"],
+ };
+ 
++/** The stored text of an in-app notice, or null for a type the app does not list. */
++export function mobileNotificationMessage(notificationType) {
++  const event = events[notificationType];
++  // Some notices (a completed payout) are written with their own text by the module that saves them.
++  return event?.[3] ? { message: event[3], messageBs: event[4] } : null;
++}
++
+ function visibleWhere(session, now = new Date()) {
+   const beneficiaryId = session.account.beneficiaryId;
+   return { beneficiaryId, channel: "IN_APP", status: { in: ["SENT", "READ"] }, sentAt: { lte: now },
+diff --git a/src/modules/mobile/mobilePush.dispatcher.js b/src/modules/mobile/mobilePush.dispatcher.js
+new file mode 100644
+index 0000000..e7caf0f
+--- /dev/null
++++ b/src/modules/mobile/mobilePush.dispatcher.js
+@@ -0,0 +1,230 @@
++import { randomUUID } from "node:crypto";
++import prisma from "../../lib/prisma.js";
++import { env } from "../../config/env.js";
++import { MOBILE_PUSH_CHANNEL_ID, decryptPushToken, mobilePushConfigured } from "./mobilePush.service.js";
++import { EXPO_MAX_MESSAGES, EXPO_MAX_RECEIPTS, PushProviderError, getExpoPushReceipts, sendExpoPushMessages } from "./mobilePush.expo.js";
++
++export const MOBILE_PUSH_MAX_ATTEMPTS = 3;
++const LEASE_MS = 2 * 60_000;
++const RETRY_BASE_MS = 30_000;
++const RECEIPT_DELAY_MS = 15 * 60_000;
++const RECEIPT_RETENTION_MS = 24 * 60 * 60_000;
++const ALERT_MAX_AGE_MS = 24 * 60 * 60_000;
++const HISTORY_RETENTION_MS = 30 * 24 * 60 * 60_000;
++const retryAt = (attemptCount, now) => new Date(now.getTime() + RETRY_BASE_MS * 2 ** (attemptCount - 1));
++
++// Lock-screen text is generic: no names, programs, amounts, places or staff notes.
++const copy = {
++  en: { title: "GarantiyAid", body: "You have a new account update. Open the app to view it." },
++  bs: { title: "GarantiyAid", body: "Naa kay bag-ong update sa imong account. Ablihi ang app aron makita kini." },
++};
++
++export function mobilePushMessage(token, notificationId, language) {
++  const text = copy[language] ?? copy.en;
++  return {
++    to: token, title: text.title, body: text.body,
++    data: { kind: "garantiyaid.notification", notificationId },
++    channelId: MOBILE_PUSH_CHANNEL_ID, priority: "high", ttl: 24 * 60 * 60,
++  };
++}
++
++function blockReason(row, now) {
++  const { device, notification } = row;
++  if (device.disabledAt) return "DEVICE_DISABLED";
++  const session = device.session;
++  if (session.revokedAt || session.expiresAt <= now || session.authMode !== env.mobileAuthMode) return "SESSION_INACTIVE";
++  const link = device.account.link;
++  if (!device.account.verifiedAt || link?.status !== "LINKED" || link.beneficiary?.status !== "ACTIVE") return "ACCOUNT_INACTIVE";
++  if (notification.beneficiaryId !== link.beneficiaryId) return "OWNER_CHANGED";
++  if (notification.channel !== "IN_APP" || !["SENT", "READ"].includes(notification.status)) return "NOTIFICATION_UNAVAILABLE";
++  if (notification.readAt) return "ALREADY_READ";
++  if (row.createdAt.getTime() < now.getTime() - ALERT_MAX_AGE_MS) return "ALERT_EXPIRED";
++  return null;
++}
++
++async function finish(database, deliveryId, processingToken, data) {
++  await database.beneficiaryMobilePushDelivery.updateMany({
++    where: { deliveryId, processingToken },
++    data: { ...data, processingToken: null, processingStartedAt: null },
++  });
++}
++
++async function disableDevice(database, deviceId, registrationId, reason, now) {
++  // Older pre-migration sends have no registration snapshot; they cannot invalidate a current token.
++  if (!registrationId) return false;
++  const changed = await database.beneficiaryMobilePushDevice.updateMany({
++    where: { deviceId, registrationId, disabledAt: null }, data: { disabledAt: now, disabledReason: reason },
++  });
++  if (!changed.count) return false;
++  await database.beneficiaryMobilePushDelivery.updateMany({
++    where: { deviceId, status: "PENDING", processingToken: null, device: { registrationId, disabledAt: { not: null } } },
++    data: { status: "CANCELLED", lastErrorCode: reason },
++  });
++  return true;
++}
++
++// One claimed batch: send outside any database transaction, then record each result only if
++// this dispatcher still owns the row. At-most-once: rows whose outcome is unknown are not resent.
++export async function dispatchMobilePushes({ database = prisma, sender = sendExpoPushMessages, now = new Date(), limit = EXPO_MAX_MESSAGES } = {}) {
++  const outcome = { claimed: 0, sent: 0, cancelled: 0, failed: 0, retrying: 0 };
++  if (!mobilePushConfigured()) return outcome;
++  const processingToken = randomUUID();
++  const claimed = await database.$queryRaw`
++    UPDATE "beneficiary_mobile_push_deliveries"
++       SET "processing_token" = ${processingToken}::uuid, "processing_started_at" = ${now},
++           "attempt_count" = "attempt_count" + 1, "updated_at" = ${now}
++     WHERE "delivery_id" IN (
++       SELECT "delivery_id" FROM "beneficiary_mobile_push_deliveries"
++        WHERE "status" = 'PENDING' AND "processing_token" IS NULL AND "next_attempt_at" <= ${now}
++          AND "attempt_count" < ${MOBILE_PUSH_MAX_ATTEMPTS}
++        ORDER BY "next_attempt_at", "created_at"
++        LIMIT ${Math.min(limit, EXPO_MAX_MESSAGES)}
++        FOR UPDATE SKIP LOCKED)
++    RETURNING "delivery_id"`;
++  outcome.claimed = claimed.length;
++  if (!claimed.length) return outcome;
++  const rows = await database.beneficiaryMobilePushDelivery.findMany({
++    where: { processingToken },
++    select: {
++      deliveryId: true, notificationId: true, attemptCount: true, createdAt: true,
++      notification: { select: { beneficiaryId: true, notificationType: true, channel: true, status: true, readAt: true } },
++      device: { select: {
++        deviceId: true, registrationId: true, tokenCiphertext: true, language: true, disabledAt: true,
++        session: { select: { revokedAt: true, expiresAt: true, authMode: true } },
++        account: { select: { verifiedAt: true,
++          link: { select: { status: true, beneficiaryId: true, beneficiary: { select: { status: true } } } } } },
++      } },
++    },
++  });
++  const ready = [];
++  for (const row of rows) {
++    const reason = blockReason(row, now);
++    if (reason) {
++      await finish(database, row.deliveryId, processingToken, { status: "CANCELLED", lastErrorCode: reason });
++      outcome.cancelled += 1;
++      continue;
++    }
++    let token;
++    try { token = decryptPushToken(row.device.tokenCiphertext, row.device.deviceId); } catch { token = null; }
++    if (!token) {
++      await finish(database, row.deliveryId, processingToken, { status: "CANCELLED", lastErrorCode: "TOKEN_UNREADABLE" });
++      await disableDevice(database, row.device.deviceId, row.device.registrationId, "TOKEN_UNREADABLE", now);
++      outcome.cancelled += 1;
++      continue;
++    }
++    ready.push({ row, message: mobilePushMessage(token, row.notificationId, row.device.language) });
++  }
++  if (!ready.length) return outcome;
++
++  let tickets;
++  try {
++    tickets = await sender(ready.map((item) => item.message));
++  } catch (error) {
++    const code = error instanceof PushProviderError ? error.code : "PUSH_PROVIDER_ERROR";
++    const retryable = error instanceof PushProviderError && error.retryable;
++    for (const { row } of ready) {
++      if (retryable && row.attemptCount < MOBILE_PUSH_MAX_ATTEMPTS) {
++        await finish(database, row.deliveryId, processingToken, {
++          lastErrorCode: code, nextAttemptAt: retryAt(row.attemptCount, now),
++        });
++        outcome.retrying += 1;
++      } else {
++        await finish(database, row.deliveryId, processingToken, { status: "FAILED", lastErrorCode: code });
++        outcome.failed += 1;
++      }
++    }
++    return outcome;
++  }
++
++  for (const [index, { row }] of ready.entries()) {
++    const ticket = tickets[index];
++    if (ticket.ok) {
++      await finish(database, row.deliveryId, processingToken, {
++        status: "SENT", sentAt: now, ticketId: ticket.ticketId, lastErrorCode: null, sentRegistrationId: row.device.registrationId,
++        receiptCheckAfter: new Date(now.getTime() + RECEIPT_DELAY_MS),
++      });
++      outcome.sent += 1;
++    } else if (ticket.errorCode === "MessageRateExceeded" && row.attemptCount < MOBILE_PUSH_MAX_ATTEMPTS) {
++      await finish(database, row.deliveryId, processingToken, { status: "PENDING", lastErrorCode: "PUSH_MessageRateExceeded", nextAttemptAt: retryAt(row.attemptCount, now) });
++      outcome.retrying += 1;
++    } else {
++      await finish(database, row.deliveryId, processingToken, { status: "FAILED", lastErrorCode: `PUSH_${ticket.errorCode}`.slice(0, 50) });
++      if (ticket.errorCode === "DeviceNotRegistered") await disableDevice(database, row.device.deviceId, row.device.registrationId, "DEVICE_NOT_REGISTERED", now);
++      outcome.failed += 1;
++    }
++  }
++  return outcome;
++}
++
++// Expo receipts arrive later and report tokens the phone no longer accepts.
++export async function checkMobilePushReceipts({ database = prisma, fetchReceipts = getExpoPushReceipts, now = new Date() } = {}) {
++  const outcome = { checked: 0, delivered: 0, errors: 0, invalidDevices: 0, retrying: 0 };
++  if (!mobilePushConfigured()) return outcome;
++  const processingToken = randomUUID();
++  const claimed = await database.$queryRaw`
++    UPDATE "beneficiary_mobile_push_deliveries"
++       SET "processing_token" = ${processingToken}::uuid, "processing_started_at" = ${now}, "updated_at" = ${now}
++     WHERE "delivery_id" IN (
++       SELECT "delivery_id" FROM "beneficiary_mobile_push_deliveries"
++        WHERE "status" = 'SENT' AND "receipt_status" IS NULL AND "ticket_id" IS NOT NULL
++          AND "receipt_check_after" <= ${now}
++          AND ("processing_token" IS NULL OR "processing_started_at" < ${new Date(now.getTime() - LEASE_MS)})
++        ORDER BY "receipt_check_after"
++        LIMIT ${EXPO_MAX_RECEIPTS}
++        FOR UPDATE SKIP LOCKED)
++    RETURNING "delivery_id", "ticket_id", "device_id", "sent_at", "sent_registration_id", "attempt_count"`;
++  if (!claimed.length) return outcome;
++  const later = new Date(now.getTime() + RECEIPT_DELAY_MS);
++  let receipts;
++  try {
++    receipts = await fetchReceipts(claimed.map((row) => row.ticket_id));
++  } catch {
++    for (const row of claimed) await finish(database, row.delivery_id, processingToken, { receiptCheckAfter: later });
++    return outcome;
++  }
++  for (const row of claimed) {
++    const receipt = receipts.get(row.ticket_id);
++    outcome.checked += 1;
++    if (!receipt) {
++      // Expo keeps receipts for 24 hours; after that the outcome is unknown rather than failed.
++      const expired = new Date(row.sent_at).getTime() < now.getTime() - RECEIPT_RETENTION_MS;
++      await finish(database, row.delivery_id, processingToken, expired ? { receiptStatus: "UNAVAILABLE" } : { receiptCheckAfter: later });
++    } else if (receipt.ok) {
++      await finish(database, row.delivery_id, processingToken, { receiptStatus: "OK" });
++      outcome.delivered += 1;
++    } else if (receipt.errorCode === "MessageRateExceeded" && row.attempt_count < MOBILE_PUSH_MAX_ATTEMPTS) {
++      // Expo accepted the request but the device provider rejected delivery; retry only this alert.
++      await finish(database, row.delivery_id, processingToken, {
++        status: "PENDING", nextAttemptAt: retryAt(row.attempt_count, now), lastErrorCode: "PUSH_MessageRateExceeded",
++        ticketId: null, sentAt: null, sentRegistrationId: null, receiptCheckAfter: null, receiptStatus: null,
++      });
++      outcome.retrying += 1;
++    } else {
++      await finish(database, row.delivery_id, processingToken, { receiptStatus: "ERROR", lastErrorCode: `PUSH_${receipt.errorCode}`.slice(0, 50) });
++      if (receipt.errorCode === "DeviceNotRegistered") {
++        if (await disableDevice(database, row.device_id, row.sent_registration_id, "DEVICE_NOT_REGISTERED", now)) outcome.invalidDevices += 1;
++      }
++      outcome.errors += 1;
++    }
++  }
++  return outcome;
++}
++
++// Housekeeping: unknown in-flight sends are failed (not resent), and inactive sessions lose their tokens.
++export async function sweepMobilePushes({ database = prisma, now = new Date() } = {}) {
++  const stale = await database.beneficiaryMobilePushDelivery.updateMany({
++    where: { status: "PENDING", processingToken: { not: null }, processingStartedAt: { lt: new Date(now.getTime() - LEASE_MS) } },
++    data: { status: "FAILED", lastErrorCode: "PUSH_RESULT_UNKNOWN", processingToken: null, processingStartedAt: null },
++  });
++  const exhausted = await database.beneficiaryMobilePushDelivery.updateMany({
++    where: { status: "PENDING", processingToken: null, attemptCount: { gte: MOBILE_PUSH_MAX_ATTEMPTS } },
++    data: { status: "FAILED", lastErrorCode: "PUSH_ATTEMPTS_EXHAUSTED" },
++  });
++  const inactiveDevices = await database.beneficiaryMobilePushDevice.deleteMany({
++    where: { session: { OR: [{ revokedAt: { not: null } }, { expiresAt: { lte: now } }] } },
++  });
++  const oldHistory = await database.beneficiaryMobilePushDelivery.deleteMany({
++    where: { status: { not: "PENDING" }, updatedAt: { lt: new Date(now.getTime() - HISTORY_RETENTION_MS) } },
++  });
++  return { stale: stale.count, exhausted: exhausted.count, inactiveDevices: inactiveDevices.count, oldHistory: oldHistory.count };
++}
+diff --git a/src/modules/mobile/mobilePush.expo.js b/src/modules/mobile/mobilePush.expo.js
+new file mode 100644
+index 0000000..7d5fe04
+--- /dev/null
++++ b/src/modules/mobile/mobilePush.expo.js
+@@ -0,0 +1,82 @@
++import { env } from "../../config/env.js";
++
++// Expo Push Service (https://docs.expo.dev/push-notifications/sending-notifications/).
++const SEND_URL = "https://exp.host/--/api/v2/push/send";
++const RECEIPTS_URL = "https://exp.host/--/api/v2/push/getReceipts";
++export const EXPO_MAX_MESSAGES = 100;
++export const EXPO_MAX_RECEIPTS = 1000;
++
++export class PushProviderError extends Error {
++  constructor(code, retryable) {
++    super("The push provider request failed.");
++    this.name = "PushProviderError";
++    this.code = code;
++    this.retryable = retryable;
++  }
++}
++
++// Provider messages can echo device tokens. Only short, known-shaped codes ever leave this module.
++function providerCode(value, fallback) {
++  return typeof value === "string" && /^[A-Za-z_]{3,40}$/.test(value) ? value : fallback;
++}
++
++async function post(url, body, fetchImpl) {
++  const controller = new AbortController();
++  const timer = setTimeout(() => controller.abort(), env.mobilePushTimeoutMs);
++  try {
++    const response = await fetchImpl(url, {
++      method: "POST",
++      signal: controller.signal,
++      headers: {
++        Accept: "application/json",
++        "Content-Type": "application/json",
++        ...(env.mobilePushExpoAccessToken ? { Authorization: `Bearer ${env.mobilePushExpoAccessToken}` } : {}),
++      },
++      body: JSON.stringify(body),
++    });
++    // Keep the deadline active until the body is consumed, not just until headers arrive.
++    if (response.status === 429 || response.status >= 500) throw new PushProviderError(`PUSH_PROVIDER_HTTP_${response.status}`, true);
++    let payload;
++    try { payload = await response.json(); } catch (error) {
++      if (controller.signal.aborted) throw error;
++      payload = null;
++    }
++    if (!response.ok || !payload || !("data" in payload)) {
++      const code = providerCode(payload?.errors?.[0]?.code, `HTTP_${response.status}`);
++      throw new PushProviderError(`PUSH_PROVIDER_${code}`.slice(0, 50), false);
++    }
++    return payload.data;
++  } catch (error) {
++    if (error instanceof PushProviderError) throw error;
++    // A timeout may happen after Expo accepted the batch, so it is not retried (no duplicate alerts).
++    const timedOut = controller.signal.aborted || error?.name === "AbortError" || error?.name === "TimeoutError";
++    throw new PushProviderError(timedOut ? "PUSH_PROVIDER_TIMEOUT" : "PUSH_PROVIDER_UNREACHABLE", !timedOut);
++  } finally {
++    clearTimeout(timer);
++  }
++}
++
++export async function sendExpoPushMessages(messages, { fetchImpl = fetch } = {}) {
++  if (messages.length > EXPO_MAX_MESSAGES) throw new RangeError("Expo accepts at most 100 messages per request.");
++  const tickets = await post(SEND_URL, messages, fetchImpl);
++  if (!Array.isArray(tickets) || tickets.length !== messages.length) {
++    throw new PushProviderError("PUSH_PROVIDER_INVALID_RESPONSE", false);
++  }
++  return tickets.map((ticket) => ticket?.status === "ok" && typeof ticket.id === "string"
++    ? { ok: true, ticketId: ticket.id.slice(0, 100) }
++    : { ok: false, errorCode: providerCode(ticket?.details?.error, "PushTicketError") });
++}
++
++export async function getExpoPushReceipts(ticketIds, { fetchImpl = fetch } = {}) {
++  if (ticketIds.length > EXPO_MAX_RECEIPTS) throw new RangeError("Expo accepts at most 1000 receipt IDs per request.");
++  const data = await post(RECEIPTS_URL, { ids: ticketIds }, fetchImpl);
++  const receipts = new Map();
++  for (const id of ticketIds) {
++    const receipt = data?.[id];
++    if (!receipt) continue;
++    receipts.set(id, receipt.status === "ok"
++      ? { ok: true }
++      : { ok: false, errorCode: providerCode(receipt.details?.error, "PushReceiptError") });
++  }
++  return receipts;
++}
+diff --git a/src/modules/mobile/mobilePush.service.js b/src/modules/mobile/mobilePush.service.js
+new file mode 100644
+index 0000000..120a18d
+--- /dev/null
++++ b/src/modules/mobile/mobilePush.service.js
+@@ -0,0 +1,132 @@
++import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from "node:crypto";
++import prisma from "../../lib/prisma.js";
++import { env } from "../../config/env.js";
++import { AppError } from "../../utils/AppError.js";
++import { lockMobileSession } from "./mobile.service.js";
++
++export const MOBILE_PUSH_CHANNEL_ID = "account-updates";
++
++export function mobilePushConfigured() {
++  return env.mobilePushMode === "EXPO" && Boolean(env.mobileAuthSecret)
++    && /^[0-9a-fA-F]{64}$/.test(env.fieldEncryptionKey ?? "");
++}
++
++function requirePush() {
++  if (!mobilePushConfigured()) {
++    throw new AppError(503, "PUSH_UNAVAILABLE", "Phone alerts are not configured on this server. In-app notifications remain available.");
++  }
++}
++
++// The keyed hash finds a physical device without storing or comparing the raw provider token.
++function tokenHash(token) {
++  return createHmac("sha256", env.mobileAuthSecret).update(`mobile-push-token:${token}`).digest("hex");
++}
++
++function tokenKey() {
++  return Buffer.from(env.fieldEncryptionKey, "hex");
++}
++
++export function encryptPushToken(token, deviceId) {
++  const iv = randomBytes(12);
++  const cipher = createCipheriv("aes-256-gcm", tokenKey(), iv);
++  cipher.setAAD(Buffer.from(`mobile-push-device:${deviceId}`));
++  const ciphertext = Buffer.concat([cipher.update(token, "utf8"), cipher.final()]);
++  return [iv, cipher.getAuthTag(), ciphertext].map((part) => part.toString("base64url")).join(".");
++}
++
++export function decryptPushToken(value, deviceId) {
++  const [iv, tag, ciphertext] = String(value).split(".").map((part) => Buffer.from(part, "base64url"));
++  const decipher = createDecipheriv("aes-256-gcm", tokenKey(), iv);
++  decipher.setAAD(Buffer.from(`mobile-push-device:${deviceId}`));
++  decipher.setAuthTag(tag);
++  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
++}
++
++// Never includes the token, its hash, or another session's details.
++function publicDevice(device) {
++  const status = !mobilePushConfigured() ? "unavailable" : !device ? "off" : device.disabledAt ? "invalid" : "on";
++  return {
++    configured: mobilePushConfigured(),
++    status,
++    enabled: status === "on",
++    language: device?.language ?? null,
++    updatedAt: device?.updatedAt?.toISOString() ?? null,
++  };
++}
++
++const deviceSelect = { deviceId: true, language: true, disabledAt: true, updatedAt: true };
++
++// Before the office links the phone account to a beneficiary record, the audit row names the phone account.
++async function audit(database, account, action) {
++  await database.auditLog.create({ data: {
++    actorType: "BENEFICIARY", action,
++    entityAffected: account.beneficiaryId ? "BENEFICIARY" : "MOBILE_ACCOUNT", recordId: account.beneficiaryId ?? account.accountId,
++    details: { source: "MOBILE_APP", platform: "android" },
++  } });
++}
++
++export async function getMobilePushDevice(session) {
++  const device = await prisma.beneficiaryMobilePushDevice.findUnique({ where: { sessionId: session.sessionId }, select: deviceSelect });
++  return publicDevice(device);
++}
++
++export async function registerMobilePushDevice(session, { token, platform, language }) {
++  requirePush();
++  const hash = tokenHash(token);
++  try {
++    return await prisma.$transaction(async (tx) => {
++      const account = await lockMobileSession(tx, session);
++      // One owner per physical device: moving the token here stops delivery to its previous session or account.
++      const previous = await tx.beneficiaryMobilePushDevice.findUnique({
++        where: { tokenHash: hash }, select: { deviceId: true, sessionId: true, accountId: true, account: { select: { link: { select: { beneficiaryId: true } } } } },
++      });
++      if (previous && previous.sessionId !== session.sessionId) {
++        await tx.beneficiaryMobilePushDevice.delete({ where: { deviceId: previous.deviceId } });
++        if (previous.accountId !== account.accountId) {
++          await audit(tx, { accountId: previous.accountId, beneficiaryId: previous.account.link?.beneficiaryId ?? null }, "MOBILE_PUSH_DEVICE_REASSIGNED");
++        }
++      }
++      const current = await tx.beneficiaryMobilePushDevice.findUnique({ where: { sessionId: session.sessionId }, select: { deviceId: true } });
++      const deviceId = current?.deviceId ?? randomUUID();
++      const data = { registrationId: randomUUID(), tokenHash: hash, tokenCiphertext: encryptPushToken(token, deviceId), platform, language, disabledAt: null, disabledReason: null };
++      const device = current
++        ? await tx.beneficiaryMobilePushDevice.update({ where: { deviceId }, data, select: deviceSelect })
++        : await tx.beneficiaryMobilePushDevice.create({ data: { deviceId, accountId: account.accountId, sessionId: session.sessionId, ...data }, select: deviceSelect });
++      await audit(tx, account, "MOBILE_PUSH_DEVICE_REGISTERED");
++      return publicDevice(device);
++    });
++  } catch (error) {
++    // Two sessions registering the same device at once: the loser retries against the saved owner.
++    if (error.code === "P2002") throw new AppError(409, "PUSH_DEVICE_CHANGED", "This phone's alert registration changed. Try again.");
++    throw error;
++  }
++}
++
++export async function removeMobilePushDevice(session) {
++  return prisma.$transaction(async (tx) => {
++    const account = await lockMobileSession(tx, session);
++    const removed = await tx.beneficiaryMobilePushDevice.deleteMany({ where: { sessionId: session.sessionId } });
++    if (removed.count) await audit(tx, account, "MOBILE_PUSH_DEVICE_REMOVED");
++    return publicDevice(null);
++  });
++}
++
++// Only database rows are written here; the dispatcher sends them, so a slow push service never delays staff.
++export async function queueMobilePushDeliveries(database, notifications, now = new Date()) {
++  if (!mobilePushConfigured() || !notifications.length) return 0;
++  const beneficiaryIds = [...new Set(notifications.map((row) => row.beneficiaryId))];
++  const devices = await database.beneficiaryMobilePushDevice.findMany({
++    where: {
++      disabledAt: null,
++      account: { verifiedAt: { not: null }, link: { status: "LINKED", beneficiaryId: { in: beneficiaryIds } } },
++      session: { revokedAt: null, expiresAt: { gt: now }, authMode: env.mobileAuthMode },
++    },
++    select: { deviceId: true, account: { select: { link: { select: { beneficiaryId: true } } } } },
++  });
++  const data = notifications.flatMap((notification) => devices
++    .filter((device) => device.account.link?.beneficiaryId === notification.beneficiaryId)
++    .map((device) => ({ notificationId: notification.notificationId, deviceId: device.deviceId, nextAttemptAt: now })));
++  if (!data.length) return 0;
++  // The (notification, device) unique key prevents duplicate alerts from staff retries and replays.
++  return (await database.beneficiaryMobilePushDelivery.createMany({ data, skipDuplicates: true })).count;
++}
+diff --git a/src/modules/mobile/mobileUpdates.service.js b/src/modules/mobile/mobileUpdates.service.js
+new file mode 100644
+index 0000000..ebab713
+--- /dev/null
++++ b/src/modules/mobile/mobileUpdates.service.js
+@@ -0,0 +1,122 @@
++import { createHash } from "node:crypto";
++import prisma from "../../lib/prisma.js";
++import { publishBeneficiaryEvent } from "../../realtime/socket.js";
++import { mobileNotificationMessage } from "./mobileNotifications.service.js";
++import { queueMobilePushDeliveries } from "./mobilePush.service.js";
++
++// Staff changes that concern a beneficiary reach the app three ways: an in-app notice in the notification history, a
++// phone alert (only for phones that turned alerts on), and a live update to the open app over Socket.IO. Only people
++// whose phone account the office linked are told. All of this runs after the staff change is saved and never fails
++// the staff request.
++
++const noticeKey = (key) => createHash("sha256").update(`mobile-notice:${key}`).digest("hex");
++
++function warn(event, error) {
++  if (process.env.NODE_ENV !== "test") console.warn({ event, errorName: error?.name, errorCode: error?.code });
++}
++
++/**
++ * @param {{ beneficiaryId: string, type: string, key: string, scheduleId?: string|null, distributionId?: string|null,
++ *   claimId?: string|null }[]} updates  `key` names the event once; a replay with the same key adds no second notice.
++ */
++export async function notifyBeneficiaries(updates, database = prisma, now = new Date()) {
++  try {
++    const known = updates.filter((update) => update?.beneficiaryId && update.key && mobileNotificationMessage(update.type));
++    if (!known.length) return 0;
++    const linked = new Set((await database.mobileBeneficiaryAccount.findMany({
++      where: { status: "LINKED", beneficiaryId: { in: [...new Set(known.map((update) => update.beneficiaryId))] } },
++      select: { beneficiaryId: true },
++    })).map((row) => row.beneficiaryId));
++    const byKey = new Map();
++    for (const update of known) {
++      if (linked.has(update.beneficiaryId)) byKey.set(noticeKey(update.key), update);
++    }
++    if (!byKey.size) return 0;
++    const keys = [...byKey.keys()];
++    const existing = new Set((await database.notification.findMany({
++      where: { deduplicationKey: { in: keys } }, select: { deduplicationKey: true },
++    })).map((row) => row.deduplicationKey));
++    const fresh = keys.filter((key) => !existing.has(key));
++    if (!fresh.length) return 0;
++    await database.notification.createMany({
++      skipDuplicates: true,
++      data: fresh.map((key) => {
++        const update = byKey.get(key);
++        return {
++          beneficiaryId: update.beneficiaryId, scheduleId: update.scheduleId ?? null, distributionId: update.distributionId ?? null,
++          channel: "IN_APP", notificationType: update.type, ...mobileNotificationMessage(update.type),
++          status: "SENT", providerMode: "IN_APP", simulated: false, deduplicationKey: key, sentAt: now,
++        };
++      }),
++    });
++    const created = await database.notification.findMany({
++      where: { deduplicationKey: { in: fresh }, channel: "IN_APP" },
++      select: { notificationId: true, beneficiaryId: true, deduplicationKey: true },
++    });
++    try {
++      await queueMobilePushDeliveries(database, created, now);
++    } catch (error) {
++      warn("MOBILE_PUSH_QUEUE_FAILED", error);
++    }
++    for (const row of created) {
++      const update = byKey.get(row.deduplicationKey);
++      publishBeneficiaryEvent(update.beneficiaryId, {
++        type: update.type, notificationId: row.notificationId,
++        claimId: update.claimId ?? null, distributionId: update.distributionId ?? null, scheduleId: update.scheduleId ?? null,
++      });
++    }
++    return created.length;
++  } catch (error) {
++    warn("MOBILE_NOTICE_CREATE_FAILED", error);
++    return 0;
++  }
++}
++
++/**
++ * A completed simulated payout already saved its notice (keyed by the payout reference); this sends the phone alert
++ * and the live update for it. Safe to repeat: a push is queued once per notice and device.
++ */
++export async function announceCompletedPayout(payout, database = prisma) {
++  try {
++    if (payout?.status !== "COMPLETED") return 0;
++    const notice = await database.notification.findUnique({
++      where: { deduplicationKey: createHash("sha256").update(payout.referenceNo).digest("hex") },
++      select: { notificationId: true, beneficiaryId: true, distributionId: true, channel: true },
++    });
++    if (notice?.channel !== "IN_APP") return 0;
++    try {
++      await queueMobilePushDeliveries(database, [notice]);
++    } catch (error) {
++      warn("MOBILE_PUSH_QUEUE_FAILED", error);
++    }
++    publishBeneficiaryEvent(notice.beneficiaryId, { type: "SIMULATED_PAYOUT_COMPLETED", notificationId: notice.notificationId,
++      claimId: payout.claimId, distributionId: notice.distributionId });
++    return 1;
++  } catch (error) {
++    warn("MOBILE_PAYOUT_NOTICE_FAILED", error);
++    return 0;
++  }
++}
++
++/** Schedules become visible to the beneficiary once their distribution is open. */
++export async function notifyScheduleChange(distributionId, change, scheduleId = null, database = prisma) {
++  try {
++    const distribution = await database.distribution.findUnique({ where: { distributionId }, select: { status: true } });
++    if (distribution?.status !== "OPEN") return 0;
++    const schedules = await database.schedule.findMany({
++      where: scheduleId ? { scheduleId, distributionId } : { distributionId, status: "SCHEDULED" },
++      select: { scheduleId: true, beneficiaryId: true, status: true, updatedAt: true },
++    });
++    return notifyBeneficiaries(schedules.map((schedule) => {
++      const type = schedule.status === "CANCELLED" ? "SCHEDULE_CANCELLED"
++        : ["RESCHEDULED", "REACTIVATED"].includes(change) ? "SCHEDULE_CHANGED" : "SCHEDULE_PUBLISHED";
++      // A first publication is told once; each later change is told again.
++      const key = type === "SCHEDULE_PUBLISHED" ? `SCHEDULE_PUBLISHED:${schedule.scheduleId}`
++        : `${type}:${schedule.scheduleId}:${schedule.updatedAt.toISOString()}`;
++      return { beneficiaryId: schedule.beneficiaryId, type, key, scheduleId: schedule.scheduleId, distributionId };
++    }), database);
++  } catch (error) {
++    warn("MOBILE_SCHEDULE_NOTICE_FAILED", error);
++    return 0;
++  }
++}
+diff --git a/src/modules/mobile/mobileWalletActions.service.js b/src/modules/mobile/mobileWalletActions.service.js
+index ea8f1a0..797a9c8 100644
+--- a/src/modules/mobile/mobileWalletActions.service.js
++++ b/src/modules/mobile/mobileWalletActions.service.js
+@@ -118,7 +118,7 @@ export async function sendMobileTransfer(session, { recipientWalletNumber, amoun
+     await audit(tx, account, "MOBILE_SIMULATED_TRANSFER_COMPLETED", sent.transactionId, {
+       transferGroupId, sourceWalletId: wallet.walletId, recipientWalletId: recipient.walletId, amount: amountString,
+     });
+-    return { transaction: sent, wallet: source, counterpartyWalletNumber: recipientWalletNumber, replayed: false };
++    return { transaction: sent, wallet: source, counterpartyWalletNumber: recipientWalletNumber, recipientBeneficiaryId: recipient.beneficiaryId, replayed: false };
+   });
+ }
+ 
+diff --git a/src/modules/wallets/wallet.routes.js b/src/modules/wallets/wallet.routes.js
+index 2fb43ab..433ac87 100644
+--- a/src/modules/wallets/wallet.routes.js
++++ b/src/modules/wallets/wallet.routes.js
+@@ -4,6 +4,7 @@ import { authenticateStaff } from "../../middleware/authenticate.js";
+ import { asyncHandler } from "../../utils/asyncHandler.js";
+ import { clientIpAddress } from "../../utils/clientIp.js";
+ import { approveSimulatedPayout, listSimulatedPayouts } from "./simulatedPayout.service.js";
++import { announceCompletedPayout } from "../mobile/mobileUpdates.service.js";
+ import { authorizeRoles } from "../../middleware/authorize.js";
+ import { validateBody, validateParams, validateQuery } from "../../middleware/validate.js";
+ import {
+@@ -44,6 +45,8 @@ walletRoutes.post("/payouts/:claimId/approve", authorizeRoles(...WALLET_MANAGE_R
+   validateParams(z.object({ claimId: z.uuid() })),
+   asyncHandler(async (req, res) => {
+     const payout = await approveSimulatedPayout(req.validatedParams.claimId, req.auth.userId, clientIpAddress(req));
++    // The beneficiary's phone is alerted and the open app updates once the payout is saved.
++    await announceCompletedPayout(payout);
+     res.set("Cache-Control", "private, no-store").json({ success: true, data: { payout } });
+   }));
+ walletRoutes.post(
+diff --git a/src/realtime/publishers.js b/src/realtime/publishers.js
+index 921573e..2601a8f 100644
+--- a/src/realtime/publishers.js
++++ b/src/realtime/publishers.js
+@@ -1,5 +1,17 @@
+ import { publishRealtimeEvent } from "./socket.js";
+ import { notifyStaffScope } from "../modules/staffNotifications/staffNotification.service.js";
++import { notifyBeneficiaries, notifyScheduleChange } from "../modules/mobile/mobileUpdates.service.js";
++
++// A completed identity check tells the beneficiary once, however staff did it (QR, face, signature or a manual
++// review). At a wallet-paid event the check can also post the simulated credit; the beneficiary then hears that.
++function claimVerifiedNotices(distributionId, result, beneficiaryId) {
++  const data = result.responseBody?.data;
++  const claim = data?.claim;
++  if (!claim?.claimId) return [];
++  const notice = { beneficiaryId: beneficiaryId ?? claim.beneficiaryId, claimId: claim.claimId, distributionId, scheduleId: claim.scheduleId ?? null };
++  if (data.walletTransactionCreated) return [{ ...notice, type: "BENEFIT_CREDITED_SIMULATED", key: `BENEFIT_CREDITED_SIMULATED:${claim.claimId}` }];
++  return claim.claimStatus === "VERIFIED" ? [{ ...notice, type: "CLAIM_VERIFIED", key: `CLAIM_VERIFIED:${claim.claimId}` }] : [];
++}
+ 
+ async function publishInboxNotification(notification) {
+   try {
+@@ -36,6 +48,7 @@ export async function publishDistributionUpdated(distribution, change) {
+       barangayId: distribution.barangayId,
+       data: { reason: `DISTRIBUTION_${change}` },
+     }),
++    change === "OPENED" ? notifyScheduleChange(distribution.distributionId, "OPENED") : null,
+     publishInboxNotification({
+       barangayId: distribution.barangayId,
+       notificationType: `DISTRIBUTION_${change}`,
+@@ -61,6 +74,7 @@ export async function publishScheduleUpdated(distributionId, change, scheduleId
+       distributionId,
+       data: { reason: `SCHEDULE_${change}` },
+     }),
++    notifyScheduleChange(distributionId, change, scheduleId),
+   ]);
+ }
+ 
+@@ -83,6 +97,8 @@ export async function publishPhysicalReleaseResult(distributionId, result) {
+       distributionId,
+       data: { reason: "PHYSICAL_ASSISTANCE_RELEASED", claimId: lifecycle.claimId, queueNumber: claim.schedule?.queueNumber },
+     }),
++    notifyBeneficiaries([{ beneficiaryId: claim.beneficiaryId, type: "ASSISTANCE_RELEASED", key: `ASSISTANCE_RELEASED:${lifecycle.claimId}`,
++      claimId: lifecycle.claimId, distributionId, scheduleId: claim.scheduleId ?? null }]),
+   ]);
+ }
+ 
+@@ -151,6 +167,7 @@ export async function publishQrVerificationResult(distributionId, result) {
+     distributionId,
+     data: { reason: error ? "QR_SCAN_ANOMALY" : "QR_CLAIM_UPDATED", claimId: claim?.claimId ?? error?.details?.claimId },
+   }));
++  events.push(notifyBeneficiaries(claimVerifiedNotices(distributionId, result)));
+   await Promise.all(events);
+ }
+ 
+@@ -214,6 +231,7 @@ export async function publishBiometricVerificationResult(
+     distributionId,
+     data: { reason: error ? "BIOMETRIC_ANOMALY" : "BIOMETRIC_CLAIM_UPDATED", claimId: claim?.claimId },
+   }));
++  events.push(notifyBeneficiaries(claimVerifiedNotices(distributionId, result, beneficiaryId)));
+   await Promise.all(events);
+ }
+ 
+@@ -236,6 +254,7 @@ export async function publishClaimSignatureResult(distributionId, result) {
+       distributionId,
+       data: { reason: claim.verificationMethod === "MANUAL" && !claim.signatureVerified ? "MANUAL_IDENTITY_REVIEW_RECORDED" : "CLAIM_SIGNATURE_COMPLETED", claimId: claim.claimId },
+     }),
++    notifyBeneficiaries(claimVerifiedNotices(distributionId, result)),
+   ]);
+ }
+ 
+@@ -270,6 +289,8 @@ export async function publishWalletCreditResult(distributionId, result) {
+       distributionId,
+       data: { reason: "SIMULATED_BENEFIT_CREDIT_COMPLETED", claimId: lifecycle.claimId },
+     }),
++    notifyBeneficiaries([{ beneficiaryId: transaction.beneficiaryId, type: "BENEFIT_CREDITED_SIMULATED",
++      key: `BENEFIT_CREDITED_SIMULATED:${lifecycle.claimId}`, claimId: lifecycle.claimId, distributionId }]),
+   ]);
+ }
+ 
+@@ -313,6 +334,8 @@ export async function publishWalletReversalResult(result) {
+       distributionId,
+       data: { reason: "SIMULATED_BENEFIT_CREDIT_REVERSED", claimId: lifecycle.claimId },
+     }),
++    notifyBeneficiaries([{ beneficiaryId: transaction.beneficiaryId, type: "BENEFIT_REVERSED_SIMULATED",
++      key: `BENEFIT_REVERSED_SIMULATED:${transaction.transactionId}`, claimId: lifecycle.claimId, distributionId }]),
+   ]);
+ }
+ 
+diff --git a/src/realtime/socket.js b/src/realtime/socket.js
+index c9c1d31..f39d100 100644
+--- a/src/realtime/socket.js
++++ b/src/realtime/socket.js
+@@ -4,6 +4,18 @@ import { env } from "../config/env.js";
+ import prisma from "../lib/prisma.js";
+ import { verifyAccessToken } from "../modules/auth/auth.service.js";
+ import { assertDevAdminAccount, assertDevAdminRequest, isDeveloperAdmin } from "../modules/auth/devAdmin.policy.js";
++import { authenticateMobile } from "../modules/mobile/mobile.service.js";
++
++// Beneficiaries connect to their own namespace with their mobile session. They join only their own room and receive
++// only "beneficiary.updated" events about their own records, never the staff events above.
++export const MOBILE_REALTIME_NAMESPACE = "/mobile";
++export const MOBILE_REALTIME_EVENT = "beneficiary.updated";
++const MOBILE_UPDATE_TYPES = new Set([
++  "ENROLLMENT_FOR_VALIDATION", "ENROLLMENT_NEEDS_CORRECTION", "ENROLLMENT_APPROVED", "ENROLLMENT_REJECTED",
++  "SCHEDULE_PUBLISHED", "SCHEDULE_CHANGED", "SCHEDULE_CANCELLED",
++  "CLAIM_VERIFIED", "ASSISTANCE_RELEASED", "BENEFIT_CREDITED_SIMULATED", "BENEFIT_REVERSED_SIMULATED",
++  "TRANSFER_RECEIVED_SIMULATED", "SIMULATED_PAYOUT_COMPLETED",
++]);
+ 
+ export const REALTIME_EVENT_NAMES = Object.freeze([
+   "distribution.updated",
+@@ -156,6 +168,60 @@ export async function authenticateSocketConnection(socket, database = prisma) {
+   return { ...user, tokenExpiresAt: payload.exp * 1000 };
+ }
+ 
++export async function authenticateMobileSocket(socket, authenticate = authenticateMobile) {
++  const token = socket.handshake.auth?.token;
++  try {
++    const session = await authenticate(typeof token === "string" ? `Bearer ${token.trim()}` : "");
++    return { sessionId: session.sessionId, beneficiaryId: session.account.beneficiaryId, expiresAt: session.expiresAt.getTime() };
++  } catch {
++    const error = new Error("The beneficiary session is invalid or expired.");
++    error.data = { code: "SESSION_EXPIRED" };
++    throw error;
++  }
++}
++
++/** Tells the beneficiary's open app that one of their records changed, so it reads it again. */
++export function publishBeneficiaryEvent(beneficiaryId, { type, notificationId = null, claimId = null, distributionId = null, scheduleId = null }) {
++  if (!activeIo || !beneficiaryId || !MOBILE_UPDATE_TYPES.has(type)) return false;
++  activeIo.of(MOBILE_REALTIME_NAMESPACE).to(`beneficiary:${beneficiaryId}`).emit(MOBILE_REALTIME_EVENT, {
++    eventId: randomUUID(), event: MOBILE_REALTIME_EVENT, occurredAt: new Date().toISOString(),
++    data: { type, notificationId, claimId, distributionId, scheduleId },
++  });
++  return true;
++}
++
++/** Closes the live connections of a session that signed out. */
++export function closeMobileSessionSockets(sessionId) {
++  if (activeIo && sessionId) activeIo.of(MOBILE_REALTIME_NAMESPACE).in(`mobile-session:${sessionId}`).disconnectSockets(true);
++}
++
++function attachMobileNamespace(io, authenticate) {
++  const mobile = io.of(MOBILE_REALTIME_NAMESPACE);
++  mobile.use(async (socket, next) => {
++    try {
++      socket.data.mobile = await authenticate(socket);
++      return next();
++    } catch (error) {
++      return next(error);
++    }
++  });
++  mobile.on("connection", (socket) => {
++    const { sessionId, beneficiaryId, expiresAt } = socket.data.mobile;
++    const expiry = setTimeout(() => socket.disconnect(true), Math.max(0, Math.min(expiresAt - Date.now(), 2_147_000_000)));
++    socket.once("disconnect", () => clearTimeout(expiry));
++    socket.join(`mobile-session:${sessionId}`);
++    // Before the office links the account there are no records to follow; the app reconnects after the link.
++    if (beneficiaryId) socket.join(`beneficiary:${beneficiaryId}`);
++    socket.emit("realtime.ready", { connected: true, linked: Boolean(beneficiaryId), serverEventsOnly: true });
++    socket.onAny((eventName) => {
++      socket.emit("realtime.error", {
++        code: "CLIENT_EVENT_PUBLICATION_FORBIDDEN",
++        message: `Clients cannot publish trusted event ${String(eventName).slice(0, 80)}.`,
++      });
++    });
++  });
++}
++
+ export function realtimeRoomsForStaff(staffUser) {
+   const rooms = staffUser.userId ? [`user:${staffUser.userId}`] : [];
+   if (GLOBAL_REALTIME_ROLES.includes(staffUser.role)) {
+@@ -232,7 +298,7 @@ export async function publishRealtimeEvent(
+ 
+ export function attachRealtimeServer(
+   httpServer,
+-  { authenticate = authenticateSocketConnection } = {},
++  { authenticate = authenticateSocketConnection, authenticateMobileClient = authenticateMobileSocket } = {},
+ ) {
+   const io = new Server(httpServer, {
+     serveClient: false,
+@@ -282,6 +348,7 @@ export function attachRealtimeServer(
+       });
+     });
+   });
++  attachMobileNamespace(io, authenticateMobileClient);
+   configureRealtimePublisher(io);
+   return io;
+ }
+diff --git a/src/server.js b/src/server.js
+index bae402a..693dfd7 100644
+--- a/src/server.js
++++ b/src/server.js
+@@ -10,6 +10,7 @@ import { startBeneficiaryImportWorker } from "./workers/beneficiaryImport.worker
+ import { startProgramImportWorker } from "./workers/programImport.worker.js";
+ import { startStaffImportWorker } from "./workers/staffImport.worker.js";
+ import { startMobileSelfieCleanup } from "./modules/mobile/mobileIntake.service.js";
++import { startMobilePushDispatcher } from "./workers/mobilePush.worker.js";
+ import {
+   closeNotificationRealtimeSubscriber,
+   startNotificationRealtimeSubscriber,
+@@ -33,6 +34,7 @@ server.listen({ port: env.port, ...(env.devQuickLoginEnabled ? { host: "127.0.0.
+   // A second instance must not process jobs before it can own the API port.
+   void startNotificationRealtimeSubscriber();
+   stopWorkers.push(startProgramImportWorker(), startStaffImportWorker(), startBeneficiaryImportWorker(), startAssistantHistoryCleanup(), startMobileSelfieCleanup());
++  if (env.mobilePushMode === "EXPO") stopWorkers.push(startMobilePushDispatcher());
+   console.log(`GarantiyAid API listening on port ${env.port}.`);
+ });
+ 
+diff --git a/src/workers/mobilePush.worker.js b/src/workers/mobilePush.worker.js
+new file mode 100644
+index 0000000..8b7baa2
+--- /dev/null
++++ b/src/workers/mobilePush.worker.js
+@@ -0,0 +1,30 @@
++import prisma from "../lib/prisma.js";
++import { env } from "../config/env.js";
++import { checkMobilePushReceipts, dispatchMobilePushes, sweepMobilePushes } from "../modules/mobile/mobilePush.dispatcher.js";
++
++// Polls the committed push outbox. Uncommitted staff transactions are invisible here, so alerts
++// are only sent after commit. Database claims let several API instances share the work safely.
++export function startMobilePushDispatcher({ database = prisma, intervalMs = env.mobilePushDispatchIntervalMs } = {}) {
++  let stopping = false;
++  let timer;
++  let pending = Promise.resolve();
++  let lastHousekeeping = 0;
++  async function tick() {
++    try {
++      if (Date.now() - lastHousekeeping > 60_000) {
++        await sweepMobilePushes({ database });
++        lastHousekeeping = Date.now();
++      }
++      let batch;
++      do { batch = await dispatchMobilePushes({ database }); } while (!stopping && batch.claimed > 0);
++      await checkMobilePushReceipts({ database });
++    } catch (error) {
++      // Codes only: provider and device details never reach logs.
++      console.warn({ event: "MOBILE_PUSH_DISPATCH_UNAVAILABLE", errorCode: error.code ?? "DATABASE_UNAVAILABLE" });
++    } finally {
++      if (!stopping) { timer = setTimeout(() => { pending = tick(); }, intervalMs); timer.unref?.(); }
++    }
++  }
++  pending = tick();
++  return async () => { stopping = true; clearTimeout(timer); await pending; };
++}
+diff --git a/test/mobile-push.test.js b/test/mobile-push.test.js
+new file mode 100644
+index 0000000..9d066af
+--- /dev/null
++++ b/test/mobile-push.test.js
+@@ -0,0 +1,147 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import { randomUUID } from "node:crypto";
++import { env } from "../src/config/env.js";
++import { getExpoPushReceipts, PushProviderError, sendExpoPushMessages } from "../src/modules/mobile/mobilePush.expo.js";
++import { decryptPushToken, encryptPushToken, mobilePushConfigured, queueMobilePushDeliveries } from "../src/modules/mobile/mobilePush.service.js";
++import { dispatchMobilePushes, mobilePushMessage } from "../src/modules/mobile/mobilePush.dispatcher.js";
++import { mobilePushDeviceSchema } from "../src/modules/mobile/mobile.schemas.js";
++
++const token = "ExponentPushToken[synthetic-device_0001]";
++
++function withEnv(values, callback) {
++  const saved = Object.fromEntries(Object.keys(values).map((key) => [key, env[key]]));
++  Object.assign(env, values);
++  return Promise.resolve().then(callback).finally(() => Object.assign(env, saved));
++}
++
++const configured = { mobilePushMode: "EXPO", mobileAuthSecret: "synthetic-mobile-secret-at-least-32-chars", fieldEncryptionKey: "a".repeat(64), mobilePushExpoAccessToken: undefined, mobilePushTimeoutMs: 1_000 };
++
++test("Expo requests send JSON batches, optional access tokens and map tickets without echoing provider text", () => withEnv({ ...configured, mobilePushExpoAccessToken: "synthetic-expo-access" }, async () => {
++  const calls = [];
++  const fetchImpl = async (url, init) => {
++    calls.push({ url, init });
++    return new Response(JSON.stringify({ data: [
++      { status: "ok", id: "receipt-1" },
++      { status: "error", message: `"${token}" is not a registered push notification recipient`, details: { error: "DeviceNotRegistered" } },
++      { status: "error", message: "unexpected", details: { error: `<${token}>` } },
++    ] }), { status: 200 });
++  };
++  const messages = [mobilePushMessage(token, randomUUID(), "en"), mobilePushMessage(token, randomUUID(), "bs"), mobilePushMessage(token, randomUUID(), "xx")];
++  const tickets = await sendExpoPushMessages(messages, { fetchImpl });
++  assert.equal(calls[0].url, "https://exp.host/--/api/v2/push/send");
++  assert.equal(calls[0].init.method, "POST");
++  assert.equal(calls[0].init.headers.Authorization, "Bearer synthetic-expo-access");
++  assert.deepEqual(JSON.parse(calls[0].init.body), messages);
++  assert.ok(!calls[0].url.includes("PushToken"), "Tokens never travel in URLs");
++  assert.deepEqual(tickets, [{ ok: true, ticketId: "receipt-1" }, { ok: false, errorCode: "DeviceNotRegistered" }, { ok: false, errorCode: "PushTicketError" }]);
++  assert.ok(!JSON.stringify(tickets).includes("PushToken"));
++  await assert.rejects(sendExpoPushMessages(Array.from({ length: 101 }, () => messages[0]), { fetchImpl }), RangeError);
++}));
++
++test("provider failures are classified for retry without exposing tokens", () => withEnv(configured, async () => {
++  const respond = (status, body) => async () => new Response(JSON.stringify(body), { status });
++  const failure = async (fetchImpl) => {
++    try { await sendExpoPushMessages([mobilePushMessage(token, randomUUID(), "en")], { fetchImpl }); }
++    catch (error) { return error; }
++    assert.fail("Expected a provider failure");
++  };
++  for (const status of [429, 500, 503]) {
++    const error = await failure(respond(status, { errors: [{ code: "TOO_MANY_REQUESTS", message: token }] }));
++    assert.ok(error instanceof PushProviderError);
++    assert.equal(error.retryable, true);
++    assert.equal(error.code, `PUSH_PROVIDER_HTTP_${status}`);
++  }
++  const unauthorized = await failure(respond(401, { errors: [{ code: "UNAUTHORIZED", message: `bad ${token}` }] }));
++  assert.equal(unauthorized.retryable, false);
++  assert.equal(unauthorized.code, "PUSH_PROVIDER_UNAUTHORIZED");
++  const unreachable = await failure(async () => { throw new TypeError(`fetch failed for ${token}`); });
++  assert.equal(unreachable.code, "PUSH_PROVIDER_UNREACHABLE");
++  assert.equal(unreachable.retryable, true);
++  const timeout = await failure((_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))));
++  assert.equal(timeout.code, "PUSH_PROVIDER_TIMEOUT");
++  assert.equal(timeout.retryable, false, "An accepted-but-unconfirmed batch is not resent");
++  const short = await failure(respond(200, { data: [] }));
++  assert.equal(short.code, "PUSH_PROVIDER_INVALID_RESPONSE");
++  for (const error of [unauthorized, unreachable, timeout, short]) assert.ok(!`${error.message}${error.code}`.includes("PushToken"));
++}));
++
++test("receipts map delivered and unregistered devices and skip unknown ids", () => withEnv(configured, async () => {
++  let body;
++  const receipts = await getExpoPushReceipts(["a", "b", "missing"], { fetchImpl: async (url, init) => {
++    assert.equal(url, "https://exp.host/--/api/v2/push/getReceipts");
++    body = JSON.parse(init.body);
++    return new Response(JSON.stringify({ data: { a: { status: "ok" }, b: { status: "error", message: token, details: { error: "DeviceNotRegistered" } } } }));
++  } });
++  assert.deepEqual(body, { ids: ["a", "b", "missing"] });
++  assert.deepEqual([...receipts], [["a", { ok: true }], ["b", { ok: false, errorCode: "DeviceNotRegistered" }]]);
++}));
++
++test("provider deadlines include a stalled response body for sends and receipt lookups", () => withEnv({ ...configured, mobilePushTimeoutMs: 15 }, async () => {
++  for (const request of [
++    fetchImpl => sendExpoPushMessages([mobilePushMessage(token, randomUUID(), "en")], { fetchImpl }),
++    fetchImpl => getExpoPushReceipts(["synthetic-ticket"], { fetchImpl }),
++  ]) {
++    let signal;
++    const result = await Promise.race([
++      request(async (_url, options) => {
++        signal = options.signal;
++        return { status: 200, ok: true, json: () => new Promise((_resolve, reject) => {
++          signal.addEventListener("abort", () => reject(new DOMException("aborted body", "AbortError")), { once: true });
++        }) };
++      }).catch(error => error),
++      new Promise(resolve => setTimeout(() => resolve("deadline was cleared before the body"), 250)),
++    ]);
++    assert.ok(result instanceof PushProviderError);
++    assert.equal(result.code, "PUSH_PROVIDER_TIMEOUT");
++    assert.equal(result.retryable, false, "An accepted but unconfirmed send must not be duplicated");
++    assert.equal(signal.aborted, true);
++  }
++}));
++
++test("lock-screen messages are generic in English and Bisaya and open details by id only", () => {
++  const notificationId = randomUUID();
++  for (const language of ["en", "bs"]) {
++    const message = mobilePushMessage(token, notificationId, language);
++    assert.deepEqual(Object.keys(message).sort(), ["body", "channelId", "data", "priority", "title", "to", "ttl"]);
++    assert.deepEqual(message.data, { kind: "garantiyaid.notification", notificationId });
++    assert.equal(message.title, "GarantiyAid");
++    assert.equal(message.channelId, "account-updates");
++    assert.doesNotMatch(message.body, /enroll|schedule|claim|release|wallet|peso|₱|\d/i);
++  }
++  assert.notEqual(mobilePushMessage(token, notificationId, "en").body, mobilePushMessage(token, notificationId, "bs").body);
++});
++
++test("device tokens are encrypted, bound to their device row, and never stored in plain text", () => withEnv(configured, () => {
++  const deviceId = randomUUID();
++  const sealed = encryptPushToken(token, deviceId);
++  assert.ok(!sealed.includes("PushToken") && !sealed.includes("synthetic-device"));
++  assert.notEqual(sealed, encryptPushToken(token, deviceId), "Each encryption uses a fresh IV");
++  assert.equal(decryptPushToken(sealed, deviceId), token);
++  assert.throws(() => decryptPushToken(sealed, randomUUID()), "Ciphertext copied to another device row is rejected");
++}));
++
++test("push registration input accepts only Expo tokens for Android with a supported language", () => {
++  assert.deepEqual(mobilePushDeviceSchema.parse({ token, platform: "android", language: "bs" }), { token, platform: "android", language: "bs" });
++  assert.ok(mobilePushDeviceSchema.safeParse({ token: "ExpoPushToken[abcdefghij]", platform: "android", language: "en" }).success);
++  for (const body of [
++    { token: "not-a-token", platform: "android", language: "en" },
++    { token: `${token}]`, platform: "android", language: "en" },
++    { token, platform: "ios", language: "en" },
++    { token, platform: "android", language: "tl" },
++    { token, platform: "android", language: "en", beneficiaryId: randomUUID() },
++  ]) {
++    const result = mobilePushDeviceSchema.safeParse(body);
++    assert.equal(result.success, false);
++    assert.ok(!JSON.stringify(result.error.issues.map((issue) => issue.message)).includes(body.token));
++  }
++});
++
++test("disabled or incomplete push configuration queues and sends nothing", () => withEnv({ ...configured, mobilePushMode: "DISABLED" }, async () => {
++  assert.equal(mobilePushConfigured(), false);
++  const database = new Proxy({}, { get: () => { throw new Error("The database must not be used when push is disabled"); } });
++  assert.equal(await queueMobilePushDeliveries(database, [{ notificationId: randomUUID(), beneficiaryId: randomUUID() }]), 0);
++  assert.deepEqual(await dispatchMobilePushes({ database, sender: () => assert.fail("No provider call") }), { claimed: 0, sent: 0, cancelled: 0, failed: 0, retrying: 0 });
++  await withEnv({ mobilePushMode: "EXPO", fieldEncryptionKey: undefined }, () => assert.equal(mobilePushConfigured(), false));
++  await withEnv({ mobilePushMode: "EXPO", mobileAuthSecret: undefined }, () => assert.equal(mobilePushConfigured(), false));
++}));
+diff --git a/test/mobileUpdates.test.js b/test/mobileUpdates.test.js
+new file mode 100644
+index 0000000..5adde82
+--- /dev/null
++++ b/test/mobileUpdates.test.js
+@@ -0,0 +1,127 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import { createServer } from "node:http";
++import { once } from "node:events";
++import { io as createSocketClient } from "socket.io-client";
++import {
++  attachRealtimeServer,
++  authenticateMobileSocket,
++  clearRealtimePublisher,
++  closeMobileSessionSockets,
++  publishBeneficiaryEvent,
++  publishRealtimeEvent,
++} from "../src/realtime/socket.js";
++import { mobileNotificationMessage } from "../src/modules/mobile/mobileNotifications.service.js";
++import { notifyBeneficiaries } from "../src/modules/mobile/mobileUpdates.service.js";
++
++const beneficiaryA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
++const beneficiaryB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
++
++test("beneficiaries get only their own updates on the mobile namespace, never staff events, and logout closes them", async () => {
++  const httpServer = createServer();
++  const sessions = {
++    a: { sessionId: "session-a", beneficiaryId: beneficiaryA, expiresAt: Date.now() + 60_000 },
++    b: { sessionId: "session-b", beneficiaryId: beneficiaryB, expiresAt: Date.now() + 60_000 },
++    pending: { sessionId: "session-p", beneficiaryId: null, expiresAt: Date.now() + 60_000 },
++  };
++  const io = attachRealtimeServer(httpServer, {
++    authenticate: async () => { throw Object.assign(new Error("staff only"), { data: { code: "INVALID_TOKEN" } }); },
++    authenticateMobileClient: async (socket) => {
++      const session = sessions[socket.handshake.auth?.token];
++      if (!session) throw Object.assign(new Error("expired"), { data: { code: "SESSION_EXPIRED" } });
++      return session;
++    },
++  });
++  await new Promise((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
++  const url = `http://127.0.0.1:${httpServer.address().port}/mobile`;
++  const connect = (token) => createSocketClient(url, { auth: { token }, transports: ["websocket"], forceNew: true, reconnection: false });
++  try {
++    const bad = connect("nope");
++    assert.equal((await once(bad, "connect_error"))[0].data.code, "SESSION_EXPIRED");
++    bad.close();
++
++    const clients = { a: connect("a"), b: connect("b"), pending: connect("pending") };
++    const ready = await Promise.all(Object.values(clients).map((client) => once(client, "realtime.ready")));
++    assert.deepEqual(ready.map(([payload]) => payload.linked), [true, true, false]);
++    const received = { a: [], b: [], pending: [] };
++    for (const [name, client] of Object.entries(clients)) {
++      client.onAny((event, payload) => received[name].push({ event, payload }));
++    }
++
++    // Staff events are never delivered on the mobile namespace, even unscoped ones.
++    await publishRealtimeEvent("dashboard.metrics.updated", { data: { reason: "TEST" } });
++    // Unknown kinds and missing beneficiaries are dropped.
++    assert.equal(publishBeneficiaryEvent(beneficiaryA, { type: "STAFF_SECRET" }), false);
++    assert.equal(publishBeneficiaryEvent(null, { type: "CLAIM_VERIFIED" }), false);
++    assert.equal(publishBeneficiaryEvent(beneficiaryA, { type: "CLAIM_VERIFIED", claimId: "c1", distributionId: "d1" }), true);
++    await new Promise((resolve) => setTimeout(resolve, 100));
++    assert.equal(received.a.length, 1);
++    assert.deepEqual(received.a[0].event, "beneficiary.updated");
++    assert.deepEqual(received.a[0].payload.data, { type: "CLAIM_VERIFIED", notificationId: null, claimId: "c1", distributionId: "d1", scheduleId: null });
++    assert.deepEqual([received.b.length, received.pending.length], [0, 0]);
++
++    // A client cannot publish.
++    clients.b.emit("beneficiary.updated", { data: { type: "CLAIM_VERIFIED" } });
++    const [error] = await once(clients.b, "realtime.error");
++    assert.equal(error.code, "CLIENT_EVENT_PUBLICATION_FORBIDDEN");
++
++    const closed = once(clients.a, "disconnect");
++    closeMobileSessionSockets("session-a");
++    await closed;
++    assert.equal(clients.b.connected, true);
++    Object.values(clients).forEach((client) => client.close());
++  } finally {
++    clearRealtimePublisher(io);
++    io.close();
++  }
++});
++
++test("the mobile socket accepts only a valid beneficiary session", async () => {
++  const valid = await authenticateMobileSocket({ handshake: { auth: { token: " gya_mobile_x " } } }, async (authorization) => {
++    assert.equal(authorization, "Bearer gya_mobile_x");
++    return { sessionId: "s", expiresAt: new Date(1_000), account: { beneficiaryId: beneficiaryA } };
++  });
++  assert.deepEqual(valid, { sessionId: "s", beneficiaryId: beneficiaryA, expiresAt: 1_000 });
++  await assert.rejects(authenticateMobileSocket({ handshake: { auth: {} } }, async () => { throw new Error("401"); }),
++    (error) => error.data.code === "SESSION_EXPIRED" && !String(error.message).includes("401"));
++});
++
++test("notices are written once per event key, only for linked phone accounts, with the app's texts", async () => {
++  const notifications = [];
++  const database = {
++    mobileBeneficiaryAccount: { findMany: async ({ where }) => where.beneficiaryId.in.filter((id) => id === beneficiaryA).map((beneficiaryId) => ({ beneficiaryId })) },
++    notification: {
++      findMany: async ({ where }) => notifications.filter((row) => where.deduplicationKey.in.includes(row.deduplicationKey))
++        .map((row) => ({ ...row, notificationId: `n-${row.deduplicationKey.slice(0, 6)}` })),
++      createMany: async ({ data }) => { notifications.push(...data); return { count: data.length }; },
++    },
++    beneficiaryMobilePushDevice: { findMany: async () => [] },
++  };
++  const update = { beneficiaryId: beneficiaryA, type: "ASSISTANCE_RELEASED", key: "ASSISTANCE_RELEASED:claim-1", claimId: "claim-1" };
++  assert.equal(await notifyBeneficiaries([update, { ...update, beneficiaryId: beneficiaryB, key: "other" }], database), 1);
++  assert.equal(await notifyBeneficiaries([update], database), 0, "a replayed staff action adds no second notice");
++  assert.equal(await notifyBeneficiaries([{ ...update, type: "NOT_A_NOTICE", key: "x" }], database), 0);
++  assert.equal(notifications.length, 1);
++  assert.deepEqual(
++    { channel: notifications[0].channel, status: notifications[0].status, message: notifications[0].message, messageBs: notifications[0].messageBs },
++    { channel: "IN_APP", status: "SENT", ...mobileNotificationMessage("ASSISTANCE_RELEASED") },
++  );
++  assert.match(notifications[0].deduplicationKey, /^[0-9a-f]{64}$/);
++  // A failing database never fails the staff request.
++  assert.equal(await notifyBeneficiaries([update], { mobileBeneficiaryAccount: { findMany: async () => { throw new Error("down"); } } }), 0);
++});
++
++test("a completed payout alerts the phone and updates the open app once, from the notice the payout saved", async () => {
++  const { announceCompletedPayout } = await import("../src/modules/mobile/mobileUpdates.service.js");
++  const { createHash } = await import("node:crypto");
++  const lookups = [];
++  const database = {
++    notification: { findUnique: async ({ where }) => { lookups.push(where.deduplicationKey);
++      return { notificationId: "n1", beneficiaryId: beneficiaryA, distributionId: "d1", channel: "IN_APP" }; } },
++    beneficiaryMobilePushDevice: { findMany: async () => [] },
++  };
++  assert.equal(await announceCompletedPayout({ status: "PENDING", referenceNo: "R1" }, database), 0, "nothing before completion");
++  assert.equal(await announceCompletedPayout({ status: "COMPLETED", referenceNo: "R1", claimId: "c1" }, database), 1);
++  assert.deepEqual(lookups, [createHash("sha256").update("R1").digest("hex")]);
++  assert.equal(await announceCompletedPayout({ status: "COMPLETED", referenceNo: "R1" }, { notification: { findUnique: async () => null } }), 0);
++});

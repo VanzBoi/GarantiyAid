@@ -6,6 +6,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 // Exercises the push module, settings card and alert bridge without a device, Expo project or FCM.
+const withPullRefresh = (components) => new Proxy(components, { get: (target, key) => (key === 'usePullRefresh' && !(key in target) ? () => {} : target[key]) });
 function loadSource(file, mocks, globals = {}) {
   const output = ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', 'src', file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true },
@@ -14,6 +15,8 @@ function loadSource(file, mocks, globals = {}) {
   const required = [];
   vm.runInNewContext(output, { ...globals, exports, Promise, require: (name) => {
     required.push(name);
+    // Pull to refresh only registers a handler; a screen rendered outside navigation has nothing to register.
+    if (name === '../components' && mocks[name]) return withPullRefresh(mocks[name]);
     assert.ok(name in mocks, `Unexpected import: ${name}`);
     return mocks[name];
   } });

@@ -1,6 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -13,7 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Bot, History, Send, Sparkles, UserRound, Headset } from 'lucide-react-native';
 import { FadeIn, go, IconCircle, LanguageToggle, Notice, openRoute, styles, Txt } from '../components';
 import { peso, useDemo } from '../state';
-import { ApiRequestError, askAssistant, isUnavailableOnServer } from '../api';
+import { ApiRequestError, askAssistant, currentOfficeChat, escalateOfficeChat, isUnavailableOnServer, IS_SHARED_BACKEND } from '../api';
 import {
   formatDate,
   formatDateTime,
@@ -23,7 +24,9 @@ import {
 } from '../format';
 import { colors as c } from '../theme';
 
-type Message = { id: number; role: 'user' | 'assistant'; en: string; bs: string; failed?: boolean };
+type Message = { id: number | string; role: 'user' | 'assistant' | 'staff'; en: string; bs: string; failed?: boolean };
+// While the conversation waits for staff, their reply is read again this often (only with the app in front).
+const STAFF_REPLY_CHECK_MS = 20_000;
 const greeting: Message = {
   id: 0,
   role: 'assistant',
@@ -40,6 +43,48 @@ export function HelpScreen() {
   const busy = useRef(false);
   const nextId = useRef(1);
   const scroll = useRef<ScrollView>(null);
+  // Office chatbot (shared staff backend): the conversation was handed to staff, who reply from the web app.
+  const [withStaff, setWithStaff] = useState(false);
+  const [escalating, setEscalating] = useState(false);
+  const officeChat = IS_SHARED_BACKEND && !!accessToken;
+  // The saved conversation, with staff replies, replaces what is shown; answers from records shown only here stay.
+  const showOfficeChat = async () => {
+    const chat = await currentOfficeChat().catch(() => null);
+    if (!chat || !['ACTIVE', 'ESCALATED'].includes(chat.session.status)) {
+      setWithStaff(false);
+      return;
+    }
+    setWithStaff(chat.session.status === 'ESCALATED');
+    setMessages((previous) => {
+      const local = previous.filter((message) => typeof message.id === 'number' && message.id !== 0 && message.role === 'assistant' && message.id < 0);
+      return [greeting, ...chat.messages.map((message) => ({ id: message.id, role: message.role, en: message.text, bs: message.text })), ...local];
+    });
+  };
+  useEffect(() => {
+    if (officeChat) void showOfficeChat();
+  }, [officeChat]);
+  useEffect(() => {
+    if (!officeChat || !withStaff) return;
+    const timer = setInterval(() => { if (AppState.currentState === 'active') void showOfficeChat(); }, STAFF_REPLY_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [officeChat, withStaff]);
+  const askStaff = async () => {
+    if (escalating) return;
+    setEscalating(true);
+    try {
+      await escalateOfficeChat(language);
+      setWithStaff(true);
+      setMessages((previous) => [...previous, { id: -id(), role: 'assistant',
+        en: 'I sent this conversation to the barangay office staff. Their reply will appear here; you can leave this screen and come back. For your own records, Talk to staff also works.',
+        bs: 'Gipadala nako kini nga panag-istorya sa staff sa barangay office. Ang ilang tubag makita dinhi; mahimo nimong biyaan kini nga screen ug mobalik. Alang sa imong kaugalingong rekord, magamit usab ang Pakigsulti sa staff.' }]);
+    } catch {
+      setMessages((previous) => [...previous, { id: -id(), role: 'assistant', failed: true,
+        en: 'The conversation could not be sent to staff. Check your internet connection and try again, or use Talk to staff.',
+        bs: 'Wala maipadala sa staff ang panag-istorya. Susiha ang internet ug sulayi pag-usab, o gamita ang Pakigsulti sa staff.' }]);
+    } finally {
+      setEscalating(false);
+    }
+  };
   const questions = [
     { en: 'When is my next claim?', bs: 'Kanus-a akong sunod nga claim?', kind: 'schedule' },
     { en: 'What is my claim status?', bs: 'Unsa ang kahimtang sa akong claim?', kind: 'status' },
@@ -50,8 +95,8 @@ export function HelpScreen() {
   ];
   const id = () => nextId.current++;
 
-  /** Answers from saved records and fixed guidance, used when the AI assistant is not available. */
-  const scriptedAnswer = (en: string, kind?: string): { en: string; bs: string } => {
+  /** What a question is about, from a suggested question or its words. */
+  const detectKind = (en: string, kind?: string) => {
     const query = en.toLowerCase();
     const asksClaimStatus =
       (query.includes('claim') || query.includes('claimed')) &&
@@ -80,6 +125,12 @@ export function HelpScreen() {
                       query.includes('iskedyul')
                     ? 'schedule'
                     : 'unknown');
+    return detected;
+  };
+
+  /** Answers from saved records and fixed guidance, used when the AI assistant is not available. */
+  const scriptedAnswer = (en: string, kind?: string): { en: string; bs: string } => {
+    const detected = detectKind(en, kind);
     const statusAnswer = (() => {
       if (walletError) {
         return {
@@ -191,12 +242,23 @@ export function HelpScreen() {
     const history = [...messages.slice(1), question]
       .filter((message) => !message.failed)
       .slice(-20)
-      .map((message) => ({ role: message.role, text: t(message.en, message.bs) }));
+      // Staff replies are part of the office conversation, which the office chatbot already has.
+      .map((message) => ({ role: message.role === 'user' ? 'user' as const : 'assistant' as const, text: t(message.en, message.bs) }));
     setMessages((previous) => [...previous, question]);
     try {
-      const { text } = await askAssistant(accessToken, history, language);
+      const { text, escalated } = await askAssistant(accessToken, history, language);
       saveChat?.([{ role: 'user', text: shown }, { role: 'assistant', text }]);
       setMessages((previous) => [...previous, { id: id(), role: 'assistant', en: text, bs: text }]);
+      if (IS_SHARED_BACKEND) {
+        // The office chatbot gives general guidance only; the person's own schedule and claim come from their records.
+        const detected = detectKind(en, kind);
+        if (detected === 'schedule' || detected === 'status') {
+          const own = scriptedAnswer(en, kind);
+          setMessages((previous) => [...previous, { id: -id(), role: 'assistant',
+            en: `From your records: ${own.en}`, bs: `Gikan sa imong rekord: ${own.bs}` }]);
+        }
+        if (escalated) setWithStaff(true);
+      }
     } catch (error) {
       if (isUnavailableOnServer(error) || (error instanceof ApiRequestError && error.code === 'ASSISTANT_UNAVAILABLE')) {
         setAiOff(true);
@@ -237,7 +299,11 @@ export function HelpScreen() {
               <Txt variant="small" numberOfLines={2} style={{ fontSize: 12, flex: 1 }}>
                 {aiOff || !accessToken
                   ? t('Basic answers from your records', 'Batakang tubag gikan sa imong rekord')
-                  : t('AI assistant · English or Bisaya', 'AI assistant · Bisaya o English')}
+                  : withStaff
+                    ? t('Waiting for a staff reply', 'Naghulat sa tubag sa staff')
+                    : officeChat
+                      ? t('Barangay office help · English or Bisaya', 'Tabang sa barangay office · Bisaya o English')
+                      : t('AI assistant · English or Bisaya', 'AI assistant · Bisaya o English')}
               </Txt>
             </View>
           </View>
@@ -274,7 +340,12 @@ export function HelpScreen() {
           onContentSizeChange={() => { if (messages.length > 1) scroll.current?.scrollToEnd({ animated: true }); }}
         >
           <Notice>
-            {aiOff || !accessToken
+            {officeChat && !aiOff
+              ? t(
+                  'Answers are general guidance from the barangay office, and your own schedule and claim come from your records. Tap Ask staff to reply to send this conversation to staff. Never share your password or codes.',
+                  'Ang tubag kay kinatibuk-ang giya gikan sa barangay office, ug ang imong iskedyul ug claim gikan sa imong rekord. I-tap ang Patubaga ang staff aron ipadala kini nga panag-istorya sa staff. Ayaw ipaambit ang password o code.',
+                )
+              : aiOff || !accessToken
               ? t(
                   'Schedule and claim answers use your saved account. Other answers are general guidance. Talk to staff for help with your case.',
                   'Ang iskedyul ug kahimtang sa claim gikan sa imong account. Kinatibuk-ang giya ang ubang tubag. Pakigsulti sa staff alang sa imong kaso.',
@@ -288,12 +359,13 @@ export function HelpScreen() {
             <FadeIn key={message.id} distance={8}>
               <View
                 accessible
-                accessibilityLabel={`${message.role === 'user' ? t('You', 'Ikaw') : t('Assistant', 'Assistant')}: ${t(message.en, message.bs)}`}
+                accessibilityLabel={`${message.role === 'user' ? t('You', 'Ikaw') : message.role === 'staff' ? t('Staff', 'Staff') : t('Assistant', 'Assistant')}: ${t(message.en, message.bs)}`}
                 style={[s.messageRow, message.role === 'user' && { justifyContent: 'flex-end' }]}
               >
                 {message.role === 'assistant' && (
                   <IconCircle icon={Sparkles} size={32} tone={message.failed ? 'amber' : 'primary'} />
                 )}
+                {message.role === 'staff' && <IconCircle icon={Headset} size={32} tone="green" />}
                 <View style={[s.bubble, message.role === 'user' ? s.userBubble : s.assistantBubble, message.failed && s.failedBubble]}>
                   <Txt
                     selectable
@@ -318,6 +390,24 @@ export function HelpScreen() {
                 <Txt variant="small" style={{ color: c.muted }}>{t('Thinking…', 'Naghunahuna…')}</Txt>
               </View>
             </View>
+          )}
+          {officeChat && !aiOff && messages.length > 1 && !withStaff && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('Ask staff to reply', 'Patubaga ang staff')}
+              accessibilityState={{ disabled: escalating }}
+              disabled={escalating}
+              onPress={() => void askStaff()}
+              style={({ pressed }) => [s.question, { flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start' }, pressed && { backgroundColor: c.primarySoft }]}
+            >
+              {escalating ? <ActivityIndicator size="small" color={c.primary} /> : <Headset size={17} color={c.primary} />}
+              <Txt variant="label" style={{ color: c.primary, fontSize: 14 }}>{t('Ask staff to reply', 'Patubaga ang staff')}</Txt>
+            </Pressable>
+          )}
+          {withStaff && (
+            <Notice tone="success">
+              {t('Staff have this conversation. Their reply will appear here.', 'Naa na sa staff kini nga panag-istorya. Ang ilang tubag makita dinhi.')}
+            </Notice>
           )}
           {messages.length === 1 && (
             <View style={{ gap: 10 }}>
