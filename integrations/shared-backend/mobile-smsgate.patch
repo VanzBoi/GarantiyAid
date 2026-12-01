@@ -1,0 +1,243 @@
+diff --git a/.env.example b/.env.example
+index 9de4e69..dc75491 100644
+--- a/.env.example
++++ b/.env.example
+@@ -113,3 +113,9 @@ MOBILE_AUTH_MODE=DISABLED
+ MOBILE_AUTH_SECRET=
+ MOBILE_SMS_SEMAPHORE_API_KEY=
+ MOBILE_SMS_SENDER_NAME=
++# SMSGate Android Cloud Server, independent of the staff notification provider.
++# AUTO preserves existing Semaphore/SimGate selection. SMSGATE uses only the credentials below.
++MOBILE_SMS_PROVIDER=AUTO
++SMSGATE_USERNAME=
++SMSGATE_PASSWORD=
++SMSGATE_DEVICE_ID=
+diff --git a/src/config/env.js b/src/config/env.js
+index a05429d..670809b 100644
+--- a/src/config/env.js
++++ b/src/config/env.js
+@@ -32,6 +32,10 @@ const environmentSchema = z.object({
+   MOBILE_AUTH_MODE: z.enum(["DISABLED", "DEVELOPMENT", "SMS"]).default("DISABLED"),
+   MOBILE_AUTH_SECRET: optionalTrimmedString.pipe(z.string().min(32).optional()),
+   MOBILE_SMS_SEMAPHORE_API_KEY: optionalTrimmedString,
++  MOBILE_SMS_PROVIDER: z.enum(["AUTO", "SMSGATE"]).default("AUTO"),
++  SMSGATE_USERNAME: optionalTrimmedString,
++  SMSGATE_PASSWORD: optionalTrimmedString,
++  SMSGATE_DEVICE_ID: optionalTrimmedString,
+   MOBILE_SMS_SENDER_NAME: optionalTrimmedString.pipe(z.string().max(11).optional()),
+   MOBILE_SMS_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(10_000).default(8_000),
+   MOBILE_AUTH_PUBLIC_KEY: optionalTrimmedString,
+@@ -120,6 +124,14 @@ const environmentSchema = z.object({
+     }
+   }
+ 
++  if (value.MOBILE_SMS_PROVIDER === "SMSGATE") {
++    for (const name of ["SMSGATE_USERNAME", "SMSGATE_PASSWORD", "SMSGATE_DEVICE_ID"]) {
++      if (!value[name] || /\s/.test(value[name])) {
++        context.addIssue({ code: "custom", path: [name], message: `${name} is required without whitespace when MOBILE_SMS_PROVIDER is SMSGATE.` });
++      }
++    }
++  }
++
+   if (value.EMAIL_PROVIDER_MODE === "GMAIL_API") {
+     for (const name of ["GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN", "GMAIL_SENDER_EMAIL"]) {
+       if (!value[name]) {
+@@ -255,6 +267,10 @@ export const env = {
+   mobileAuthMode: parsedEnvironment.data.MOBILE_AUTH_MODE,
+   mobileAuthSecret: parsedEnvironment.data.MOBILE_AUTH_SECRET,
+   mobileSmsSemaphoreApiKey: parsedEnvironment.data.MOBILE_SMS_SEMAPHORE_API_KEY,
++  mobileSmsProvider: parsedEnvironment.data.MOBILE_SMS_PROVIDER,
++  smsGateUsername: parsedEnvironment.data.SMSGATE_USERNAME,
++  smsGatePassword: parsedEnvironment.data.SMSGATE_PASSWORD,
++  smsGateDeviceId: parsedEnvironment.data.SMSGATE_DEVICE_ID,
+   mobileSmsSenderName: parsedEnvironment.data.MOBILE_SMS_SENDER_NAME,
+   mobileSmsTimeoutMs: parsedEnvironment.data.MOBILE_SMS_TIMEOUT_MS,
+   mobileAuthPublicKey: parsedEnvironment.data.MOBILE_AUTH_PUBLIC_KEY?.replaceAll("\\n", "\n"),
+diff --git a/src/modules/mobile/mobileSms.service.js b/src/modules/mobile/mobileSms.service.js
+index dba4677..76c00ac 100644
+--- a/src/modules/mobile/mobileSms.service.js
++++ b/src/modules/mobile/mobileSms.service.js
+@@ -2,8 +2,10 @@ import { env } from "../../config/env.js";
+ import { AppError } from "../../utils/AppError.js";
+ 
+ import { createSimgateSmsProvider } from "../notifications/simgateSms.provider.js";
++import { sendSmsGateOtp } from "./smsGateOtp.provider.js";
+ 
+ export function mobileSmsConfigured() {
++  if (env.mobileSmsProvider === "SMSGATE") return Boolean(env.smsGateUsername && env.smsGatePassword && env.smsGateDeviceId);
+   return Boolean(env.mobileSmsSemaphoreApiKey || (env.smsProviderMode === "SIMGATE" && env.simgateApiKey && env.simgateDeviceId));
+ }
+ 
+@@ -14,6 +16,10 @@ export async function sendMobileOtpSms(contactNumber, code) {
+   if (!/^\+639\d{9}$/.test(contactNumber) || !/^\d{6}$/.test(code)) throw new Error("Invalid internal OTP delivery request");
+   const number = contactNumber.slice(1);
+   const message = `GarantiyAid verification code: ${code}. Expires in 5 minutes. Keep this code private.`;
++  if (env.mobileSmsProvider === "SMSGATE") {
++    await sendSmsGateOtp({ contactNumber, message, username: env.smsGateUsername, password: env.smsGatePassword, deviceId: env.smsGateDeviceId, timeoutMs: env.mobileSmsTimeoutMs });
++    return;
++  }
+   if (!env.mobileSmsSemaphoreApiKey) {
+     const result = await createSimgateSmsProvider().send({ recipient: contactNumber, message });
+     if (!result.success) throw new AppError(503, "OTP_DELIVERY_FAILED", "The phone gateway could not confirm acceptance. Request a new code after one minute.");
+diff --git a/src/modules/mobile/smsGateOtp.provider.js b/src/modules/mobile/smsGateOtp.provider.js
+new file mode 100644
+index 0000000..cb92dbb
+--- /dev/null
++++ b/src/modules/mobile/smsGateOtp.provider.js
+@@ -0,0 +1,30 @@
++import { AppError } from "../../utils/AppError.js";
++
++// SMSGate (sms-gate.app) uses Basic auth, unlike SimGate (simgate.app).
++// Keep the endpoint fixed so gateway credentials cannot be redirected elsewhere.
++export const SMSGATE_MESSAGES_URL = "https://api.sms-gate.app/3rdparty/v1/messages";
++
++export async function sendSmsGateOtp({ contactNumber, message, username, password, deviceId, timeoutMs }, fetchImpl = fetch) {
++  try {
++    const response = await fetchImpl(SMSGATE_MESSAGES_URL, {
++      method: "POST", redirect: "error", signal: AbortSignal.timeout(timeoutMs),
++      headers: {
++        "Content-Type": "application/json",
++        Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`,
++      },
++      body: JSON.stringify({
++        textMessage: { text: message }, phoneNumbers: [contactNumber], deviceId,
++        ttl: 300, priority: 100,
++      }),
++    });
++    if (!response.ok) throw new Error("Gateway rejected request");
++    const result = await response.json();
++    if (typeof result?.id !== "string" || !result.id.trim()
++      || !["pending", "processed", "sent", "delivered"].includes(String(result.state).toLowerCase())) {
++      throw new Error("Gateway did not confirm acceptance");
++    }
++    // Acceptance is not delivery. Never log/return the provider body, code or credentials.
++  } catch {
++    throw new AppError(503, "OTP_DELIVERY_FAILED", "The verification text could not be sent. Wait one minute, then request a new code.");
++  }
++}
+diff --git a/test/mobileSms.test.js b/test/mobileSms.test.js
+new file mode 100644
+index 0000000..8d2af2c
+--- /dev/null
++++ b/test/mobileSms.test.js
+@@ -0,0 +1,79 @@
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import test from "node:test";
++import { env } from "../src/config/env.js";
++import { mobileSmsConfigured, sendMobileOtpSms } from "../src/modules/mobile/mobileSms.service.js";
++import { sendSmsGateOtp, SMSGATE_MESSAGES_URL } from "../src/modules/mobile/smsGateOtp.provider.js";
++
++const input = { contactNumber: "+639171234567", message: "GarantiyAid verification code: 012345. Expires in 5 minutes. Keep this code private.", username: "fixture-user", password: "fixture-password", deviceId: "fixture-device", timeoutMs: 1000 };
++
++test("SMSGate sends one expiring OTP to the selected device using cloud Basic auth", async () => {
++  for (const state of ["Pending", "Processed", "Sent", "Delivered"]) {
++    await sendSmsGateOtp(input, async (url, request) => {
++      assert.equal(url, SMSGATE_MESSAGES_URL);
++      assert.equal(request.method, "POST");
++      assert.equal(request.redirect, "error");
++      assert.equal(request.headers.Authorization, `Basic ${Buffer.from("fixture-user:fixture-password").toString("base64")}`);
++      assert.ok(request.signal instanceof AbortSignal);
++      assert.deepEqual(JSON.parse(request.body), {
++        textMessage: { text: input.message }, phoneNumbers: [input.contactNumber], deviceId: input.deviceId, ttl: 300, priority: 100,
++      });
++      return Response.json({ id: "fixture-message", state }, { status: 202 });
++    });
++  }
++});
++
++test("SMSGate errors and ambiguous replies fail closed without exposing gateway details or retrying", async () => {
++  for (const respond of [
++    () => Response.json({ secret: input.password }, { status: 401 }),
++    () => Response.json({ error: "quota" }, { status: 429 }),
++    () => Response.json({ id: "fixture", state: "Failed" }, { status: 202 }),
++    () => Response.json({ id: "fixture", state: "Cancelled" }, { status: 202 }),
++    () => Response.json({ state: "Pending" }),
++    () => Response.json({ id: "fixture" }),
++    () => Response.json(null),
++    () => new Response("not JSON"),
++    () => { throw new DOMException(input.password, "TimeoutError"); },
++  ]) {
++    let calls = 0;
++    await assert.rejects(sendSmsGateOtp(input, async () => { calls++; return respond(); }), error => {
++      assert.equal(error.code, "OTP_DELIVERY_FAILED");
++      assert.equal(error.statusCode, 503);
++      assert.ok(!error.message.includes(input.password));
++      return true;
++    });
++    assert.equal(calls, 1);
++  }
++});
++
++test("mobile SMSGate selection overrides legacy providers and requires its own complete configuration", async t => {
++  const previous = { ...env };
++  const realFetch = globalThis.fetch;
++  t.after(() => { Object.assign(env, previous); globalThis.fetch = realFetch; });
++  Object.assign(env, { mobileAuthMode: "SMS", mobileSmsProvider: "SMSGATE", mobileSmsSemaphoreApiKey: "old-key", smsProviderMode: "SIMGATE", simgateApiKey: "old-key", simgateDeviceId: "old-device", smsGateUsername: input.username, smsGatePassword: input.password, smsGateDeviceId: input.deviceId });
++  assert.equal(mobileSmsConfigured(), true);
++  let calls = 0;
++  globalThis.fetch = async (url, request) => {
++    calls++;
++    assert.equal(url, SMSGATE_MESSAGES_URL);
++    assert.equal(JSON.parse(request.body).deviceId, input.deviceId);
++    assert.match(JSON.parse(request.body).textMessage.text, /012345/);
++    return Response.json({ id: "fixture-message", state: "Pending" }, { status: 202 });
++  };
++  assert.equal(await sendMobileOtpSms(input.contactNumber, "012345"), undefined);
++  assert.equal(calls, 1);
++  env.smsGatePassword = undefined;
++  assert.equal(mobileSmsConfigured(), false);
++  await assert.rejects(sendMobileOtpSms(input.contactNumber, "012345"), { code: "MOBILE_AUTH_UNAVAILABLE" });
++  assert.equal(calls, 1);
++  env.mobileSmsProvider = "AUTO";
++  assert.equal(mobileSmsConfigured(), true, "Legacy provider selection remains available");
++});
++
++test("explicit SMSGate configuration rejects missing credentials at startup", () => {
++  const base = { ...process.env, NODE_ENV: "test", SMS_PROVIDER_MODE: "SIMULATED", MOBILE_SMS_PROVIDER: "SMSGATE", SMSGATE_USERNAME: "", SMSGATE_PASSWORD: "", SMSGATE_DEVICE_ID: "" };
++  const run = overrides => spawnSync(process.execPath, ["--input-type=module", "-e", "import './src/config/env.js'"], { env: { ...base, ...overrides }, encoding: "utf8" });
++  assert.notEqual(run({}).status, 0);
++  assert.equal(run({ MOBILE_SMS_PROVIDER: "AUTO" }).status, 0);
++  assert.equal(run({ SMSGATE_USERNAME: input.username, SMSGATE_PASSWORD: input.password, SMSGATE_DEVICE_ID: input.deviceId }).status, 0);
++});
+diff --git a/docs/mobile-smsgate.md b/docs/mobile-smsgate.md
+new file mode 100644
+index 0000000..4d65245
+--- /dev/null
++++ b/docs/mobile-smsgate.md
+@@ -0,0 +1,35 @@
++# Mobile verification through SMSGate
++
++SMSGate (`sms-gate.app`, Android Cloud Server with a username/password) and SimGate
++(`simgate.app`, API key and paired device) are different services. The mobile APK
++using `/api/v1/mobile` reads this shared backend's settings, not the separate
++mobile demo backend's `SMS_PROVIDER` setting.
++
++For SMSGate, set these private variables on the shared Railway **API** service:
++
++```dotenv
++MOBILE_AUTH_MODE=SMS
++MOBILE_SMS_PROVIDER=SMSGATE
++SMSGATE_USERNAME=<Cloud server username>
++SMSGATE_PASSWORD=<Cloud server password>
++SMSGATE_DEVICE_ID=<Cloud server Device ID>
++```
++
++Keep the existing `MOBILE_AUTH_SECRET`. Deploy the SMSGate adapter with these
++variables. No database migration or APK rebuild is required for this change.
++Credentials remain on the server. The gateway phone must have its cloud service
++running, internet, cellular signal, SMS permission and an active SIM with texting
++allowance. See the [SMSGate cloud setup](https://docs.sms-gate.app/getting-started/public-cloud-server/).
++
++`MOBILE_SMS_PROVIDER=AUTO` preserves the previous Semaphore-first, then SimGate
++selection. `SMSGATE` explicitly selects SMSGate even when legacy credentials exist.
++Staff notification worker settings (`SMS_PROVIDER_MODE`) remain independent.
++
++The request selects the configured device, uses international phone numbers and
++expires after five minutes. Provider rejection, timeout or an unrecognized reply
++returns `OTP_DELIVERY_FAILED`; no raw provider response or code is exposed. A
++queued message is not proof of delivery. After deployment, request one code in the
++APK, confirm receipt and enter it. Failed requests retain the existing one-minute
++retry cooldown. Do not switch authentication to DEVELOPMENT to bypass delivery.
++
++Validation: `node --import ./scripts/test-environment.js --test test/mobileSms.test.js test/simgateSms.test.js`.
