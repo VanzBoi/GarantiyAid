@@ -20,6 +20,7 @@ function loadSource(file, mocks, globals = {}) {
       if (name === '../programs' && !(name in mocks)) return loadSource('programs.ts', {});
       if (name === './biometrics') return { BiometricSummary: 'BiometricSummary', BiometricPrivacy: 'BiometricPrivacy', BiometricConsentScreen: 'BiometricConsentScreen', BiometricEnrollmentScreen: 'BiometricEnrollmentScreen' };
       if (name === './support') return { SupportContent: 'SupportContent' };
+      if (name === '../registration-recovery') return loadSource('registration-recovery.tsx', { react: mocks.react, './components': mocks['../components'] });
       if (name === './document-checklist') return { DocumentChecklist: 'DocumentChecklist' };
       if (name === './document-preview') return { DocumentPreview: 'DocumentPreview' };
       if (name === './notification-settings') return { NotificationSettings: 'NotificationSettings' };
@@ -2100,6 +2101,70 @@ test('My requests names each status and the exact fields, files or selfie staff 
   assert.equal(requests.correctionTargetLabel(intake, 'selfie', en), 'Live selfie');
   assert.equal(requests.correctionTargetLabel(intake, 'f1', en), 'Valid ID (id.jpg)');
   assert.equal(requests.correctionTargetLabel(intake, 'f2', en), 'Death certificate (death.pdf)');
+});
+
+test('a staff recovery referral opens the original login and keeps the registration form closed', async () => {
+  const note = 'Contact the barangay office for account recovery.';
+  const referral = { intakeId: 'registration', kind: 'REGISTRATION', status: 'CORRECTION', submittedAt: '2026-12-01',
+    correction: { note, targets: [] }, details: {}, files: [] };
+  const t = (en) => en;
+  const components = new Proxy({ flow: (step) => { destination = step; } }, { get: (target, key) => target[key] ?? String(key) });
+  let destination;
+  const react = { createElement: (type, props, ...children) => ({ type, props, children }), Fragment: 'Fragment' };
+  const recovery = loadSource('registration-recovery.tsx', { react, './components': components });
+  const nodes = (node) => Array.isArray(node) ? node.flatMap(nodes) : node && typeof node === 'object' ? [node, ...nodes(node.children ?? [])] : [];
+  const button = (tree, label) => nodes(tree).find((node) => node.type === 'Button' && node.children.includes(label));
+  const content = recovery.RegistrationRecovery({ t });
+  assert.match(JSON.stringify(content), /ask your barangay office/);
+  button(content, 'Log in to my existing account').props.onPress();
+  assert.equal(destination, 'login');
+  assert.equal(recovery.isOfficeRecoveryNote('Contact the barangay office for assisted account recovery using your existing record.'), true);
+
+  const ordinary = { ...referral, correction: { note: 'Please correct your address.', targets: ['address'] } };
+  assert.equal(recovery.isRegistrationRecovery({ ...referral, kind: 'BURIAL' }), false);
+  assert.equal(recovery.isRegistrationRecovery({ ...referral, correction: { note, targets: ['address'] } }), false);
+
+  const mocks = {
+    react,
+    'react-native': { StyleSheet: { create: (styles) => styles }, Image: 'Image', Pressable: 'Pressable', View: 'View' },
+    'expo-router': { router: { push: (route) => { destination = route; } } },
+    'expo-document-picker': {}, 'lucide-react-native': components, '../components': components,
+    '../api': { IS_SHARED_BACKEND: true, isLinked: () => false, intakeProgram: () => null, getIntakes: async () => [referral],
+      getOpenPrograms: async () => [] },
+    '../intake-files': { loadDraft: () => assert.fail('Recovery must not open a saved form') },
+    './program-apply': {}, './identity': {}, '../state': { useDemo: () => ({ accessToken: 'session', beneficiary: {}, t }) },
+    '../theme': { colors: {} },
+  };
+  for (const [item, label] of [[referral, 'Account recovery'], [ordinary, 'Needs correction']]) {
+    const { RequestsScreen } = loadSource('screens/requests.tsx', {
+      ...mocks, react: { ...react, useState: (initial) => [initial === null ? [item] : initial, () => {}] },
+    });
+    const screen = RequestsScreen();
+    assert.match(JSON.stringify(screen), new RegExp(label));
+    const resubmit = button(screen, 'Fix and resubmit');
+    if (item === referral) assert.equal(resubmit, undefined);
+    else {
+      resubmit.props.onPress();
+      assert.equal(destination, '/requests/registration');
+    }
+  }
+
+  const slots = [];
+  const effects = [];
+  let cursor = 0;
+  const { RegistrationRequestScreen } = loadSource('screens/requests.tsx', {
+    ...mocks,
+    react: { ...react, useEffect: (fn) => effects.push(fn), useState: (initial) => {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = initial;
+      return [slots[i], (value) => { slots[i] = value; }];
+    } },
+  });
+  RegistrationRequestScreen();
+  for (const effect of effects) effect();
+  await new Promise(setImmediate);
+  cursor = 0;
+  assert.equal(RegistrationRequestScreen().props.title, 'Account recovery');
 });
 
 test('an open QR pass checks for the staff scan while focused and then shows the recorded result, never a local guess', async () => {

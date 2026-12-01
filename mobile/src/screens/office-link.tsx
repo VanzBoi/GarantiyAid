@@ -6,6 +6,7 @@ import { BarangayPicker } from '../barangay-picker';
 import { Badge, Button, Card, DetailRow, go, Notice, Page, ScreenIntro, TextLink, Txt } from '../components';
 import { ApiRequestError, getOfficeBarangays, getOfficeLink, IS_SHARED_BACKEND, requestOfficeLink, type Barangay, type OfficeLink } from '../api';
 import { formatDate } from '../format';
+import { isOfficeRecoveryNote, RegistrationRecovery } from '../registration-recovery';
 import { useDemo } from '../state';
 import type { Translate } from '../format';
 
@@ -112,6 +113,12 @@ export function OfficeLinkScreen() {
           <>
             <ScreenIntro icon={Landmark} title={title} />
             <Notice>{t('Connecting to the barangay office is not available yet. Your account still works as usual.', 'Wala pa magamit ang pagkonektar sa barangay office. Mogana gihapon ang imong account.')}</Notice>
+          </>
+        ) : IS_SHARED_BACKEND && link.status === 'rejected' && isOfficeRecoveryNote(link.reviewNote) ? (
+          <>
+            <ScreenIntro icon={Landmark} tone="amber" title={t('Account recovery', 'Pagbawi sa account')} />
+            <RegistrationRecovery t={t} />
+            <Button icon={RefreshCw} variant="outline" onPress={() => void load()}>{t('Check status', 'Susiha ang status')}</Button>
           </>
         ) : (
           <>

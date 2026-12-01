@@ -16,6 +16,7 @@ import {
 import { enrollmentStatus } from './program-apply';
 import { clearDraft, listSavedFiles, loadDraft, rememberSentFiles, saveDraft, saveFile, sentFiles, type SavedFile } from '../intake-files';
 import { SelfieCamera } from './identity';
+import { isOfficeRecoveryNote, isRegistrationRecovery, RegistrationRecovery } from '../registration-recovery';
 import { useDemo } from '../state';
 import { colors as c } from '../theme';
 import type { Translate } from '../format';
@@ -235,6 +236,8 @@ export function RegistrationRequestScreen() {
   const { accessToken, beneficiary, registration, refreshAccount, t } = useDemo();
   const [draft, setDraft] = useState<RegistrationDraft | null>(null);
   const [intake, setIntake] = useState<Intake | null | undefined>(undefined);
+  const [intakeLoadFailed, setIntakeLoadFailed] = useState(false);
+  const [intakeRetry, setIntakeRetry] = useState(0);
   const [selfie, setSelfie] = useState('');
   const [camera, setCamera] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
@@ -255,7 +258,19 @@ export function RegistrationRequestScreen() {
     let active = true;
     void (async () => {
       let current: Intake | null = null;
-      try { current = (await getIntakes(accessToken)).find((item) => item.kind === 'REGISTRATION') ?? null; } catch { current = null; }
+      setIntake(undefined);
+      setIntakeLoadFailed(false);
+      try {
+        current = (await getIntakes(accessToken)).find((item) => item.kind === 'REGISTRATION') ?? null;
+      } catch {
+        if (active) setIntakeLoadFailed(true);
+        return;
+      }
+      if (!active) return;
+      if (isRegistrationRecovery(current)) {
+        setIntake(current);
+        return;
+      }
       let saved = await loadDraft<RegistrationDraft>(REGISTRATION_DRAFT);
       // Drafts saved before the Program step keep their place one step later.
       if (saved && saved.version !== 2) saved = { ...saved, version: 2, step: saved.step >= 1 ? saved.step + 1 : saved.step, programId: '', programName: '' };
@@ -290,7 +305,7 @@ export function RegistrationRequestScreen() {
       if (active) { setIntake(current); setDraft(next); }
     })();
     return () => { active = false; };
-  }, [accessToken]);
+  }, [accessToken, intakeRetry]);
 
   // Keep what was typed, so going back or leaving the form loses nothing. The selfie is never stored.
   useEffect(() => {
@@ -301,11 +316,20 @@ export function RegistrationRequestScreen() {
 
   const title = t('Registration request', 'Request sa pagparehistro');
   if (!IS_SHARED_BACKEND || !accessToken || !beneficiary) return <Page title={title}><Notice>{t('Log in first.', 'Log in una.')}</Notice></Page>;
-  if (!draft || intake === undefined) return <Page title={title}><LoadingSkeleton label={t('Loading your details…', 'Gi-load ang imong detalye…')} lines={4} /></Page>;
   if (isLinked(beneficiary) || intake?.status === 'COMPLETED') {
     return <Page title={title}><ScreenIntro icon={Check} tone="green" title={t('Registration approved', 'Naaprobahan ang rehistro')} />
       <Button onPress={() => router.replace('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button></Page>;
   }
+  if (isRegistrationRecovery(intake) || (intake === null && beneficiary.linkStatus === 'REJECTED' && isOfficeRecoveryNote(beneficiary.linkNote))) {
+    return <Page title={t('Account recovery', 'Pagbawi sa account')}><RegistrationRecovery t={t} /></Page>;
+  }
+  if (intakeLoadFailed) {
+    return <Page title={title}>
+      <Notice tone="error">{t('Could not check your registration. Check your connection and try again.', 'Wala masusi ang imong rehistro. Susiha ang koneksyon ug sulayi pag-usab.')}</Notice>
+      <Button onPress={() => setIntakeRetry((attempt) => attempt + 1)}>{t('Try again', 'Sulayi pag-usab')}</Button>
+    </Page>;
+  }
+  if (!draft || intake === undefined) return <Page title={title}><LoadingSkeleton label={t('Loading your details…', 'Gi-load ang imong detalye…')} lines={4} /></Page>;
   if (intake?.status === 'SUBMITTED') {
     return <Page title={title}><ScreenIntro icon={Send} tone="amber" title={t('Waiting for review', 'Naghulat sa pagsusi')}
       subtitle={t('Your registration was sent. Staff will tell you here if anything needs correcting.', 'Napadala na ang imong rehistro. Isulti sa staff dinhi kung naay kinahanglan tul-iron.')} />
@@ -647,11 +671,17 @@ export function RequestsScreen() {
   const title = t('My requests', 'Akong mga request');
   if (!IS_SHARED_BACKEND || !accessToken) return <Page title={title}><Notice>{t('Requests are handled by your barangay office.', 'Ang barangay office ang modumala sa mga request.')}</Notice></Page>;
   const registration = intakes?.find((item) => item.kind === 'REGISTRATION');
-  const chosen = registration ? intakeProgram(registration) : null;
+  const chosen = registration && !isRegistrationRecovery(registration) ? intakeProgram(registration) : null;
+  const recoveryWithoutIntake = !registration && beneficiary?.linkStatus === 'REJECTED' && isOfficeRecoveryNote(beneficiary.linkNote);
 
   return (
     <Page title={title}>
-      {!registration && !isLinked(beneficiary) && intakes ? (
+      {recoveryWithoutIntake && intakes ? (
+        <Card style={{ gap: 10 }}>
+          <Badge tone="warning">{t('Account recovery', 'Pagbawi sa account')}</Badge>
+          <RegistrationRecovery t={t} />
+        </Card>
+      ) : !registration && !isLinked(beneficiary) && intakes ? (
         <Card style={{ gap: 10 }}>
           <Txt variant="label">{t('Complete your registration', 'Kompletoha ang imong rehistro')}</Txt>
           <Txt variant="small">{t('Send your details, documents and a live selfie so your barangay can register you.', 'Ipadala ang imong detalye, dokumento ug live selfie aron marehistro ka sa imong barangay.')}</Txt>
@@ -662,10 +692,11 @@ export function RequestsScreen() {
       {error ? <Notice tone="error">{error}</Notice> : null}
       {intakes && !intakes.length && isLinked(beneficiary) ? <EmptyState icon={FileText} title={t('No requests yet', 'Wala pay request')} /> : null}
       {intakes?.map((item) => {
-        const status = intakeStatus(item.status, t);
+        const recovery = isRegistrationRecovery(item);
+        const status = recovery ? { label: t('Account recovery', 'Pagbawi sa account'), tone: 'warning' as const } : intakeStatus(item.status, t);
         const burial = item.kind === 'BURIAL';
         return (
-          <Card key={item.intakeId} style={{ gap: 10, ...(item.status === 'CORRECTION' ? s.flagged : {}) }}>
+          <Card key={item.intakeId} style={{ gap: 10, ...(item.status === 'CORRECTION' && !recovery ? s.flagged : {}) }}>
             <View style={s.row}>
               {burial ? <HeartHandshake size={22} color={c.primary} /> : <UserRound size={22} color={c.primary} />}
               <View style={{ flex: 1 }}>
@@ -674,7 +705,7 @@ export function RequestsScreen() {
               </View>
               <Badge tone={status.tone}>{status.label}</Badge>
             </View>
-            {item.status === 'CORRECTION' ? (
+            {recovery ? <RegistrationRecovery t={t} /> : item.status === 'CORRECTION' ? (
               <>
                 {item.correction?.note ? <Notice tone="warning">{t('Staff: ', 'Staff: ')}{item.correction.note}</Notice> : null}
                 {item.correction?.targets?.length ? (
