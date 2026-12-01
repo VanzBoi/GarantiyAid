@@ -163,13 +163,52 @@ PASS = actually tested and working. FIXED = was broken, fixed and retested. BLOC
 4. Sign up with a real number once the team's SMS gateway works again.
 5. Switch to Bisaya and go through Home, Wallet, the QR pass and Profile.
 
-## 10. Commands
+## 10. Follow-up: QR pass after staff open the event (later on 1 December)
+
+The staff backend was updated with `e4a721f` ("Fix mobile QR selection across distribution appointments"), deployed to Railway at 03:24. The overview now returns `nextQrSchedule`, and the claim pass is issued for the first appointment that uses QR, which can be later than `nextSchedule`.
+
+**Why a linked account could still see "not linked".**
+- The server reads the link on every request (`authenticateMobile`).
+- The database does not allow a `LINKED` account without a beneficiary (`mobile_beneficiary_accounts_link_state_check`).
+- So `LINK_REQUIRED` always reflects the server at that moment. The app showed an answer from *before* the link and did not ask again when the person came back to the screen. Only "Refresh pass" asked again, and it did not re-read the account or the schedule.
+
+**Fixes (mobile only):**
+- **Asking again.** On return to the screen or to the app, a refused pass is requested again with the account and schedule. "Refresh pass" also re-reads both. A pass that is already shown is kept.
+- **No pass: reason and next step.** The screen names the reason from the account and schedule:
+  - not linked;
+  - identity matched and waiting for the office, or a correction requested;
+  - application under review or needing correction;
+  - no approved program;
+  - approved but not assigned;
+  - the appointment uses no QR.
+- **Several appointments.** When the pass is for a later appointment than the next one, the pass names both, with their times.
+- **No blank screen.** An incomplete pass response shows a retry. A session that ends while the pass loads shows "Log in" instead of an endless loading screen.
+- **Wallet before the link** explains the link instead of showing an error, and no longer asks the server for records. Home's next step names the first unfinished step.
+
+**Tested:**
+- Integration test `shared-claim-pass-refresh` against `e4a721f`, with one session from sign-up to scan:
+  - before the link: `LINK_REQUIRED`;
+  - linked: `IDENTITY_APPROVAL_REQUIRED`;
+  - approved, no event: `CLAIM_PASS_UNAVAILABLE`;
+  - draft events: still unavailable;
+  - events opened: the pass is for the QR event, not the earlier face-only one;
+  - the face-only event refuses the pass, and the QR event verifies it.
+- On the emulator release APK, with a signed-in account:
+  1. The pass showed "not linked".
+  2. Staff linked the account, approved the identity and opened both events.
+  3. Returning to the app showed the QR without a tap; in a second run, "Refresh pass" did the same.
+  4. jsQR decoded it, and `preview-qr` and `verify-qr` on the QR event (queue 9) accepted it. The app then showed "Your QR pass was scanned".
+- One run stayed on the loading screen after "Refresh pass". The app had signed out, yet the server showed that session still active. This did not happen again in two identical runs. The signed-out case now shows "Log in" instead.
+
+**Delivery:** JavaScript only. It reaches installed APKs through an update. No new APK and no server deploy are needed.
+
+## 11. Commands
 
 ```sh
 cd mobile
 npm run typecheck          # TypeScript
-npm test                   # 125 unit and regression tests
-npm run test:shared        # 8 integration tests (needs ../shared-backend and the 51244 test database)
+npm test                   # 132 unit and regression tests
+npm run test:shared        # 9 integration tests (needs ../shared-backend and the 51244 test database)
 
 # Installable APK (EAS, the supported build process)
 npx eas-cli build --platform android --profile shared-apk         # ARM phones, ~84 MB

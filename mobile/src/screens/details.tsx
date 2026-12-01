@@ -62,7 +62,7 @@ import {
 } from '../components';
 import { appointment as a, peso, signedPeso, useDemo } from '../state';
 import { colors as c } from '../theme';
-import { ApiRequestError, getBarangays, issueClaimPass, requestOtp, MAX_DOCUMENT_BYTES, IS_SHARED_BACKEND, type Barangay, type Beneficiary, type ProfileUpdate, type BeneficiaryDocument, type DocumentType, type ClaimPass as ClaimPassData } from '../api';
+import { ApiRequestError, getBarangays, getCurrentBeneficiary, isLinked, issueClaimPass, requestOtp, MAX_DOCUMENT_BYTES, IS_SHARED_BACKEND, type Barangay, type Beneficiary, type ProfileUpdate, type BeneficiaryDocument, type DocumentType, type ClaimPass as ClaimPassData, type BeneficiaryOverview } from '../api';
 import {
   formatDate,
   formatDateTime,
@@ -280,11 +280,67 @@ function Schedule() {
   );
 }
 
+type PassGuide = { message: string; action?: 'identity' | 'programs' | 'apply' | 'schedule' | 'registration' };
+
+/**
+ * Why there is no QR pass and what to do next, from the server's answer and the account and schedule just read.
+ * The server decides; this only names the reason in the person's terms.
+ */
+export function noPassGuide(
+  code: string,
+  account: Pick<Beneficiary, 'identityStatus' | 'identityNote'> | null | undefined,
+  overview: BeneficiaryOverview | null | undefined,
+  t: (en: string, bs: string) => string,
+): PassGuide | null {
+  if (code === 'LINK_REQUIRED') return { action: 'registration', message: t(
+    'Your barangay office has not linked your registration yet. Your QR pass appears after they link it, your identity is approved and you are assigned to a distribution.',
+    'Wala pa i-link sa imong barangay office ang imong rehistro. Mogawas ang QR pass human nila kini i-link, maaprobahan ang imong identity, ug ma-assign ka sa usa ka distribution.') };
+  if (code === 'IDENTITY_APPROVAL_REQUIRED') {
+    if (account?.identityStatus === 'MATCHED') return { message: t(
+      'Your ID and selfie match. The barangay office still has to approve your identity. Nothing more is needed from you; check again after they approve it.',
+      'Nagtugma ang imong ID ug selfie. Kinahanglan pa kini aprobahan sa barangay office. Wala nay laing buhaton; susiha pag-usab human nila kini maaprobahan.') };
+    if (account?.identityStatus === 'CORRECTION') {
+      const note = account.identityNote ? `: ${account.identityNote}` : '.';
+      return { action: 'identity', message: t(`Staff asked you to verify your identity again${note}`, `Gihangyo ka sa staff nga i-verify pag-usab ang imong identity${note}`) };
+    }
+    return { action: 'identity', message: t(
+      'Your QR pass opens after your identity is approved. Verify your identity with your photo ID and a selfie.',
+      'Maablihan ang imong QR pass human maaprobahan ang imong identity. I-verify ang imong identity gamit ang photo ID ug selfie.') };
+  }
+  if (code === 'QR_NOT_REQUIRED') {
+    const next = overview?.nextSchedule;
+    return next
+      ? { action: 'schedule', message: t(
+        `Your appointment for ${next.program.name} on ${formatDate(next.date)} is checked by staff without a QR pass. Bring a valid ID and follow their instructions.`,
+        `Ang imong appointment sa ${next.program.name} sa ${formatDate(next.date)} susihon sa staff nga walay QR pass. Pagdala og balido nga ID ug sunda ang ilang instruksyon.`) }
+      : { message: t('Your distribution uses another verification method. Follow staff instructions.', 'Lain nga paagi sa verification ang gigamit sa imong distribution. Sunda ang instruksyon sa staff.') };
+  }
+  if (code !== 'CLAIM_PASS_UNAVAILABLE') return null;
+  const enrollments = overview?.enrollments ?? [];
+  const approved = enrollments.find((item) => item.status === 'approved' || item.status === 'active');
+  const reviewing = enrollments.find((item) => ['pending', 'for_validation', 'needs_correction'].includes(item.status));
+  if (!approved && reviewing) {
+    const name = reviewing.program.name;
+    return { action: 'programs', message: reviewing.status === 'needs_correction'
+      ? t(`Staff asked for a correction to your ${name} application. Your QR pass appears after it is approved and you are assigned to a distribution.`,
+        `Naghangyo ang staff og pagtul-id sa imong aplikasyon sa ${name}. Mogawas ang QR pass human kini maaprobahan ug ma-assign ka sa distribution.`)
+      : t(`Your ${name} application is still being reviewed. Your QR pass appears after it is approved and you are assigned to a distribution.`,
+        `Gisusi pa ang imong aplikasyon sa ${name}. Mogawas ang QR pass human kini maaprobahan ug ma-assign ka sa distribution.`) };
+  }
+  if (!approved) return { action: 'apply', message: t(
+    'You have no approved program yet. Apply for a program; your QR pass appears after staff approve it and assign you to a distribution.',
+    'Wala ka pay naaprobahan nga programa. Pag-apply og programa; mogawas ang QR pass human kini aprobahan sa staff ug ma-assign ka sa distribution.') };
+  const name = approved.program.name;
+  return { action: 'schedule', message: t(
+    `Your ${name} enrollment is approved, but staff have not assigned you to an open distribution yet. When they do, your schedule and QR pass appear here.`,
+    `Naaprobahan ang imong enrollment sa ${name}, apan wala pa ka i-assign sa staff sa bukas nga distribution. Inig assign nila, makita dinhi ang imong iskedyul ug QR pass.`) };
+}
+
 /** How often an open QR pass checks whether staff have scanned it (the server has no push for this). */
 const SCAN_CHECK_MS = 15_000;
 
 function ClaimPass() {
-  const { accessToken, reset, t, wallet, refreshWallet, refreshOverview } = useDemo();
+  const { accessToken, reset, t, wallet, refreshWallet, refreshOverview, overview, beneficiary, refreshAccount } = useDemo();
   const [pass, setPass] = useState<ClaimPassData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiRequestError | null>(null);
@@ -305,7 +361,11 @@ function ClaimPass() {
     setPass(null);
     try {
       const nextPass = await issueClaimPass(accessToken);
-      if (current()) setPass(nextPass);
+      if (!current()) return;
+      // Only a server-issued credential with its schedule is drawn; anything else is reported, never left blank.
+      if (typeof nextPass?.claimCode !== 'string' || !nextPass.claimCode.trim() || !nextPass.schedule?.program) {
+        setError(new ApiRequestError('INVALID_PASS_RESPONSE', 'The server returned an incomplete QR pass.'));
+      } else setPass(nextPass);
     } catch (caught) {
       if (!current()) return;
       if (caught instanceof ApiRequestError && caught.status === 401) {
@@ -327,10 +387,36 @@ function ClaimPass() {
       }
     }
   };
+  // The pass answer depends on the link, the identity approval and the schedule, which staff change on the web app.
+  // Each request also reads the account and the schedule again, so the rest of the app shows the same state.
+  const syncAccount = async () => {
+    if (!accessToken) return;
+    const latest = await getCurrentBeneficiary(accessToken).catch(() => null);
+    if (latest && currentToken.current === accessToken) await refreshAccount(latest);
+    // The schedule exists only for a linked account; refreshAccount loads it the moment the account becomes linked.
+    if (isLinked(latest ?? beneficiary)) void refreshOverview();
+  };
+  const refresh = () => { void syncAccount(); void load(); };
   useEffect(() => {
     void load();
+    void syncAccount();
     return () => { request.current++; busyToken.current = ''; };
   }, [accessToken]);
+  // Coming back to this screen, or to the app, asks again when no pass is shown (staff may have linked the account,
+  // approved the identity or opened the event meanwhile). A shown pass stays; the scan check below follows it.
+  const latestRefresh = useRef(refresh);
+  latestRefresh.current = refresh;
+  const showingPass = useRef(false);
+  showingPass.current = !!pass;
+  const seenFocus = useRef(false);
+  useFocusEffect(useCallback(() => {
+    if (seenFocus.current && !showingPass.current) latestRefresh.current();
+    seenFocus.current = true;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && !showingPass.current) latestRefresh.current();
+    });
+    return () => subscription.remove();
+  }, []));
   useEffect(() => {
     if (!pass) return;
     const deadline = Date.parse(pass.expiresAt);
@@ -359,10 +445,15 @@ function ClaimPass() {
   useEffect(() => { if (scanned) void refreshOverview(); }, [scanned?.status]);
   const openClaimStatus = () => { void refreshWallet(); void refreshOverview(); router.navigate('/(tabs)/wallet'); };
   const actions = <>
-    <Button variant="outline" onPress={() => void load()}>{t('Refresh pass', 'I-refresh ang pass')}</Button>
+    <Button variant="outline" onPress={refresh}>{t('Refresh pass', 'I-refresh ang pass')}</Button>
     <Button variant="outline" onPress={() => go('schedule')}>
       {t('Back to schedule', 'Balik sa iskedyul')}
     </Button>
+  </>;
+  // A session that ended while the pass was loading must not leave the screen loading forever.
+  if (!accessToken) return <>
+    <Notice tone="warning">{t('You are signed out. Log in again to see your QR pass.', 'Naka-log out ka. Pag-log in pag-usab aron makita ang imong QR pass.')}</Notice>
+    <Button onPress={() => router.replace('/')}>{t('Log in', 'Log in')}</Button>
   </>;
   if (loading || loadedToken.current !== accessToken) {
     return <LoadingSkeleton label={t('Issuing your secure QR pass…', 'Gina-issue ang imong secure QR pass…')} lines={4} />;
@@ -381,6 +472,7 @@ function ClaimPass() {
       LINK_REQUIRED: t('Your barangay office has not linked your registration yet.', 'Wala pa i-link sa imong barangay office ang imong rehistro.'),
     };
     const identity = error.code === 'IDENTITY_APPROVAL_REQUIRED';
+    const guide = noPassGuide(error.code, beneficiary, overview, t);
     // After a claim is released the event has no schedule left, so the server reports no pass. Show that claim, so a
     // person who just claimed does not read it as a missing schedule.
     const lastClaim = unavailable || error.code === 'CLAIM_PASS_PROCESSED'
@@ -402,18 +494,24 @@ function ClaimPass() {
           title={unavailable || identity ? t('No QR pass yet', 'Wala pay QR pass') : t('QR pass unavailable', 'Dili magamit ang QR pass')}
         />
         <Notice tone={unavailable || identity ? 'warning' : 'error'}>
-          {messages[error.code] ?? (error.status === 429
+          {guide?.message ?? messages[error.code] ?? (error.status === 429
             ? t('Too many requests. Wait and refresh the pass later.', 'Daghan ra nga hangyo. Paghulat ug i-refresh ang pass unya.')
             : t('Your QR pass could not be loaded. Check your connection and refresh the pass.', 'Wala ma-load ang QR pass. Susihon ang koneksyon ug i-refresh ang pass.'))}
         </Notice>
-        {identity && <Button onPress={() => router.push('/identity')}>{t('Verify my identity', 'I-verify ang akong identity')}</Button>}
-        {error.code === 'LINK_REQUIRED' && <Button onPress={() => router.push('/office-link')}>{t('Open registration status', 'Ablihi ang status sa rehistro')}</Button>}
+        {guide?.action === 'identity' && <Button onPress={() => router.push('/identity')}>{t('Verify my identity', 'I-verify ang akong identity')}</Button>}
+        {guide?.action === 'registration' && <Button onPress={() => router.push('/office-link')}>{t('Open registration status', 'Ablihi ang status sa rehistro')}</Button>}
+        {guide?.action === 'programs' && <Button onPress={() => go('programs')}>{t('View my programs', 'Tan-awa akong mga programa')}</Button>}
+        {guide?.action === 'apply' && <Button onPress={() => router.push('/apply')}>{t('Choose a program', 'Pagpili og programa')}</Button>}
+        {guide?.action === 'schedule' && !lastClaim && <Button onPress={() => go('schedule')}>{t('View my schedule', 'Tan-awa akong iskedyul')}</Button>}
         {(error.code === 'CLAIM_PASS_PROCESSED' || lastClaim) && <Button icon={ListChecks} onPress={openClaimStatus}>{t('View claim status', 'Tan-awa ang kahimtang sa claim')}</Button>}
         {actions}
       </>
     );
   }
-  if (!pass) return null;
+  if (!pass) return <>
+    <Notice tone="error">{t('Your QR pass could not be loaded. Refresh the pass to try again.', 'Wala ma-load ang QR pass. I-refresh ang pass aron sulayan pag-usab.')}</Notice>
+    {actions}
+  </>;
   if (scanned) {
     const released = scanned.status !== 'verified';
     return <>
@@ -440,8 +538,15 @@ function ClaimPass() {
     <Notice tone="warning">{t('This pass has expired. Refresh to check availability, or contact staff about your schedule.', 'Na-expire na kini nga pass. I-refresh aron masusi kon magamit pa, o kontaka ang staff bahin sa imong iskedyul.')}</Notice>
     {actions}
   </>;
+  // The staff backend issues the pass for the first appointment that uses QR, which can be later than the next one.
+  const next = overview?.nextSchedule;
+  const otherFirst = next && next.id !== pass.schedule.id ? next : null;
   return (
     <>
+      {otherFirst && <Notice>
+        {t(`This pass is for your ${formatTimeSlot(pass.schedule.slotStart, pass.schedule.slotEnd)} appointment on ${formatDate(pass.schedule.date)} (${pass.schedule.program.name}). Your earlier appointment at ${formatTimeSlot(otherFirst.slotStart, otherFirst.slotEnd)} on ${formatDate(otherFirst.date)} (${otherFirst.program.name}) is checked by staff without a QR pass.`,
+          `Kini nga pass para sa imong appointment sa ${formatTimeSlot(pass.schedule.slotStart, pass.schedule.slotEnd)} sa ${formatDate(pass.schedule.date)} (${pass.schedule.program.name}). Ang imong mas sayo nga appointment sa ${formatTimeSlot(otherFirst.slotStart, otherFirst.slotEnd)} sa ${formatDate(otherFirst.date)} (${otherFirst.program.name}) susihon sa staff nga walay QR pass.`)}
+      </Notice>}
       <Txt style={{ textAlign: 'center', color: c.muted }}>
         {t(
           'Present this QR code to authorized staff during your scheduled claiming.',

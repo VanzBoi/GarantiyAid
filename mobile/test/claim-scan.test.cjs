@@ -62,3 +62,31 @@ test('Home progress counts a released claim for the scheduled event even before 
     'An earlier event does not complete the scheduled one');
   assert.equal(done({ currentClaim: { distributionId: 'event', status: 'verified' }, claims: [] }), 3, 'Scanned but not yet released');
 });
+
+test('no pass: the reason and next step follow the account and the schedule just read', () => {
+  const stub = new Proxy({}, { get: (_, key) => String(key) });
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/screens/details.tsx'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true },
+  }).outputText, { exports, require: (name) => ({ react: {}, 'react-native': {}, '../format': format })[name] ?? stub });
+  const guide = (code, account, overview) => exports.noPassGuide(code, account, overview, (en) => en);
+  const enrollment = (status) => ({ status, program: { name: 'Relief' } });
+  assert.equal(guide('LINK_REQUIRED').action, 'registration');
+  assert.equal(guide('IDENTITY_APPROVAL_REQUIRED', { identityStatus: 'MATCHED' }).action, undefined, 'Waiting for the office: nothing to do');
+  assert.match(guide('IDENTITY_APPROVAL_REQUIRED', { identityStatus: 'MATCHED' }).message, /still has to approve/);
+  assert.match(guide('IDENTITY_APPROVAL_REQUIRED', { identityStatus: 'CORRECTION', identityNote: 'Retake in daylight' }).message, /Retake in daylight/);
+  assert.equal(guide('IDENTITY_APPROVAL_REQUIRED', { identityStatus: 'REQUIRED' }).action, 'identity');
+  assert.equal(guide('CLAIM_PASS_UNAVAILABLE', null, { enrollments: [] }).action, 'apply');
+  assert.match(guide('CLAIM_PASS_UNAVAILABLE', null, { enrollments: [enrollment('for_validation')] }).message, /still being reviewed/);
+  assert.match(guide('CLAIM_PASS_UNAVAILABLE', null, { enrollments: [enrollment('needs_correction')] }).message, /correction/);
+  const approved = guide('CLAIM_PASS_UNAVAILABLE', null, { enrollments: [enrollment('approved')], nextSchedule: null });
+  assert.equal(approved.action, 'schedule');
+  assert.match(approved.message, /not assigned you to an open distribution/);
+  assert.match(guide('QR_NOT_REQUIRED', null, { enrollments: [], nextSchedule: { date: '2026-12-02', program: { name: 'Relief' } } }).message, /without a QR pass/);
+  assert.equal(guide('CLAIM_PASS_REVOKED'), null, 'Other codes keep their own message');
+});
+
+test('Home names the first unfinished step when none is in progress', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../src/screens/main.tsx'), 'utf8');
+  assert.match(main, /\?\? steps\.find\(\(step\) => step\.state !== 'done'\) \?\? steps\[steps\.length - 1\]/);
+});

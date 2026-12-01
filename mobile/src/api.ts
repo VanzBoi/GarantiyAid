@@ -223,11 +223,15 @@ export type ClaimingSchedule = {
     name: string;
     grantAmount: number | null;
   };
+  /** QR, QR_AND_BIOMETRIC, QR_OR_BIOMETRIC, BIOMETRIC or MANUAL (staff backend since e4a721f). */
+  verificationRequirement?: string;
 };
 
 export type BeneficiaryOverview = {
   enrollments: ProgramEnrollment[];
   nextSchedule: ClaimingSchedule | null;
+  /** The first upcoming appointment that uses a QR pass; it can be later than nextSchedule. */
+  nextQrSchedule?: ClaimingSchedule | null;
 };
 
 export type ClaimPass = {

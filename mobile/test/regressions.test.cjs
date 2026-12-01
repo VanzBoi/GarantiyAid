@@ -705,7 +705,7 @@ test('a failed SMS gateway is named as the cause, also on the too-soon retry, an
   const nodes = (node) => Array.isArray(node) ? node.flatMap(nodes)
     : node && typeof node === 'object' ? [node, ...nodes(node.children ?? [])] : [];
   const render = () => {
-    cursor = 0;
+    cursor = 0; focusIndex = 0;
     const screen = source.EntryFlow();
     const page = screen.type(screen.props);
     return { button: nodes(page.props.footer).find((node) => node.type === 'Button'), field: nodes(page).find((node) => node.type === 'PhoneField') };
@@ -1652,10 +1652,12 @@ test('notification screens render saved records, translations, and honest loadin
 
 function claimPassScreen(issueClaimPass) {
   const slots = [], pendingEffects = [], timers = new Map();
-  let cursor = 0, timerId = 0, now = Date.now(), resets = 0, destination, focusEffect;
-  let walletReads = 0;
-  const state = { accessToken: 'owner', t: (en) => en, wallet: null,
-    refreshWallet: async () => { walletReads++; }, refreshOverview: async () => {},
+  let cursor = 0, timerId = 0, now = Date.now(), resets = 0, destination, focusIndex = 0, accountReads = 0;
+  const focusEffects = [];
+  let walletReads = 0, overviewReads = 0;
+  const state = { accessToken: 'owner', t: (en) => en, wallet: null, overview: null, beneficiary: null,
+    refreshWallet: async () => { walletReads++; }, refreshOverview: async () => { overviewReads++; },
+    refreshAccount: async (latest) => { state.beneficiary = latest; },
     reset: async () => { resets++; state.accessToken = ''; } };
   const useState = (initial) => {
     const index = cursor++;
@@ -1672,12 +1674,12 @@ function claimPassScreen(issueClaimPass) {
         pendingEffects.push(() => { previous?.cleanup?.(); slots[index] = { deps, cleanup: effect() }; });
       } },
     'react-native': { AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } },
-    'expo-router': { useLocalSearchParams: () => ({ page: 'qr-pass' }), useFocusEffect: (effect) => { focusEffect = effect; },
+    'expo-router': { useLocalSearchParams: () => ({ page: 'qr-pass' }), useFocusEffect: (effect) => { focusEffects[focusIndex++] = effect; },
       router: { replace: (route) => { destination = route; }, navigate: (route) => { destination = route; } } },
     'expo-document-picker': {}, 'react-native-qrcode-svg': 'QRCode', 'lucide-react-native': components,
     '../components': components, '../state': { useDemo: () => state },
     '../theme': { colors: {}, fonts: {} }, '../format': loadSource('format.ts', {}), './main': { s: {} },
-    '../api': { ApiRequestError, issueClaimPass },
+    '../api': { ApiRequestError, issueClaimPass, isLinked: (account) => account?.linkStatus === 'LINKED', getCurrentBeneficiary: async () => { accountReads++; return state.serverAccount ?? { id: 'owner', linkStatus: 'LINKED' }; } },
   }, { Date: class extends Date { static now() { return now; } },
     setInterval: (check) => { timers.set(++timerId, check); return timerId; },
     clearInterval: (id) => timers.delete(id) });
@@ -1694,8 +1696,8 @@ function claimPassScreen(issueClaimPass) {
     code: () => nodes(render()).find(node => node.type === 'QRCode')?.props.value,
     advance: (milliseconds) => { now += milliseconds; for (const check of timers.values()) check(); },
     unmount: () => { for (const slot of slots) slot?.cleanup?.(); },
-    result: () => ({ resets, destination, timers: timers.size, walletReads }),
-    focus: () => focusEffect?.(),
+    result: () => ({ resets, destination, timers: timers.size, walletReads, overviewReads, accountReads }),
+    focus: () => { const cleanups = focusEffects.map((effect) => effect()); return () => cleanups.forEach((cleanup) => cleanup?.()); },
     pass: (code = 'synthetic-qr-credential') => ({ id: 'pass', claimCode: code, status: 'active',
       issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 60000).toISOString(),
       schedule: { id: 'schedule', distributionId: 'event', date: '2026-11-10', slotStart: '2026-11-10T00:00:00+08:00',
@@ -1726,7 +1728,7 @@ test('QR passes render server credentials, expiry, retry and staff decisions in 
   await new Promise(setImmediate);
   assert.ok(screen.content().includes('Check your connection'));
   for (const [code, text] of [
-    ['CLAIM_PASS_UNAVAILABLE', 'no eligible published schedule'],
+    ['CLAIM_PASS_UNAVAILABLE', 'no approved program yet'],
     ['CLAIM_PASS_REVOKED', 'Staff revoked this pass'],
     ['CLAIM_PASS_PROCESSED', 'staff have started processing'],
     ['CLAIM_PASS_EXPIRED', 'This pass has expired'],
@@ -2129,4 +2131,106 @@ test('no QR pass after a claim shows the latest recorded claim instead of only "
   assert.ok(text.includes('Saved cash program'));
   assert.ok(text.includes('View claim status'));
   assert.ok(screen.result().walletReads >= 1, 'The claim records are read again');
+});
+
+test('a pass refused before the link is asked for again, with the account and schedule, on return or Refresh pass', async () => {
+  let response = deferred(), calls = 0;
+  const screen = claimPassScreen(async () => { calls++; return response.promise; });
+  screen.render();
+  const stop = screen.focus(); // first focus: the mount already asked
+  response.reject(new ApiRequestError(409, undefined, 'LINK_REQUIRED'));
+  await new Promise(setImmediate);
+  assert.equal(calls, 1);
+  assert.ok(screen.content().includes('has not linked your registration yet'));
+  assert.ok(screen.result().accountReads >= 1, 'The account is read with the pass');
+  stop();
+  // Staff link the account, approve the identity and open the event; the person comes back to the screen.
+  screen.state.serverAccount = { id: 'owner', linkStatus: 'LINKED', identityStatus: 'APPROVED' };
+  response = deferred();
+  screen.render();
+  screen.focus();
+  assert.equal(calls, 2, 'Returning to a refused pass asks the server again');
+  response.resolve(screen.pass());
+  await new Promise(setImmediate);
+  assert.equal(screen.code(), 'synthetic-qr-credential');
+  assert.equal(screen.state.beneficiary.linkStatus, 'LINKED', 'The account shown elsewhere is the one the server just returned');
+  // A shown pass is not asked for again on return.
+  screen.focus();
+  assert.equal(calls, 2);
+  // Refresh pass reads the account and schedule as well.
+  const before = screen.result();
+  response = deferred();
+  screen.refresh()();
+  assert.equal(calls, 3);
+  response.resolve(screen.pass());
+  await new Promise(setImmediate);
+  assert.ok(screen.result().accountReads > before.accountReads && screen.result().overviewReads > before.overviewReads);
+});
+
+test('an incomplete pass response shows a retry, never a blank screen', async () => {
+  const response = deferred();
+  const screen = claimPassScreen(async () => response.promise);
+  screen.render();
+  response.resolve({ id: 'pass', status: 'active' });
+  await new Promise(setImmediate);
+  assert.equal(screen.code(), undefined);
+  assert.ok(screen.content().includes('could not be loaded'));
+  assert.ok(screen.content().includes('Refresh pass'));
+});
+
+test('the pass names its own appointment when an earlier appointment does not use QR', async () => {
+  const response = deferred();
+  const screen = claimPassScreen(async () => response.promise);
+  screen.state.overview = { enrollments: [], nextSchedule: { id: 'earlier', distributionId: 'biometric-event', date: '2026-11-09', slotStart: '2026-11-09T01:00:00Z', slotEnd: '2026-11-09T02:00:00Z',
+    program: { name: 'Earlier program' } } };
+  screen.render();
+  response.resolve(screen.pass());
+  await new Promise(setImmediate);
+  const text = screen.content();
+  assert.equal(screen.code(), 'synthetic-qr-credential');
+  assert.ok(text.includes('This pass is for your') && text.includes('(Saved program)'));
+  assert.ok(text.includes('9:00 AM'), 'The earlier appointment is told apart by its time');
+  assert.ok(text.includes('Earlier program'));
+  screen.state.overview = { enrollments: [], nextSchedule: { id: 'schedule', distributionId: 'event', date: '2026-11-10', program: { name: 'Saved program' } } };
+  assert.ok(!screen.content().includes('This pass is for'), 'Same appointment: no note');
+});
+
+test('Wallet before the link explains it and keeps the QR pass reachable, without asking the server for records', () => {
+  let reads = 0;
+  const state = { wallet: null, walletLoading: false, walletError: true, beneficiary: { linkStatus: 'PENDING' }, t: (en) => en,
+    refreshWallet: async () => { reads++; }, refreshOverview: async () => { reads++; } };
+  const components = new Proxy({}, { get: (_, key) => String(key) });
+  let focus;
+  const source = loadSource('screens/main.tsx', {
+    react: { createElement: (type, props, ...children) => ({ type, props, children }), useState: (initial) => [initial, () => {}],
+      useRef: (current) => ({ current }), useCallback: (fn) => fn },
+    'react-native': { StyleSheet: { create: (styles) => styles } },
+    'expo-router': { useFocusEffect: (effect) => { focus = effect; } },
+    'lucide-react-native': components, '../components': components,
+    '../state': { useDemo: () => state, peso: String, signedPeso: String },
+    '../api': { isLinked: (account) => account?.linkStatus === 'LINKED', IS_SHARED_BACKEND: true },
+    '../format': {}, '../theme': { colors: {}, fonts: {} },
+  });
+  const text = JSON.stringify(source.WalletScreen());
+  focus();
+  assert.equal(reads, 0, 'No record request before the link');
+  assert.ok(text.includes('appear after your barangay office links your registration'));
+  assert.ok(text.includes('QR claim pass'));
+  assert.ok(!text.includes('could not be loaded'), 'A refused request before the link is not shown as an error');
+  state.beneficiary = { linkStatus: 'LINKED' };
+  source.WalletScreen();
+  focus();
+  assert.equal(reads, 2, 'Linked: claims and schedule are read on focus');
+});
+
+test('a session that ends while the pass loads shows sign-in, not an endless loading screen', async () => {
+  const response = deferred();
+  const screen = claimPassScreen(async () => response.promise);
+  assert.ok(screen.content().includes('Issuing your secure QR pass'));
+  screen.state.accessToken = '';
+  response.resolve(screen.pass());
+  await new Promise(setImmediate);
+  const text = screen.content();
+  assert.ok(text.includes('You are signed out'));
+  assert.ok(!text.includes('Issuing your secure QR pass'));
 });

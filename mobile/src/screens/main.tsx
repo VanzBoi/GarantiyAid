@@ -232,7 +232,9 @@ export function HomeScreen() {
   const recent = notifications.slice(0, 2);
   const steps = claimProgress(t, beneficiary, overview, wallet);
   const doneCount = steps.filter((step) => step.state === 'done').length;
-  const nextStep = steps.find((step) => step.state === 'current' || step.state === 'blocked') ?? steps[steps.length - 1];
+  // The step to act on: the current or blocked one, else the first not yet done (never the last step out of order).
+  const nextStep = steps.find((step) => step.state === 'current' || step.state === 'blocked')
+    ?? steps.find((step) => step.state !== 'done') ?? steps[steps.length - 1];
   const allDone = doneCount === steps.length;
   // Approved programs first, then pending, then the rest.
   const order = { approved: 0, pending: 1, blocked: 2 } as const;
@@ -670,15 +672,19 @@ export function ReceiptBody({ entry, t }: { entry: WalletTransaction; t: Transla
 }
 
 export function WalletScreen() {
-  const { wallet, walletLoading, walletError, refreshWallet, refreshOverview, t } = useDemo();
+  const { wallet, walletLoading, walletError, refreshWallet, refreshOverview, beneficiary, t } = useDemo();
   const [selected, setSelected] = useState<WalletTransaction | null>(null);
+  // Claim records exist only once the office links the account; before that the server refuses them.
+  const linked = isLinked(beneficiary);
+  const linkedNow = useRef(linked);
+  linkedNow.current = linked;
   // Claim records change at the distribution (QR scanned, assistance released), so read them again when the tab
   // is opened, at most every 15 seconds; the schedule they close is read with them.
   const lastRead = useRef(0);
   const refresh = useRef(() => Promise.all([refreshWallet(), refreshOverview()]));
   refresh.current = () => Promise.all([refreshWallet(), refreshOverview()]);
   useFocusEffect(useCallback(() => {
-    if (Date.now() - lastRead.current < 15_000) return;
+    if (!linkedNow.current || Date.now() - lastRead.current < 15_000) return;
     lastRead.current = Date.now();
     void refresh.current();
   }, []));
@@ -687,7 +693,18 @@ export function WalletScreen() {
   const claims = (wallet?.claims ?? []).filter(claim => claim.id !== currentClaim?.id);
   return (
     <Page tabs title={t('My Wallet', 'Akong Wallet')} back={false}>
-      {walletLoading && !wallet ? (
+      {!linked ? (
+        <>
+          <Notice>
+            {t('Your claim records and QR claim pass appear after your barangay office links your registration.',
+              'Makita ang imong claim records ug QR claim pass human i-link sa imong barangay office ang imong rehistro.')}
+          </Notice>
+          <Button icon={Landmark} onPress={() => router.push(IS_SHARED_BACKEND ? '/requests' : '/office-link')}>
+            {t('Open registration status', 'Ablihi ang status sa rehistro')}
+          </Button>
+          <Button variant="outline" icon={QrCode} onPress={() => go('qr-pass')}>{t('QR claim pass', 'QR claim pass')}</Button>
+        </>
+      ) : walletLoading && !wallet ? (
         <LoadingSkeleton label={t('Loading wallet records…', 'Nag-load sa wallet records…')} />
       ) : walletError ? (
         <>
@@ -786,12 +803,12 @@ export function WalletScreen() {
           )}
         </>
       )}
-      {!walletError && (
+      {linked && !walletError && (
         <Button variant="ghost" loading={walletLoading} onPress={() => void refreshWallet()}>
           {t('Refresh records', 'I-refresh ang records')}
         </Button>
       )}
-      {!walletError && (!walletLoading || !!wallet) && (
+      {linked && !walletError && (!walletLoading || !!wallet) && (
         <>
           <SectionHeader title={t('Claim history', 'Kasaysayan sa claim')} />
           {claims.length ? claims.map(claim => <Card key={claim.id}>
