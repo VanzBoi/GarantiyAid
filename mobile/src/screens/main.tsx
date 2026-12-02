@@ -16,7 +16,6 @@ import {
   Clock3,
   FileText,
   History,
-  Info,
   Languages,
   KeyRound,
   Landmark,
@@ -73,7 +72,6 @@ import { registrationGuide } from '../status-guide';
 import { AccountStatusCard } from './home';
 import { useAccountStatus } from '../state';
 import { friendlyError } from '../errors';
-import { runningVersion } from '../updates';
 import { PickupCard, ReceivedCard, usePickupRefresh } from './pickup';
 import {
   ApiRequestError,
@@ -479,7 +477,6 @@ export function ProfileScreen() {
   const [confirming, setConfirming] = useState(false);
   const [logoutLoading, setLogoutLoading] = useState(false);
   const [logoutError, setLogoutError] = useState('');
-  const version = runningVersion();
   const signOut = async () => {
     setLogoutLoading(true);
     setLogoutError('');
@@ -562,18 +559,6 @@ export function ProfileScreen() {
       <Button variant="outline" icon={LogOut} onPress={() => { setLogoutError(''); setConfirming(true); }}>
         {t('Log out', 'Log out')}
       </Button>
-      {/* Which app version is running, so a tester can tell whether an update arrived. */}
-      <View style={{ alignItems: 'center', gap: 2 }}>
-        <View style={[styles.row, { justifyContent: 'center', gap: 6 }]}>
-          <Info size={14} color={c.subtle} />
-          <Txt variant="small" style={{ color: c.subtle }}>GarantiyAid · {t('Capstone prototype', 'Capstone prototype')}</Txt>
-        </View>
-        <Txt variant="small" style={{ color: c.subtle, fontSize: 12 }} selectable>
-          {version.enabled
-            ? `${t('Version', 'Bersyon')} ${version.runtime ?? '—'} · ${version.embedded || !version.updateId ? t('built-in', 'built-in') : `${t('update', 'update')} ${version.updateId}${version.createdAt ? ` · ${formatDateTime(version.createdAt.toISOString())}` : ''}`}`
-            : t('Development build', 'Development build')}
-        </Txt>
-      </View>
       <ConfirmationModal
         visible={confirming}
         icon={LogOut}
