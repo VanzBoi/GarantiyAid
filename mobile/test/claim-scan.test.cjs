@@ -52,16 +52,20 @@ test('Home and the Wallet tab read claim records again when opened', () => {
 test('Home progress counts a released claim for the scheduled event even before the schedule is read again', () => {
   const stub = new Proxy({}, { get: (_, key) => String(key) });
   const exports = {};
-  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/screens/main.tsx'), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true },
+  // The claim steps live in their own module (Home and Claim status share them).
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/claim-progress.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true },
   }).outputText, { exports, require: (name) => ({
-    react: {}, 'react-native': { StyleSheet: { create: (s) => s } }, '../format': format, '../theme': { colors: {}, fonts: {} },
-    '../programs': { enrollmentState: () => ({}), programByCode: () => null, programShortName: () => '' }, '../account-state': accountState,
+    './format': format, './account-state': accountState, './api': { IS_SHARED_BACKEND: true },
   })[name] ?? stub });
   const t = (en) => en;
   const overview = { enrollments: [{ status: 'approved', program: { name: 'Relief' } }],
     nextSchedule: { distributionId: 'event', date: '2026-12-01', slotStart: '2026-12-01T03:06:00Z', slotEnd: '2026-12-01T09:16:00Z', status: 'checked_in' } };
-  const done = (wallet) => exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED' }, overview, wallet).filter((step) => step.state === 'done').length;
+  const done = (wallet) => exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED', identityStatus: 'APPROVED' }, overview, wallet).filter((step) => step.state === 'done').length;
+  // Linked with a matched selfie: the first step waits for the Admin, because the Claim QR needs the identity approval.
+  const matched = exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED', identityStatus: 'MATCHED' }, overview, null)[0];
+  assert.deepEqual([matched.label, matched.state], ['Selfie matched · Waiting for Admin approval', 'current']);
+  assert.match(matched.caption, /Next step: Admin/);
   // Before the barangay office links the account, the first step is that link, shown as needing a correction when sent back.
   const unlinked = exports.claimProgress(t, { id: 'me', linkStatus: 'REJECTED' }, { enrollments: [], nextSchedule: null }, null);
   assert.deepEqual([unlinked[0].label, unlinked[0].state], ['Correction requested', 'blocked']);

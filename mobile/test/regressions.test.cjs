@@ -40,6 +40,8 @@ function loadSource(file, mocks, globals = {}) {
       if (name === './home' && !(name in mocks)) return { AccountStatusCard: 'AccountStatusCard' };
       // The status guides are plain rules; the card that shows one is a stand-in that renders its words.
       if (name === '../status-guide' && !(name in mocks)) return loadSource('status-guide.ts', {});
+      if (name === '../claim-progress' && !(name in mocks)) return loadSource('claim-progress.ts', {
+        './api': mocks['../api'] ?? { IS_SHARED_BACKEND: true }, './account-state': loadSource('account-state.ts', {}), './format': mocks['../format'] ?? loadSource('format.ts', {}) });
       if (name === '../status-card' && !(name in mocks)) return { StatusCard: 'StatusCard', openGuideTarget: () => {} };
       // Live updates are their own module; screens only ask whether pickup steps arrive live.
       if (name === '../realtime' && !(name in mocks)) return { livePickupUpdates: () => false, notePickupUpdate: () => {} };

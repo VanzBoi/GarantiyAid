@@ -38,6 +38,8 @@ function home(state, { shared = true } = {}) {
     '../format': loadSource('format.ts', {}),
     '../programs': loadSource('programs.ts', {}),
     '../theme': { colors: {}, fonts: {}, radius: {} },
+    '../status-guide': loadSource('status-guide.ts', {}),
+    '../claim-progress': loadSource('claim-progress.ts', { './api': { IS_SHARED_BACKEND: shared }, './account-state': accountRules, './format': loadSource('format.ts', {}) }),
   });
   // Inner components (the account card) are functions; render them too.
   const expand = (node) => Array.isArray(node) ? node.map(expand) : node && typeof node === 'object'
@@ -81,7 +83,7 @@ test('Home names the one account state and its single action, and hides record f
 test('a linked account with no enrollment says so, and never shows an approved enrollment', () => {
   const linked = person({ linkStatus: 'LINKED', identityStatus: 'APPROVED', isVerified: true });
   const none = home(baseState({ beneficiary: linked })).text;
-  assert.ok(none.includes('Beneficiary account successfully linked'));
+  assert.ok(none.includes('Verified · no program yet'), 'the hero says the account is verified and has no program');
   assert.ok(none.includes('You are not currently enrolled in an assistance program.') && none.includes('Browse programs'));
   assert.ok(!none.includes('Enrollment approved') && !none.includes('Application approved') && !none.includes('Link my account'));
 
@@ -94,7 +96,7 @@ test('a linked account with no enrollment says so, and never shows an approved e
   assert.ok(!some.includes('You are not currently enrolled'));
 
   const verify = home(baseState({ beneficiary: person({ linkStatus: 'LINKED', identityStatus: 'REQUIRED' }) })).text;
-  assert.ok(verify.includes('Verify my identity'));
+  assert.ok(verify.includes('Verify your identity') && verify.includes('Next step: you'), 'the To do list names the identity step and who does it');
 });
 
 test('Home shows the schedule states honestly and the unread count', () => {
@@ -109,4 +111,18 @@ test('Home shows the schedule states honestly and the unread count', () => {
   assert.ok(scheduled.includes('Assigned session venue') && scheduled.includes('#047') && scheduled.includes('Show Claim QR'));
   const unread = home(baseState({ beneficiary: linked, notifications: [{ id: 'n', title: 'T', message: 'M', notificationType: 'account', readAt: null, sentAt: '2026-12-01T00:00:00Z' }] })).text;
   assert.ok(unread.includes('Notifications, 1 unread'));
+});
+
+test('the Home hero names a program beneficiary only for an approved enrollment, and To do says who acts next', () => {
+  const matched = person({ linkStatus: 'LINKED', identityStatus: 'MATCHED' });
+  const enrollments = [
+    { id: 'a', status: 'approved', program: { id: 'p1', code: 'TUPAD', name: 'TUPAD' } },
+    { id: 'b', status: 'pending', program: { id: 'p2', code: 'SOCPEN', name: 'Social Pension' } },
+  ];
+  const text = home(baseState({ beneficiary: matched, overview: { enrollments, nextSchedule: null } })).text;
+  assert.ok(text.includes('TUPAD beneficiary') && text.includes('Approved beneficiary'));
+  assert.ok(!text.includes('Social Pension beneficiary'), 'a pending application is not shown as membership');
+  assert.ok(text.includes('Pending program review'));
+  assert.ok(text.includes('YOUR NEXT STEP') && /\d of \d done/.test(text));
+  assert.ok(text.includes('Selfie matched · Waiting for Admin approval') && text.includes('Next step: Admin'));
 });
