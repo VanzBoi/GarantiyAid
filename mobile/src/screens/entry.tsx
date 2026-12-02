@@ -57,6 +57,7 @@ import {
   requestOtp,
   verifyOtp,
   type Barangay,
+  sessionEndedByServer,
 } from '../api';
 import { colors as c, fonts } from '../theme';
 
@@ -113,6 +114,10 @@ export function Onboarding() {
         </View>
         <LanguageToggle />
       </View>
+      {sessionEndedByServer() ? (
+        <Notice tone="warning">{t('You were signed out because your session ended on the server. This happens when it expires, when you sign out on another phone, or when your beneficiary record moves to another mobile number. Log in again. If you did not expect this, contact your barangay office with a valid ID.',
+          'Na-sign out ka kay natapos ang imong session sa server. Mahitabo kini kung na-expire, kung nag-sign out ka sa laing phone, o kung ang imong beneficiary record gibalhin sa laing mobile number. Log in pag-usab. Kung wala nimo kini gilauman, adto sa imong barangay office uban ang valid ID.')}</Notice>
+      ) : null}
       <GradientCard style={{ paddingBottom: 0, gap: 0 }}>
         <View style={s.welcomeHero}>
           <View style={s.welcomeEyebrow}>

@@ -5,12 +5,13 @@ import { router, useFocusEffect } from 'expo-router';
 import { BookOpen, Check, CircleAlert, FileText, Send, Upload } from 'lucide-react-native';
 import { Badge, Button, Card, EmptyState, go, LoadingSkeleton, Notice, Page, SectionHeader, Txt, usePullRefresh } from '../components';
 import {
-  ApiRequestError, MAX_DOCUMENT_BYTES, getOpenPrograms, isLinked, submitProgramEnrollment,
+  ApiRequestError, MAX_DOCUMENT_BYTES, getOpenPrograms, isLinked, rateLimitWait, submitProgramEnrollment,
   type BeneficiaryDocument, type DocumentType, type OpenProgram, type ProgramRequirement,
 } from '../api';
 import { formatDocumentType } from '../format';
 import { useAccountStatus, useDemo } from '../state';
-import { applicationAction, applicationActionLabel, canUseRecord } from '../account-state';
+import { applicationActionLabel, canUseRecord } from '../account-state';
+import { applicationGuide, pickupSummary, programPickups } from '../status-guide';
 import { friendlyError } from '../errors';
 import { AccountStatusCard } from './home';
 import { colors as c } from '../theme';
@@ -28,10 +29,10 @@ export const onRecord = (requirement: ProgramRequirement, documents: Beneficiary
 export function enrollmentStatus(status: string, t: Translate) {
   if (status === 'approved') return { label: t('Approved', 'Naaprobahan'), tone: 'success' as const };
   if (status === 'rejected') return { label: t('Not approved', 'Wala naaprobahi'), tone: 'error' as const };
-  if (status === 'needs_correction') return { label: t('Needs correction', 'Kinahanglan tul-iron'), tone: 'error' as const };
-  if (status === 'for_validation') return { label: t('Under review', 'Gisusi'), tone: 'info' as const };
+  if (status === 'needs_correction') return { label: t('Correction requested', 'Gipangayo ang pagtul-id'), tone: 'error' as const };
+  if (status === 'for_validation') return { label: t('Program review in progress', 'Gisusi na ang aplikasyon'), tone: 'info' as const };
   if (status === 'suspended' || status === 'withdrawn') return { label: t('Not active', 'Dili aktibo'), tone: 'neutral' as const };
-  return { label: t('Sent for review', 'Napadala para sa pagsusi'), tone: 'info' as const };
+  return { label: t('Pending program review', 'Naghulat sa pagsusi sa programa'), tone: 'info' as const };
 }
 
 export function errorText(cause: unknown, t: Translate) {
@@ -71,7 +72,7 @@ export function ProgramsTabScreen() {
  * review on the web app, and its status comes back with the overview. One application per program (server-enforced).
  */
 export function ProgramApplyScreen({ asTab = false }: { asTab?: boolean } = {}) {
-  const { accessToken, beneficiary, documents, overview, refreshDocuments, refreshOverview, submitDocument, t } = useDemo();
+  const { accessToken, beneficiary, documents, overview, wallet, refreshDocuments, refreshOverview, refreshWallet, submitDocument, t } = useDemo();
   const status = useAccountStatus();
   const [programs, setPrograms] = useState<OpenProgram[] | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -94,17 +95,18 @@ export function ProgramApplyScreen({ asTab = false }: { asTab?: boolean } = {}) 
   useEffect(() => {
     active.current = true;
     void load();
-    if (linked) { void refreshDocuments(); void refreshOverview(); }
+    if (linked) { void refreshDocuments(); void refreshOverview(); void refreshWallet(); }
     return () => { active.current = false; };
   }, [load, linked]);
   // Staff review applications on the web app; opening the tab again reads their decisions (at most every 30 seconds).
   const lastRead = useRef(Date.now());
   useFocusEffect(useCallback(() => {
-    if (!linked || Date.now() - lastRead.current < 30_000) return;
+    if (!linked || Date.now() - lastRead.current < 30_000 || rateLimitWait() > 0) return;
     lastRead.current = Date.now();
     void refreshOverview();
+    void refreshWallet();
   }, [linked]));
-  usePullRefresh(() => Promise.all([load(), linked ? refreshOverview() : null, linked ? refreshDocuments() : null]));
+  usePullRefresh(() => Promise.all([load(), linked ? refreshOverview() : null, linked ? refreshDocuments() : null, linked ? refreshWallet() : null]));
 
   const apply = async (program: OpenProgram) => {
     if (!accessToken || busy) return;
@@ -157,16 +159,18 @@ export function ProgramApplyScreen({ asTab = false }: { asTab?: boolean } = {}) 
   if (!programs) return page(<LoadingSkeleton label={t('Loading programs…', 'Gi-load ang mga programa…')} lines={4} />);
 
   const enrollments = linked ? overview?.enrollments ?? [] : [];
-  // Programs already applied for come first, with their review status.
-  const applied = enrollments.filter((enrollment) => enrollment.status !== 'needs_correction');
-  const open = programs.filter((program) => !applied.some((enrollment) => enrollment.program.id === program.id));
+  // Every application stays listed with its own status, also a returned one and also while its program is paused.
+  const applied = enrollments;
+  const isOpen = (programId: string) => programs.some((program) => program.id === programId);
+  // A returned application is resubmitted from its program card below, while that program takes applications.
+  const open = programs.filter((program) => !applied.some((enrollment) => enrollment.program.id === program.id && enrollment.status !== 'needs_correction'));
   return page(
     <>
       {/* Applying needs the beneficiary record; before the link the programs are shown for reference only. */}
       {!linked ? <AccountStatusCard status={status} /> : (
         <Txt variant="small">
-          {t('Send every required document, then apply. Your application goes to your barangay office for review, and you see the decision here.',
-            'Ipadala ang tanang gikinahanglang dokumento, unya pag-apply. Mosulod ang imong aplikasyon sa barangay office para sa pagsusi, ug makita nimo dinhi ang desisyon.')}
+          {t('Send every required document, then apply. DSWD staff review each application, and you see the decision here.',
+            'Ipadala ang tanang gikinahanglang dokumento, unya pag-apply. Susihon sa DSWD staff ang matag aplikasyon, ug makita nimo dinhi ang desisyon.')}
         </Txt>
       )}
       {notice ? <Notice tone="success">{notice}</Notice> : null}
@@ -176,15 +180,20 @@ export function ProgramApplyScreen({ asTab = false }: { asTab?: boolean } = {}) 
         <Card><Txt variant="small">{t('You are not currently enrolled in an assistance program.', 'Wala ka pa ma-enroll sa bisan unsang programa sa ayuda.')}</Txt></Card>
       ) : null}
       {applied.map((enrollment) => {
-        const action = applicationAction(enrollment, { open: programs.some((program) => program.id === enrollment.program.id), submitting: false });
-        const label = applicationActionLabel(action, t);
+        const guide = applicationGuide(enrollment, isOpen(enrollment.program.id), t);
+        const pickups = programPickups(wallet, enrollment.program.id);
         return (
-          <Card key={enrollment.id} style={{ gap: 8 }}>
+          <Card key={enrollment.id} style={{ gap: 8, ...(guide.yourTurn ? s.flagged : {}) }}>
             <View style={[s.row, { alignItems: 'flex-start' }]}>
               <Txt variant="label" style={{ flex: 1 }}>{enrollment.program.name}</Txt>
-              <Badge tone={label.tone}>{label.label}</Badge>
+              <Badge tone={guide.tone}>{guide.status}</Badge>
             </View>
-            {enrollment.reviewNotes ? <Txt variant="small">{action.kind === 'rejected' ? `${t('Staff reason', 'Rason sa staff')}: ` : ''}{enrollment.reviewNotes}</Txt> : null}
+            <Txt variant="small" style={{ color: c.muted }}>{t('Next step', 'Sunod nga lakang')}: {guide.yourTurn ? t('you', 'ikaw') : guide.actor}</Txt>
+            {enrollment.reviewNotes && ['needs_correction', 'rejected'].includes(enrollment.status)
+              ? <Notice tone="warning">{t('Staff reason: ', 'Rason sa staff: ')}{enrollment.reviewNotes}</Notice> : null}
+            {pickups.length ? pickups.map((pickup) => (
+              <Txt key={pickup.scheduleId} variant="small">{t('Pickup', 'Pickup')}: {pickupSummary(pickup)}</Txt>
+            )) : <Txt variant="small">{guide.next}</Txt>}
           </Card>
         );
       })}
@@ -197,8 +206,9 @@ export function ProgramApplyScreen({ asTab = false }: { asTab?: boolean } = {}) 
 
       <SectionHeader title={t('Programs accepting applications', 'Mga programa nga nagdawat og aplikasyon')} />
       {open.length === 0 ? (
-        <EmptyState icon={BookOpen} title={t('No other programs are open', 'Walay laing programa nga bukas')}
-          body={t('New programs appear here when the office opens applications.', 'Makita dinhi ang bag-ong programa inig abli sa opisina og aplikasyon.')} />
+        <EmptyState icon={BookOpen} title={programs.length === 0 ? t('New applications are paused', 'Gihunong sa pagkakaron ang bag-ong aplikasyon') : t('No other programs are open', 'Walay laing programa nga bukas')}
+          body={t('Your applications and pickups above stay as they are. New programs appear here when the office opens applications.',
+            'Ang imong mga aplikasyon ug pickup sa ibabaw magpabilin. Makita dinhi ang bag-ong programa inig abli sa opisina og aplikasyon.')} />
       ) : open.map((program) => {
         const returned = enrollments.find((enrollment) => enrollment.program.id === program.id && enrollment.status === 'needs_correction');
         const missing = linked && documents ? program.requirements.filter((requirement) => !onRecord(requirement, documents)) : [];
@@ -206,7 +216,7 @@ export function ProgramApplyScreen({ asTab = false }: { asTab?: boolean } = {}) 
         return (
           <Card key={program.id} style={{ gap: 10, ...(returned ? s.flagged : {}) }}>
             <Txt variant="label">{program.name}</Txt>
-            {returned ? <Notice tone="warning">{t('Staff returned your application: ', 'Gibalik sa staff ang imong aplikasyon: ')}{returned.reviewNotes ?? ''}</Notice> : null}
+            {returned ? <Notice tone="warning">{t('Correction requested. Staff reason: ', 'Gipangayo ang pagtul-id. Rason sa staff: ')}{returned.reviewNotes ?? ''}</Notice> : null}
             <Txt variant="caption" style={{ color: c.muted }}>{t('REQUIRED DOCUMENTS', 'GIKINAHANGLANG DOKUMENTO')}</Txt>
             {program.requirements.length === 0 ? <Txt variant="small">{t('No documents required.', 'Walay gikinahanglang dokumento.')}</Txt> : null}
             {program.requirements.map((requirement) => {

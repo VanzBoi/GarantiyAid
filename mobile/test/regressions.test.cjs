@@ -38,10 +38,15 @@ function loadSource(file, mocks, globals = {}) {
       if ((name === './account-state' || name === '../account-state') && !(name in mocks)) return loadSource('account-state.ts', {});
       if (name === '../errors' && !(name in mocks)) return loadSource('errors.ts', { './api': mocks['../api'] ?? { ApiRequestError: class extends Error {} } });
       if (name === './home' && !(name in mocks)) return { AccountStatusCard: 'AccountStatusCard' };
+      // The status guides are plain rules; the card that shows one is a stand-in that renders its words.
+      if (name === '../status-guide' && !(name in mocks)) return loadSource('status-guide.ts', {});
+      if (name === '../status-card' && !(name in mocks)) return { StatusCard: 'StatusCard', openGuideTarget: () => {} };
+      // Live updates are their own module; screens only ask whether pickup steps arrive live.
+      if (name === '../realtime' && !(name in mocks)) return { livePickupUpdates: () => false, notePickupUpdate: () => {} };
       // The update banner needs a release build; screens only read the running version.
       if (name === '../updates' && !(name in mocks)) return { runningVersion: () => ({ enabled: false }), UpdateBanner: () => null };
       // Pickup cards and receipts are their own screen; the screens that show them get stand-ins.
-      if (name === './pickup' && !(name in mocks)) return { PickupCard: 'PickupCard', ReceivedCard: 'ReceivedCard', openPickupReceipt: () => {}, openPickupQr: () => {} };
+      if (name === './pickup' && !(name in mocks)) return { PickupCard: 'PickupCard', ReceivedCard: 'ReceivedCard', openPickupReceipt: () => {}, openPickupQr: () => {}, usePickupRefresh: () => {} };
       assert.ok(name in mocks, `Unexpected import: ${name}`);
       // Screens may memoize callbacks or refresh on focus; tests render once, so these are no-ops.
       if (name === 'react') return { useCallback: (callback) => callback, ...mocks.react };
@@ -913,7 +918,7 @@ function provider(api = {}, storage = {}) {
   const source = loadSource('state.tsx', {
     react,
     './api': {
-      ApiRequestError,
+      ApiRequestError, clearSessionEnded: () => {},
       getCurrentBeneficiary: async (token) => beneficiary(token),
       getBeneficiaryOverview: async (token) => overview(token),
       getWalletOverview: async (token) => wallet(token),
@@ -1067,11 +1072,11 @@ test('Home, schedule and enrollment screens render shared records and honest sta
   state.overview.enrollments = [{ id: 'enrollment', enrollmentDate: '2026-11-01', status: 'needs_correction',
     reviewNotes: 'Please correct the sample details. 保留原文', reviewedAt: '2026-11-03T00:00:00Z',
     program: { id: 'program', name: 'Saved program', code: 'TEST', grantAmount: null, description: 'Saved program details' } }];
-  assert.ok(text(detail()).includes('Needs correction'));
+  assert.ok(text(detail()).includes('Correction requested'));
   assert.ok(text(detail()).includes('Not specified'));
   assert.ok(text(detail()).includes('Please correct the sample details. 保留原文'));
   state.t = (_en, bs) => bs;
-  assert.ok(text(detail()).includes('Kinahanglan og pagtul-id'));
+  assert.ok(text(detail()).includes('Gipangayo ang pagtul-id'));
   assert.ok(text(detail()).includes('Wala gitakda'));
   assert.ok(text(detail()).includes('Please correct the sample details. 保留原文'));
   state.t = (en) => en;
@@ -1777,7 +1782,7 @@ function claimPassScreen(issueClaimPass) {
     'expo-document-picker': {}, 'react-native-qrcode-svg': 'QRCode', 'lucide-react-native': components,
     '../components': components, '../state': { useDemo: () => state },
     '../theme': { colors: {}, fonts: {} }, '../format': loadSource('format.ts', {}), './main': { s: {} },
-    '../api': { ApiRequestError, issueClaimPass, isLinked: (account) => account?.linkStatus === 'LINKED', getCurrentBeneficiary: async () => { accountReads++; return state.serverAccount ?? { id: 'owner', linkStatus: 'LINKED' }; } },
+    '../api': { ApiRequestError, issueClaimPass, rateLimitWait: () => 0, isLinked: (account) => account?.linkStatus === 'LINKED', getCurrentBeneficiary: async () => { accountReads++; return state.serverAccount ?? { id: 'owner', linkStatus: 'LINKED' }; } },
   }, { Date: class extends Date { static now() { return now; } },
     setInterval: (check) => { timers.set(++timerId, check); return timerId; },
     clearInterval: (id) => timers.delete(id) });
@@ -2090,9 +2095,13 @@ test('My requests names each status and the exact fields, files or selfie staff 
   const en = (english) => english, bs = (_english, bisaya) => bisaya;
   const status = (value, t) => { const { label, tone } = requests.intakeStatus(value, t); return { label, tone }; };
   assert.deepEqual(status('SUBMITTED', en), { label: 'Waiting for review', tone: 'warning' });
-  assert.deepEqual(status('CORRECTION', en), { label: 'Needs correction', tone: 'error' });
+  assert.deepEqual(status('CORRECTION', en), { label: 'Correction requested', tone: 'error' });
   assert.deepEqual(status('COMPLETED', en), { label: 'Approved', tone: 'success' });
-  assert.equal(requests.intakeStatus('CORRECTION', bs).label, 'Kinahanglan tul-iron');
+  assert.equal(requests.intakeStatus('CORRECTION', bs).label, 'Gipangayo ang pagtul-id');
+  // A registration reads as the link status: waiting for the barangay, account linked, or a correction.
+  assert.equal(requests.intakeStatus('SUBMITTED', en, 'REGISTRATION').label, 'Waiting for barangay review');
+  assert.equal(requests.intakeStatus('COMPLETED', en, 'REGISTRATION').label, 'Account linked');
+  assert.equal(requests.intakeStatus('SUBMITTED', bs, 'REGISTRATION').label, 'Naghulat sa pagsusi sa barangay');
   const intake = { files: [
     { fileId: 'f1', documentType: 'VALID_ID', documentName: null, originalFileName: 'id.jpg' },
     { fileId: 'f2', documentType: 'OTHER', documentName: 'Death certificate', originalFileName: 'death.pdf' },
@@ -2143,20 +2152,26 @@ test('a staff recovery referral opens the original login and keeps the registrat
     '../api': { IS_SHARED_BACKEND: true, isLinked: () => false, intakeProgram: () => null, getIntakes: async () => [referral],
       getOpenPrograms: async () => [] },
     '../intake-files': { loadDraft: () => assert.fail('Recovery must not open a saved form') },
-    './program-apply': {}, './identity': {}, '../state': { useDemo: () => ({ accessToken: 'session', beneficiary: {}, t }) },
-    '../theme': { colors: {} },
+    './program-apply': {}, './identity': {}, '../theme': { colors: {} },
   };
-  for (const [item, label] of [[referral, 'Account recovery'], [ordinary, 'Needs correction']]) {
+  const statuses = new Map([[referral, { kind: 'recovery' }], [ordinary, { kind: 'correction', note: ordinary.correction.note, targets: ordinary.correction.targets }]]);
+  for (const [item, label] of [[referral, 'Account recovery'], [ordinary, 'Correction requested']]) {
     const { RequestsScreen } = loadSource('screens/requests.tsx', {
       ...mocks, react: { ...react, useState: (initial) => [initial === null ? [item] : initial, () => {}] },
+      '../state': { useDemo: () => ({ accessToken: 'session', beneficiary: {}, t, refreshAccountStatus: async () => {} }), useAccountStatus: () => statuses.get(item) },
     });
     const screen = RequestsScreen();
     assert.match(JSON.stringify(screen), new RegExp(label));
-    const resubmit = button(screen, 'Fix and resubmit');
-    if (item === referral) assert.equal(resubmit, undefined);
-    else {
-      resubmit.props.onPress();
-      assert.equal(destination, '/requests/registration');
+    // The one next step for a correction is in the registration status card, with the staff reason beside it.
+    const card = nodes(screen).find((node) => node.type === 'StatusCard');
+    if (item === referral) {
+      assert.equal(button(screen, 'Fix and resubmit'), undefined);
+      assert.equal(card, undefined);
+    } else {
+      assert.equal(card.props.guide.actor, 'You');
+      assert.deepEqual({ ...card.props.guide.action }, { label: 'Fix and resubmit', target: 'fix-registration' });
+      assert.match(JSON.stringify(card.props.extra), /Please correct your address\./);
+      assert.match(JSON.stringify(card.props.extra), /Address/);
     }
   }
 
@@ -2165,6 +2180,7 @@ test('a staff recovery referral opens the original login and keeps the registrat
   let cursor = 0;
   const { RegistrationRequestScreen } = loadSource('screens/requests.tsx', {
     ...mocks,
+    '../state': { useDemo: () => ({ accessToken: 'session', beneficiary: {}, t }), useAccountStatus: () => ({ kind: 'recovery' }) },
     react: { ...react, useEffect: (fn) => effects.push(fn), useState: (initial) => {
       const i = cursor++;
       if (!(i in slots)) slots[i] = initial;

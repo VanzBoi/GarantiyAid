@@ -18,15 +18,15 @@ const screen = load('screens/program-apply.tsx', {
   react: {}, 'react-native': { StyleSheet: { create: (styles) => styles } }, 'expo-document-picker': {}, 'lucide-react-native': stub,
   '../components': stub, '../api': {}, '../format': load('format.ts', {}), '../state': {}, '../theme': { colors: {} },
   'expo-router': {}, '../account-state': load('account-state.ts', {}), '../errors': load('errors.ts', { './api': { ApiRequestError: class extends Error {} } }),
-  './home': { AccountStatusCard: 'AccountStatusCard' },
+  './home': { AccountStatusCard: 'AccountStatusCard' }, '../status-guide': load('status-guide.ts', {}),
 });
 const en = (value) => value;
 const bs = (_, value) => value;
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 test('enrollment review statuses read as plain progress, in EN and BS', () => {
-  assert.deepEqual(plain(screen.enrollmentStatus('pending', en)), { label: 'Sent for review', tone: 'info' });
-  assert.equal(screen.enrollmentStatus('for_validation', en).label, 'Under review');
+  assert.deepEqual(plain(screen.enrollmentStatus('pending', en)), { label: 'Pending program review', tone: 'info' });
+  assert.equal(screen.enrollmentStatus('for_validation', en).label, 'Program review in progress');
   assert.deepEqual(plain(screen.enrollmentStatus('approved', en)), { label: 'Approved', tone: 'success' });
   assert.equal(screen.enrollmentStatus('needs_correction', en).tone, 'error');
   assert.equal(screen.enrollmentStatus('rejected', bs).label, 'Wala naaprobahi');
@@ -79,7 +79,7 @@ test('when the office refuses an application it names each missing document, so 
     react: {}, 'react-native': { StyleSheet: { create: (styles) => styles } }, 'expo-document-picker': {}, 'lucide-react-native': stub,
     '../components': stub, '../api': { ApiRequestError }, '../format': load('format.ts', {}), '../state': {}, '../theme': { colors: {} },
     'expo-router': {}, '../account-state': load('account-state.ts', {}), '../errors': load('errors.ts', { './api': { ApiRequestError } }),
-    './home': { AccountStatusCard: 'AccountStatusCard' },
+    './home': { AccountStatusCard: 'AccountStatusCard' }, '../status-guide': load('status-guide.ts', {}), '../status-guide': load('status-guide.ts', {}),
   });
   const missing = (details) => local.errorText(new ApiRequestError('MISSING_REQUIRED_DOCUMENTS', 'x', 409, undefined, details), en);
   assert.match(missing({ missingDocumentTypes: ['BARANGAY_CERTIFICATE', 'OTHER'], missingOtherDocumentNames: ['Certificate of indigency'] }),

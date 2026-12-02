@@ -63,7 +63,7 @@ import {
 } from '../components';
 import { peso, signedPeso, useAccountStatus, useDemo } from '../state';
 import { colors as c } from '../theme';
-import { ApiRequestError, getBarangays, getCurrentBeneficiary, hasServerFeature, isLinked, issueClaimPass, requestOtp, MAX_DOCUMENT_BYTES, IS_SHARED_BACKEND, type Barangay, type Beneficiary, type ProfileUpdate, type BeneficiaryDocument, type DocumentType, type ClaimPass as ClaimPassData, type BeneficiaryOverview } from '../api';
+import { ApiRequestError, rateLimitWait, getBarangays, getCurrentBeneficiary, hasServerFeature, isLinked, issueClaimPass, requestOtp, MAX_DOCUMENT_BYTES, IS_SHARED_BACKEND, type Barangay, type Beneficiary, type ProfileUpdate, type BeneficiaryDocument, type DocumentType, type ClaimPass as ClaimPassData, type BeneficiaryOverview } from '../api';
 import {
   formatDate,
   formatDateTime,
@@ -439,7 +439,7 @@ function ClaimPass() {
   useFocusEffect(useCallback(() => {
     if (!pass || liveUpdates || (scanned && scanned.status !== 'verified')) return;
     let timer: ReturnType<typeof setInterval> | null = null;
-    const start = () => { timer ??= setInterval(() => void reloadClaims.current(), SCAN_CHECK_MS); };
+    const start = () => { timer ??= setInterval(() => { if (rateLimitWait() === 0) void reloadClaims.current(); }, SCAN_CHECK_MS); };
     const stop = () => { if (timer) clearInterval(timer); timer = null; };
     if (AppState.currentState === 'active') start();
     const subscription = AppState.addEventListener('change', (state) => {
@@ -1212,9 +1212,9 @@ function EnrollmentStatus() {
         const approved = enrollment.status === 'approved' || enrollment.status === 'active';
         const rejected = enrollment.status === 'rejected';
         const statusLabels: Record<string, string> = {
-          pending: t('Pending', 'Naghulat'),
-          for_validation: t('For validation', 'Alang sa validation'),
-          needs_correction: t('Needs correction', 'Kinahanglan og pagtul-id'),
+          pending: t('Pending program review', 'Naghulat sa pagsusi sa programa'),
+          for_validation: t('Program review in progress', 'Gisusi na ang aplikasyon'),
+          needs_correction: t('Correction requested', 'Gipangayo ang pagtul-id'),
           approved: t('Approved', 'Giaprobahan'), active: t('Active', 'Aktibo'),
           rejected: t('Rejected', 'Gisalikway'), suspended: t('Suspended', 'Gisuspenso'),
           withdrawn: t('Withdrawn', 'Gibawi'),
@@ -1489,9 +1489,9 @@ function FaceLogin() {
 }
 
 const enrollmentLabels = (t: (en: string, bs: string) => string): Record<string, string> => ({
-  pending: t('Pending', 'Naghulat'),
-  for_validation: t('For validation', 'Alang sa validation'),
-  needs_correction: t('Needs correction', 'Kinahanglan og pagtul-id'),
+  pending: t('Pending program review', 'Naghulat sa pagsusi sa programa'),
+  for_validation: t('Program review in progress', 'Gisusi na ang aplikasyon'),
+  needs_correction: t('Correction requested', 'Gipangayo ang pagtul-id'),
   approved: t('Approved', 'Giaprobahan'),
   active: t('Active', 'Aktibo'),
   rejected: t('Rejected', 'Gisalikway'),

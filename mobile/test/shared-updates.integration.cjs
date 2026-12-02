@@ -92,7 +92,8 @@ test('staff decisions reach the app as notices, phone alerts and live updates', 
 
   // The profile says what this server offers; the app then turns on alerts and live updates.
   const profile = await api.getCurrentBeneficiary(ana.token);
-  assert.deepEqual([...profile.serverFeatures], ['notifications', 'push_device', 'realtime']);
+  // Servers with the pickup update patch also list "pickup_updates".
+  assert.deepEqual([...profile.serverFeatures].filter((feature) => feature !== 'pickup_updates'), ['notifications', 'push_device', 'realtime']);
   api.setServerFeatures(profile.serverFeatures);
 
   // Live updates: only a valid beneficiary session connects, and it joins only its own room.

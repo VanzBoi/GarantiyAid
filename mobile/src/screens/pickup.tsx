@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { Pressable, Share, View } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import React, { useCallback, useRef, useState } from 'react';
+import { AppState, Pressable, Share, View } from 'react-native';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Banknote, CalendarDays, ChevronRight, CircleCheck, Clock3, Hash, MapPin, Package, QrCode, ReceiptText, Share2 } from 'lucide-react-native';
 import {
   Badge,
@@ -18,7 +18,8 @@ import {
   Txt,
   usePullRefresh,
 } from '../components';
-import type { ClaimRecord, PickupAssignment } from '../api';
+import { rateLimitWait, type ClaimRecord, type PickupAssignment, type WalletOverview } from '../api';
+import { livePickupUpdates } from '../realtime';
 import {
   findPickup,
   findReceivedClaim,
@@ -31,11 +32,42 @@ import {
   pesoShort,
   SIMULATION_LABEL,
 } from '../assistance';
-import { useDemo } from '../state';
+import { useAccountStatus, useDemo } from '../state';
+import { canUseQrPass } from '../account-state';
 import { formatDate, formatDateTime, formatQueueNumber, formatTimeSlot } from '../format';
 import { colors as c } from '../theme';
 
 type Translate = (en: string, bs: string) => string;
+
+/**
+ * Keeps an open pickup screen current. With a live connection the server says when staff verify, authorize or hand
+ * over (beneficiary.updated) and the bridge reads the records again. Every 10 seconds, while the screen is in front,
+ * this also reads them when the live path cannot cover a step:
+ * - the live connection dropped (offline, server restarting): any assigned pickup;
+ * - the server does not send the pickup steps live (staff backend ef75d45 and older): a pickup under way.
+ * Nothing is read while the server is asking the app to wait (429).
+ */
+export function usePickupRefresh(wallet: WalletOverview | null | undefined, refresh: () => unknown, liveUpdates: boolean) {
+  const pickups = wallet?.pickups ?? [];
+  const underway = pickups.some((pickup) => pickup.status === 'awaiting_credit' || pickup.status === 'ready_for_handover');
+  const watch = useRef({ live: liveUpdates, underway, refresh });
+  watch.current = { live: liveUpdates, underway, refresh };
+  useFocusEffect(useCallback(() => {
+    if (!pickups.length) return;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const tick = () => {
+      const { live, underway: busy, refresh: read } = watch.current;
+      if (rateLimitWait() > 0) return;
+      if (live && (livePickupUpdates() || !busy)) return;
+      void read();
+    };
+    const start = () => { timer ??= setInterval(tick, 10_000); };
+    const stop = () => { if (timer) clearInterval(timer); timer = null; };
+    if (AppState.currentState === 'active') start();
+    const subscription = AppState.addEventListener('change', (state) => (state === 'active' ? start() : stop()));
+    return () => { stop(); subscription.remove(); };
+  }, [pickups.length > 0]));
+}
 
 export const openPickup = (scheduleId: string) => router.push({ pathname: '/pickup/[step]', params: { step: 'details', scheduleId } });
 export const openPickupReceipt = (claimId: string) => router.push({ pathname: '/pickup/[step]', params: { step: 'receipt', claimId } });
@@ -66,6 +98,10 @@ function stateHelp(pickup: PickupAssignment, t: Translate) {
 /** One assigned pickup: what, where, when, the queue number, and the claim QR for this event. */
 export function PickupCard({ pickup, t, detailed = false }: { pickup: PickupAssignment; t: Translate; detailed?: boolean }) {
   const cash = pickup.mode === 'cash';
+  // The office issues a claim QR only after the Admin approves the identity; until then the card says who acts next.
+  const account = useAccountStatus();
+  const qrReady = canUseQrPass(account);
+  const identity = account.kind === 'linked' ? account.identity : null;
   const header = (
     <View style={[styles.row, { alignItems: 'flex-start', gap: 12 }]}>
       <IconCircle icon={cash ? Banknote : Package} tone={cash ? 'green' : 'amber'} size={44} square />
@@ -95,9 +131,15 @@ export function PickupCard({ pickup, t, detailed = false }: { pickup: PickupAssi
       <DetailRow icon={Clock3} label={t('Time', 'Oras')} value={formatTimeSlot(pickup.slotStart, pickup.slotEnd)} />
       <DetailRow icon={Hash} label={t('Queue number', 'Numero sa pila')} value={formatQueueNumber(pickup.queueNumber)} />
       {detailed && <Notice tone={pickup.status === 'under_review' ? 'warning' : 'info'}>{stateHelp(pickup, t)}</Notice>}
-      {pickup.canShowQr && (
+      {pickup.canShowQr && qrReady && (
         <Button icon={QrCode} onPress={() => openPickupQr(pickup)}>{t('Show Claim QR', 'Ipakita ang Claim QR')}</Button>
       )}
+      {pickup.canShowQr && !qrReady && identity === 'review' ? (
+        <Notice>{t('Your Claim QR opens after the Admin approves your identity. Next step: Admin.', 'Maablihan ang imong Claim QR human aprobahan sa Admin ang imong identity. Sunod nga lakang: Admin.')}</Notice>
+      ) : null}
+      {pickup.canShowQr && !qrReady && (identity === 'required' || identity === 'correction') ? (
+        <Button variant="outline" icon={QrCode} onPress={() => router.push('/identity')}>{t('Verify your identity to get the QR', 'I-verify ang identity aron makuha ang QR')}</Button>
+      ) : null}
     </Card>
   );
 }
@@ -133,8 +175,9 @@ export function ReceivedCard({ claim, t }: { claim: ClaimRecord; t: Translate })
 /** Routes: /pickup/details?scheduleId=…, /pickup/receipt?claimId=… (or ?scheduleId=… once handed over). */
 export function PickupScreen() {
   const { step, scheduleId, claimId } = useLocalSearchParams<{ step: string; scheduleId?: string; claimId?: string }>();
-  const { wallet, walletLoading, walletError, refreshWallet, refreshOverview, t } = useDemo();
+  const { wallet, walletLoading, walletError, refreshWallet, refreshOverview, refreshNotifications, liveUpdates, t } = useDemo();
   usePullRefresh(() => Promise.all([refreshWallet(), refreshOverview()]));
+  usePickupRefresh(wallet, () => Promise.all([refreshWallet(), refreshNotifications()]), liveUpdates);
   const pickup = step === 'details' ? findPickup(wallet, { scheduleId }) : null;
   // A pickup leaves the list when staff record the handover; its notice then opens the receipt instead.
   const claim = pickup ? null : findReceivedClaim(wallet, { claimId, scheduleId });

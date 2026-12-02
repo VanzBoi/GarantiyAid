@@ -136,7 +136,7 @@ test('My Assistance totals cash pickups and lists goods separately; the total dr
   assert.equal(aid.pesoShort(1250.5), '₱1,250.50');
   assert.equal(aid.pickupDate('2026-12-02T23:30:00Z'), '2026-12-03', 'dates are read in Philippine time');
   assert.equal(aid.pickupStateLabel(a, (en) => en), 'Scheduled for pickup');
-  assert.equal(aid.pickupStateLabel(b, (en) => en), 'Ready for handover');
+  assert.equal(aid.pickupStateLabel(b, (en) => en), 'Ready for cash pickup');
 
   // Staff verify pickup A and DSWD authorizes it: it moves to ready, and the total stays the same.
   summary = aid.assistanceSummary(records([{ ...a, status: 'ready_for_handover', canShowQr: false }, b, g1, g2]));
@@ -235,7 +235,7 @@ test('account status keeps registration, link, identity and errors apart, and ne
   assert.equal(s.canUseQrPass(linked('APPROVED')), true);
   assert.equal(s.canUseRecord(s.accountStatus({ shared: true, beneficiary: person({ linkStatus: 'PENDING' }), linkRequest: null, statusError: false })), false);
   assert.equal(s.accountStatusText(linked('APPROVED'), (en) => en).title, 'Beneficiary account successfully linked');
-  assert.equal(s.accountStatusText({ kind: 'pending' }, (en) => en).title, 'Your request is under review');
+  assert.equal(s.accountStatusText({ kind: 'pending' }, (en) => en).title, 'Waiting for barangay review');
   assert.equal(s.accountStatusText({ kind: 'not_linked' }, (en) => en).title, 'Link your beneficiary account');
 });
 
@@ -248,11 +248,11 @@ test('program applications map the saved enrollment status to one action, with n
   assert.equal(action('pending'), 'pending');
   assert.equal(action('for_validation'), 'review');
   assert.equal(action('needs_correction'), 'resubmit');
-  assert.equal(action('needs_correction', false), 'closed');
+  assert.equal(action('needs_correction', false), 'resubmit', 'a returned application stays visible while its program is paused');
   assert.equal(action('approved', false), 'approved');
   assert.equal(action('rejected'), 'rejected');
   assert.equal(action('suspended'), 'inactive');
-  assert.equal(s.applicationActionLabel({ kind: 'review' }, (en) => en).label, 'Under review');
+  assert.equal(s.applicationActionLabel({ kind: 'review' }, (en) => en).label, 'Program review in progress');
   assert.equal(s.enrollmentSummary({ enrollments: [] }).kind, 'none');
   const some = s.enrollmentSummary({ enrollments: [{ status: 'approved' }, { status: 'for_validation' }, { status: 'needs_correction' }] });
   assert.deepEqual([some.approved.length, some.reviewing.length, some.returned.length], [1, 1, 1]);

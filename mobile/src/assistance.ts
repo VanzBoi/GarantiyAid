@@ -46,7 +46,8 @@ export function pickupWhen(pickup: Pick<PickupAssignment, 'slotStart' | 'slotEnd
 }
 
 export function pickupStateLabel(pickup: Pick<PickupAssignment, 'status' | 'mode'>, t: Translate) {
-  if (pickup.status === 'ready_for_handover') return t('Ready for handover', 'Andam na ihatag');
+  if (pickup.status === 'ready_for_handover') return pickup.mode === 'cash' ? t('Ready for cash pickup', 'Andam na kuhaon ang cash')
+    : t('Ready for goods pickup', 'Andam na kuhaon ang mga butang');
   if (pickup.status === 'awaiting_credit') return t('Verified · waiting for DSWD', 'Na-verify · naghulat sa DSWD');
   if (pickup.status === 'under_review') return t('Under review', 'Gisusi pa');
   return t('Scheduled for pickup', 'Naka-iskedyul nga kuhaon');

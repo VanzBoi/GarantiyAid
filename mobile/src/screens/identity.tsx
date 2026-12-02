@@ -1,15 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
-import { router } from 'expo-router';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { router, useFocusEffect } from 'expo-router';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { Camera, FileText, IdCard, QrCode, RefreshCw, ScanFace, ShieldCheck } from 'lucide-react-native';
-import { Badge, Button, Card, Notice, Page, ScreenIntro, Txt, flow, go } from '../components';
+import { Camera, FileText, IdCard, ScanFace, ShieldCheck } from 'lucide-react-native';
+import { Badge, Button, Card, Notice, Page, ScreenIntro, Txt, flow } from '../components';
 import { cropSelfie } from '../image-crop';
 import {
-  ApiRequestError, IS_SHARED_BACKEND, getCurrentBeneficiary, isLinked, submitIdentity, verifyEnrolledFace, type BeneficiaryDocument,
+  ApiRequestError, IS_SHARED_BACKEND, getCurrentBeneficiary, isLinked, rateLimitWait, submitIdentity, verifyEnrolledFace, type BeneficiaryDocument,
 } from '../api';
 import { documentTypeForId } from '../id-types';
-import { useDemo } from '../state';
+import { useAccountStatus, useDemo } from '../state';
+import { faceProfileSaved, identityGuide, pickupStep, registrationGuide } from '../status-guide';
+import { StatusCard } from '../status-card';
 import { colors as c } from '../theme';
 import type { Translate } from '../format';
 import { friendlyError } from '../errors';
@@ -29,9 +31,7 @@ function errorText(cause: unknown, t: Translate) {
     case 'ID_REQUIRED': case 'ID_IMAGE_REQUIRED': return t('Use a photo of the front of your ID (JPEG or PNG).', 'Gamita ang litrato sa atubangan sa imong ID (JPEG o PNG).');
     case 'SELFIE_REQUIRED': return t('Take a selfie first.', 'Kuhai una og selfie.');
     case 'IDENTITY_REVIEW_CHANGED': return t('Your identity check changed. Pull to refresh and try again.', 'Nausab ang imong identity check. I-refresh ug sulayi pag-usab.');
-    default: return cause.status === 429
-      ? t('Too many tries. Wait a few minutes and try again.', 'Daghan na kaayong sulay. Paghulat og pipila ka minuto.')
-      : friendlyError(cause, t);
+    default: return friendlyError(cause, t);
   }
 }
 
@@ -42,8 +42,9 @@ function errorText(cause: unknown, t: Translate) {
 export function IdentityScreen() {
   const {
     accessToken, beneficiary, documents, documentsLoading, refreshDocuments, submitDocument, biometrics, biometricsSaving,
-    refreshBiometrics, giveConsent, registration, refreshAccount, t,
+    refreshBiometrics, giveConsent, registration, refreshAccount, wallet, overview, refreshWallet, refreshOverview, t,
   } = useDemo();
+  const account = useAccountStatus();
   const [chosenId, setChosenId] = useState('');
   const [uploading, setUploading] = useState(false);
   const [selfieOpen, setSelfieOpen] = useState(false);
@@ -75,16 +76,34 @@ export function IdentityScreen() {
     catch (cause) { setError(errorText(cause, t)); }
     finally { setChecking(false); }
   };
+  // The Admin approves on the web app: read the saved status when this screen opens and when the app comes back to
+  // the front, and the pickups that decide the QR step once the identity is approved.
+  const refreshNow = useRef(checkStatus);
+  refreshNow.current = checkStatus;
+  const lastRefresh = useRef(0);
+  const refreshAll = useCallback(() => {
+    // At most every 10 s, so switching screens quickly does not use up the server's request quota.
+    if (!accessToken || !linked || Date.now() - lastRefresh.current < 10_000 || rateLimitWait() > 0) return;
+    lastRefresh.current = Date.now();
+    void refreshNow.current();
+    void refreshWallet();
+    void refreshOverview();
+  }, [accessToken, linked]);
+  useFocusEffect(useCallback(() => {
+    refreshAll();
+    const subscription = AppState.addEventListener('change', (state) => { if (state === 'active') refreshAll(); });
+    return () => subscription.remove();
+  }, [refreshAll]));
 
   if (!IS_SHARED_BACKEND || !accessToken || !beneficiary) {
     return <Page title={title}><Notice>{t('Identity checks are done by your barangay office.', 'Ang barangay office ang mosusi sa imong identity.')}</Notice></Page>;
   }
   if (!linked) {
+    const registrationStep = registrationGuide(account, t);
     return (
       <Page title={title}>
-        <ScreenIntro icon={ShieldCheck} tone="amber" title={t('Waiting for your barangay office', 'Naghulat sa imong barangay office')}
-          subtitle={t('You can verify your identity after the office links your registration to your beneficiary record.', 'Maka-verify ka sa imong identity human i-link sa opisina ang imong rehistro sa imong rekord isip benepisyaryo.')} />
-        <Button onPress={() => router.push('/office-link')}>{t('Open registration status', 'Ablihi ang status sa rehistro')}</Button>
+        <Notice>{t('You can verify your identity after your barangay office links your registration to your beneficiary record.', 'Maka-verify ka sa imong identity human i-link sa barangay office ang imong rehistro sa imong rekord isip benepisyaryo.')}</Notice>
+        {registrationStep ? <StatusCard guide={registrationStep} t={t} label={t('REGISTRATION STATUS', 'KAHIMTANG SA REHISTRO')} onRefresh={() => void checkStatus()} refreshing={checking} /> : null}
       </Page>
     );
   }
@@ -103,11 +122,12 @@ export function IdentityScreen() {
         finally { setSending(false); }
       })();
     }} />;
+    const pickup = pickupStep({ wallet, overview, faceSaved: faceProfileSaved(biometrics) }, t);
     return (
       <Page title={title}>
-        <ScreenIntro icon={ShieldCheck} tone="green" title={t('Identity approved', 'Naaprobahan ang identity')}
-          subtitle={t('Your QR pass is ready whenever you have a published claiming schedule.', 'Andam na ang imong QR pass kung naa kay gipatik nga iskedyul sa pag-claim.')} />
-        <Button icon={QrCode} onPress={() => go('qr-pass')}>{t('Open my QR pass', 'Ablihi ang akong QR pass')}</Button>
+        <StatusCard guide={identityGuide(status, t)} t={t} />
+        {/* The QR step follows the pickup the office actually assigned: a QR, a face check, an ID check, or none yet. */}
+        <StatusCard guide={pickup} t={t} label={t('YOUR PICKUP', 'IMONG PICKUP')} />
         {faceVerified && <Notice tone="success">{t('Live face verified.', 'Naverify ang live nga nawong.')}</Notice>}
         {biometrics?.mobileFaceCapture && <Button icon={Camera} variant="outline" onPress={() => {
           setError('');
@@ -121,10 +141,8 @@ export function IdentityScreen() {
   if (status === 'MATCHED') {
     return (
       <Page title={title}>
-        <ScreenIntro icon={ShieldCheck} tone="amber" title={t('Waiting for approval', 'Naghulat sa pag-aprobar')}
-          subtitle={t('Your selfie matched your ID. An administrator will review your ID and approve your identity.', 'Nagtugma ang imong selfie ug ID. Susihon sa administrator ang imong ID ug aprobahan ang imong identity.')} />
+        <StatusCard guide={identityGuide(status, t)} t={t} onRefresh={() => void checkStatus()} refreshing={checking} />
         {error ? <Notice tone="error">{error}</Notice> : null}
-        <Button icon={RefreshCw} variant="outline" loading={checking} onPress={() => void checkStatus()}>{t('Check status', 'Susiha ang status')}</Button>
       </Page>
     );
   }
@@ -160,11 +178,13 @@ export function IdentityScreen() {
   const pngOrJpeg = registration.idPhoto && /\.(jpe?g|png)$/i.test(registration.idPhoto.name);
   return (
     <Page title={registeringFace ? t('Register my face', 'Irehistro ang akong nawong') : title}>
-      <ScreenIntro icon={ScanFace} tone={status === 'CORRECTION' ? 'amber' : 'primary'} title={registeringFace ? t('Register my face', 'Irehistro ang akong nawong') : title}
-        subtitle={t('Your QR pass opens after your barangay office confirms you are the person on your photo ID.', 'Maablihan ang imong QR pass human makumpirma sa barangay office nga ikaw ang tawo sa imong photo ID.')} />
-      {status === 'CORRECTION' && beneficiary.identityNote ? (
-        <Notice tone="warning">{t('Please try again: ', 'Palihug sulayi pag-usab: ')}{beneficiary.identityNote}</Notice>
-      ) : null}
+      {registeringFace ? (
+        <ScreenIntro icon={ScanFace} tone="primary" title={t('Register my face', 'Irehistro ang akong nawong')}
+          subtitle={t('Your QR pass opens after your barangay office confirms you are the person on your photo ID.', 'Maablihan ang imong QR pass human makumpirma sa barangay office nga ikaw ang tawo sa imong photo ID.')} />
+      ) : (
+        <StatusCard guide={identityGuide(status, t)} t={t} extra={status === 'CORRECTION' && beneficiary.identityNote
+          ? <Notice tone="warning">{t('Reason: ', 'Rason: ')}{beneficiary.identityNote}</Notice> : null} />
+      )}
 
       {/* 1. Photo ID */}
       <Card style={{ gap: 12 }}>

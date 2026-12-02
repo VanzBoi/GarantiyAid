@@ -62,12 +62,12 @@ test('Home names the one account state and its single action, and hides record f
   assert.ok(!notLinked.includes('Next pickup') && !notLinked.includes('Claim QR') && !notLinked.includes('My assistance'));
 
   const pending = home(baseState({ beneficiary: person({ linkStatus: 'PENDING' }), linkRequest: { kind: 'REGISTRATION', status: 'SUBMITTED' } })).text;
-  assert.ok(pending.includes('Your request is under review'));
+  assert.ok(pending.includes('Waiting for barangay review'));
   assert.ok(!pending.includes('Link my account'), 'no second linking request while one is under review');
 
   const returned = { kind: 'REGISTRATION', status: 'CORRECTION', correction: { note: 'Upload a clearer ID photo.', targets: ['VALID_ID'] } };
   const correction = home(baseState({ beneficiary: person({ linkStatus: 'REJECTED', linkNote: 'Upload a clearer ID photo.' }), linkRequest: returned })).text;
-  assert.ok(correction.includes('Your registration needs a correction') && correction.includes('Upload a clearer ID photo.') && correction.includes('Fix and resubmit'));
+  assert.ok(correction.includes('Correction requested') && correction.includes('Upload a clearer ID photo.') && correction.includes('Fix and resubmit'));
 
   const recovery = home(baseState({ beneficiary: person({ linkStatus: 'REJECTED', linkNote: 'Contact the barangay office for assisted account recovery using your existing record.' }) })).text;
   assert.ok(recovery.includes('Your record is linked to another account') && recovery.includes('Get account help'));
@@ -90,7 +90,7 @@ test('a linked account with no enrollment says so, and never shows an approved e
     { id: 'b', status: 'for_validation', program: { id: 'p2', code: 'TUPAD', name: 'TUPAD' } },
   ];
   const some = home(baseState({ beneficiary: linked, overview: { enrollments, nextSchedule: null } })).text;
-  assert.ok(some.includes('Application approved') && some.includes('Under review'));
+  assert.ok(some.includes('Approved') && some.includes('Program review in progress'));
   assert.ok(!some.includes('You are not currently enrolled'));
 
   const verify = home(baseState({ beneficiary: person({ linkStatus: 'LINKED', identityStatus: 'REQUIRED' }) })).text;

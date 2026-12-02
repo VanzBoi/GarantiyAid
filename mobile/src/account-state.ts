@@ -8,6 +8,10 @@ const RECOVERY_NOTES = [
   'Contact the barangay office for assisted account recovery using your existing record.',
 ];
 export const isRecoveryNote = (note: string | null | undefined) => !!note && RECOVERY_NOTES.includes(note);
+// After an administrator moves a record to a new number, the old number's request carries this fixed note
+// (proposal 2, MOBILE_TRANSFER_NOTE).
+const MOVED_NOTE = 'This record now opens with another mobile number. Contact the barangay office if this was not you.';
+export const isMovedNote = (note: string | null | undefined) => note === MOVED_NOTE;
 
 /**
  * Where the signed-in account stands with the barangay office, from the saved records only. These are separate
@@ -25,7 +29,7 @@ export type AccountStatus =
   /** Staff returned the registration request; `note` is their reason, `targets` the fields or files to correct. */
   | { kind: 'correction'; note: string | null; targets: string[] }
   /** The beneficiary record is already linked to another mobile account (staff referred this one to recovery). */
-  | { kind: 'recovery' }
+  | { kind: 'recovery'; moved?: boolean }
   /** Linked to the beneficiary record. `identity` is the separate account-ownership check. */
   | { kind: 'linked'; identity: 'approved' | 'review' | 'correction' | 'required'; recordActive: boolean };
 
@@ -47,6 +51,7 @@ export function accountStatus(input: {
   // Not linked: the profile alone cannot tell "not sent" from "under review"; the registration request can.
   if (statusError) return { kind: 'unavailable' };
   const correction = linkRequest?.kind === 'REGISTRATION' && linkRequest.status === 'CORRECTION' ? linkRequest.correction : null;
+  if (isMovedNote(beneficiary.linkNote)) return { kind: 'recovery', moved: true };
   if (isRecoveryNote(beneficiary.linkNote) || (correction && !correction.targets?.length && isRecoveryNote(correction.note))) return { kind: 'recovery' };
   if (beneficiary.linkStatus === 'REJECTED' || correction) {
     return { kind: 'correction', note: correction?.note ?? beneficiary.linkNote ?? null, targets: correction?.targets ?? [] };
@@ -70,12 +75,15 @@ export function accountStatusText(status: AccountStatus, t: Translate) {
     case 'not_linked': return { title: t('Link your beneficiary account', 'I-link ang imong beneficiary account'),
       body: t('Send your details, a photo ID and a live selfie to your barangay office. After they link your account you can apply for programs and see your assistance.',
         'Ipadala ang imong detalye, photo ID ug live selfie sa imong barangay office. Human nila i-link ang imong account, makaapply ka sa mga programa ug makita ang imong ayuda.'), tone: 'info' as const };
-    case 'pending': return { title: t('Your request is under review', 'Gisusi pa ang imong request'),
-      body: t('Your barangay office is checking your registration. You get a notice when it is done. There is nothing to send again.',
-        'Gisusi sa imong barangay office ang imong rehistro. Makadawat ka og pahibalo inig human. Wala nay kinahanglan ipadala pag-usab.'), tone: 'info' as const };
-    case 'correction': return { title: t('Your registration needs a correction', 'Kinahanglan tul-iron ang imong rehistro'),
-      body: t('Read the staff note, correct it, and send it again.', 'Basaha ang nota sa staff, tul-ira, ug ipadala pag-usab.'), tone: 'warning' as const };
-    case 'recovery': return { title: t('Your record is linked to another account', 'Naka-link ang imong rekord sa laing account'),
+    case 'pending': return { title: t('Waiting for barangay review', 'Naghulat sa pagsusi sa barangay'),
+      body: t('Barangay staff are checking your registration. You get a notice when they decide. There is nothing to send again.',
+        'Gisusi sa staff sa barangay ang imong rehistro. Makadawat ka og pahibalo inig desisyon nila. Wala nay kinahanglan ipadala pag-usab.'), tone: 'info' as const };
+    case 'correction': return { title: t('Correction requested', 'Gipangayo ang pagtul-id'),
+      body: t('Read the staff reason, correct what they marked, and send your registration again.', 'Basaha ang rason sa staff, tul-ira ang ilang gimarkahan, ug ipadala pag-usab ang imong rehistro.'), tone: 'warning' as const };
+    case 'recovery': if (status.moved) return { title: t('Your record moved to another number', 'Gibalhin ang imong rekord sa laing numero'),
+      body: t('Your beneficiary record now opens with another mobile number, so this number no longer shows it. If you did not ask for this, contact your barangay office with a valid ID.',
+        'Ang imong beneficiary record maablihan na sa laing mobile number, busa dili na kini makita niini nga numero. Kung wala ka mangayo niini, adto sa imong barangay office uban ang valid ID.'), tone: 'warning' as const };
+      return { title: t('Your record is linked to another account', 'Naka-link ang imong rekord sa laing account'),
       body: t('Your beneficiary record is already linked to another mobile number. Log in with that number, or ask your barangay office for help.',
         'Naka-link na ang imong beneficiary record sa laing mobile number. Log in gamit kana nga numero, o pangayo og tabang sa imong barangay office.'), tone: 'warning' as const };
     case 'linked':
@@ -83,8 +91,9 @@ export function accountStatusText(status: AccountStatus, t: Translate) {
         body: t('Contact your barangay office about your record.', 'Kontaka ang imong barangay office bahin sa imong rekord.'), tone: 'warning' as const };
       if (status.identity === 'approved') return { title: t('Beneficiary account successfully linked', 'Malampuson nga na-link ang beneficiary account'),
         body: t('Your account is linked and your identity is verified.', 'Na-link ang imong account ug na-verify ang imong identity.'), tone: 'success' as const };
-      if (status.identity === 'review') return { title: t('Account linked · identity under review', 'Na-link ang account · gisusi ang identity'),
-        body: t('An administrator is checking your photo ID. Your QR claim pass opens after approval.', 'Gisusi sa administrator ang imong photo ID. Maablihan ang QR claim pass human sa pag-aprobar.'), tone: 'info' as const };
+      if (status.identity === 'review') return { title: t('Selfie matched · Waiting for Admin approval', 'Nagtugma ang selfie · Naghulat sa pag-aprobar sa Admin'),
+        body: t('Your account is linked. The Admin is checking your photo ID; your QR claim pass opens after approval. There is nothing to send.',
+          'Na-link na ang imong account. Gisusi sa Admin ang imong photo ID; maablihan ang QR claim pass human sa pag-aprobar. Wala kay ipadala.'), tone: 'info' as const };
       return { title: t('Account linked · verify your identity', 'Na-link ang account · i-verify ang identity'),
         body: status.identity === 'correction'
           ? t('Staff asked you to send your photo ID and selfie again.', 'Gipangayo sa staff nga ipadala pag-usab ang imong photo ID ug selfie.')
@@ -124,7 +133,7 @@ export function applicationAction(enrollment: Pick<ProgramEnrollment, 'status'> 
     case 'approved': case 'active': return { kind: 'approved' };
     case 'rejected': return { kind: 'rejected' };
     case 'suspended': case 'withdrawn': case 'cancelled': return { kind: 'inactive' };
-    case 'needs_correction': return options.open ? { kind: 'resubmit' } : { kind: 'closed' };
+    case 'needs_correction': return { kind: 'resubmit' };
     default: return options.open ? { kind: 'apply' } : { kind: 'closed' };
   }
 }
@@ -133,11 +142,11 @@ export function applicationActionLabel(action: ApplicationAction, t: Translate) 
   return {
     apply: { label: t('Apply now', 'Pag-apply karon'), tone: 'info' as const },
     submitting: { label: t('Submitting application…', 'Gipadala ang aplikasyon…'), tone: 'info' as const },
-    resubmit: { label: t('Needs correction · resubmit', 'Kinahanglan tul-iron · ipadala pag-usab'), tone: 'warning' as const },
-    pending: { label: t('Application pending', 'Naghulat ang aplikasyon'), tone: 'info' as const },
-    review: { label: t('Under review', 'Gisusi'), tone: 'info' as const },
-    approved: { label: t('Application approved', 'Naaprobahan ang aplikasyon'), tone: 'success' as const },
-    rejected: { label: t('Application not approved', 'Wala maaprobahi ang aplikasyon'), tone: 'error' as const },
+    resubmit: { label: t('Correction requested', 'Gipangayo ang pagtul-id'), tone: 'warning' as const },
+    pending: { label: t('Pending program review', 'Naghulat sa pagsusi sa programa'), tone: 'info' as const },
+    review: { label: t('Program review in progress', 'Gisusi na ang aplikasyon'), tone: 'info' as const },
+    approved: { label: t('Approved', 'Naaprobahan'), tone: 'success' as const },
+    rejected: { label: t('Not approved', 'Wala naaprobahi'), tone: 'error' as const },
     inactive: { label: t('Enrollment not active', 'Dili aktibo ang enrollment'), tone: 'neutral' as const },
     closed: { label: t('Applications closed', 'Sirado na ang aplikasyon'), tone: 'neutral' as const },
   }[action.kind];

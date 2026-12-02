@@ -17,7 +17,9 @@ import { enrollmentStatus } from './program-apply';
 import { clearDraft, listSavedFiles, loadDraft, rememberSentFiles, saveDraft, saveFile, sentFiles, type SavedFile } from '../intake-files';
 import { SelfieCamera } from './identity';
 import { isOfficeRecoveryNote, isRegistrationRecovery, RegistrationRecovery } from '../registration-recovery';
-import { useDemo } from '../state';
+import { useAccountStatus, useDemo } from '../state';
+import { registrationGuide } from '../status-guide';
+import { StatusCard } from '../status-card';
 import { colors as c } from '../theme';
 import type { Translate } from '../format';
 import { friendlyError } from '../errors';
@@ -25,11 +27,14 @@ import { friendlyError } from '../errors';
 
 // ───────────── Labels shared by the list and the forms ─────────────
 
-/** Waiting for review / Needs correction / Approved, with the badge tone for each. */
-export function intakeStatus(status: Intake['status'], t: Translate) {
-  if (status === 'CORRECTION') return { label: t('Needs correction', 'Kinahanglan tul-iron'), tone: 'error' as const };
-  if (status === 'COMPLETED') return { label: t('Approved', 'Naaprobahan'), tone: 'success' as const };
-  return { label: t('Waiting for review', 'Naghulat sa pagsusi'), tone: 'warning' as const };
+/** Waiting for review / Correction requested / Approved, with the badge tone; a registration reads as its link status. */
+export function intakeStatus(status: Intake['status'], t: Translate, kind: Intake['kind'] = 'BURIAL') {
+  const registration = kind === 'REGISTRATION';
+  if (status === 'CORRECTION') return { label: t('Correction requested', 'Gipangayo ang pagtul-id'), tone: 'error' as const };
+  if (status === 'COMPLETED') return registration ? { label: t('Account linked', 'Na-link na ang account'), tone: 'success' as const }
+    : { label: t('Approved', 'Naaprobahan'), tone: 'success' as const };
+  return registration ? { label: t('Waiting for barangay review', 'Naghulat sa pagsusi sa barangay'), tone: 'warning' as const }
+    : { label: t('Waiting for review', 'Naghulat sa pagsusi'), tone: 'warning' as const };
 }
 
 const fieldLabels: Record<string, [string, string]> = {
@@ -234,7 +239,8 @@ const covers = (items: DocItem[], requirement: ProgramRequirement) => items.some
 const requirementName = (requirement: ProgramRequirement, t: Translate) => requirement.documentName || typeLabel(requirement.docType.toUpperCase(), t);
 
 export function RegistrationRequestScreen() {
-  const { accessToken, beneficiary, registration, refreshAccount, t } = useDemo();
+  const { accessToken, beneficiary, registration, refreshAccount, refreshAccountStatus, t } = useDemo();
+  const account = useAccountStatus();
   const [draft, setDraft] = useState<RegistrationDraft | null>(null);
   const [intake, setIntake] = useState<Intake | null | undefined>(undefined);
   const [intakeLoadFailed, setIntakeLoadFailed] = useState(false);
@@ -318,9 +324,10 @@ export function RegistrationRequestScreen() {
 
   const title = t('Registration request', 'Request sa pagparehistro');
   if (!IS_SHARED_BACKEND || !accessToken || !beneficiary) return <Page title={title}><Notice>{t('Log in first.', 'Log in una.')}</Notice></Page>;
+  const accountGuide = registrationGuide(account, t);
   if (isLinked(beneficiary) || intake?.status === 'COMPLETED') {
-    return <Page title={title}><ScreenIntro icon={Check} tone="green" title={t('Registration approved', 'Naaprobahan ang rehistro')} />
-      <Button onPress={() => router.replace('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button></Page>;
+    return <Page title={title}>{accountGuide && account.kind === 'linked' ? <StatusCard guide={accountGuide} t={t} label={t('REGISTRATION STATUS', 'KAHIMTANG SA REHISTRO')} />
+      : <ScreenIntro icon={Check} tone="green" title={t('Account linked', 'Na-link na ang account')} />}</Page>;
   }
   if (isRegistrationRecovery(intake) || (intake === null && beneficiary.linkStatus === 'REJECTED' && isOfficeRecoveryNote(beneficiary.linkNote))) {
     return <Page title={t('Account recovery', 'Pagbawi sa account')}><RegistrationRecovery t={t} /></Page>;
@@ -333,9 +340,10 @@ export function RegistrationRequestScreen() {
   }
   if (!draft || intake === undefined) return <Page title={title}><LoadingSkeleton label={t('Loading your details…', 'Gi-load ang imong detalye…')} lines={4} /></Page>;
   if (intake?.status === 'SUBMITTED') {
-    return <Page title={title}><ScreenIntro icon={Send} tone="amber" title={t('Waiting for review', 'Naghulat sa pagsusi')}
-      subtitle={t('Your registration was sent. Staff will tell you here if anything needs correcting.', 'Napadala na ang imong rehistro. Isulti sa staff dinhi kung naay kinahanglan tul-iron.')} />
-      <Button onPress={() => router.replace('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button></Page>;
+    return <Page title={title}>{accountGuide && account.kind === 'pending'
+      ? <StatusCard guide={accountGuide} t={t} label={t('REGISTRATION STATUS', 'KAHIMTANG SA REHISTRO')} onRefresh={() => void refreshAccountStatus()} />
+      : <ScreenIntro icon={Send} tone="amber" title={t('Waiting for barangay review', 'Naghulat sa pagsusi sa barangay')} />}
+      <Button variant="outline" onPress={() => router.replace('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button></Page>;
   }
 
   const targets = new Set(intake?.correction?.targets ?? []);
@@ -407,7 +415,7 @@ export function RegistrationRequestScreen() {
     <Page title={title} footer={footer}>
       <StepProgress step={draft.step + 1} total={steps.length} label={steps[draft.step]} />
       {intake?.status === 'CORRECTION' ? (
-        <Notice tone="warning">{t('Staff returned your registration: ', 'Gibalik sa staff ang imong rehistro: ')}{intake.correction?.note ?? ''}</Notice>
+        <Notice tone="warning">{t('Correction requested. Staff reason: ', 'Gipangayo ang pagtul-id. Rason sa staff: ')}{intake.correction?.note ?? ''}</Notice>
       ) : null}
 
       {draft.step === 0 ? (
@@ -656,7 +664,8 @@ export function BurialRequestScreen() {
 // ───────────── My requests ─────────────
 
 export function RequestsScreen() {
-  const { accessToken, beneficiary, overview, t } = useDemo();
+  const { accessToken, beneficiary, overview, refreshAccountStatus, t } = useDemo();
+  const account = useAccountStatus();
   const [intakes, setIntakes] = useState<Intake[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -668,8 +677,9 @@ export function RequestsScreen() {
     catch (cause) { setError(errorText(cause, t)); }
     finally { setLoading(false); }
   };
-  useFocusEffect(React.useCallback(() => { void load(); }, [accessToken]));
-  usePullRefresh(load);
+  // Staff decide on the web app: opening this screen reads both the request and the account link again.
+  useFocusEffect(React.useCallback(() => { void load(); void refreshAccountStatus(); }, [accessToken]));
+  usePullRefresh(() => Promise.all([load(), refreshAccountStatus()]));
 
   const title = t('My requests', 'Akong mga request');
   if (!IS_SHARED_BACKEND || !accessToken) return <Page title={title}><Notice>{t('Requests are handled by your barangay office.', 'Ang barangay office ang modumala sa mga request.')}</Notice></Page>;
@@ -677,18 +687,30 @@ export function RequestsScreen() {
   const chosen = registration && !isRegistrationRecovery(registration) ? intakeProgram(registration) : null;
   const recoveryWithoutIntake = !registration && beneficiary?.linkStatus === 'REJECTED' && isOfficeRecoveryNote(beneficiary.linkNote);
 
+  // The registration's status, who decides next and the one next step; the staff reason and marked items for a correction.
+  const guide = account.kind === 'recovery' ? null : registrationGuide(account, t);
+  const correction = account.kind === 'correction' ? account : null;
   return (
     <Page title={title}>
+      {guide ? (
+        <StatusCard guide={guide} t={t} label={t('REGISTRATION STATUS', 'KAHIMTANG SA REHISTRO')} refreshing={loading}
+          onRefresh={() => { void load(); void refreshAccountStatus(); }}
+          extra={correction ? <>
+            {correction.note ? <Notice tone="warning">{t('Staff reason: ', 'Rason sa staff: ')}{correction.note}</Notice> : null}
+            {correction.targets.length && registration ? (
+              <View style={{ gap: 4 }}>
+                <Txt variant="small">{t('Correct these:', 'Tul-ira kini:')}</Txt>
+                {correction.targets.map((target) => (
+                  <View key={target} style={s.row}><CircleAlert size={16} color={c.error} /><Txt variant="small" style={{ flex: 1, color: c.error }}>{correctionTargetLabel(registration, target, t)}</Txt></View>
+                ))}
+              </View>
+            ) : null}
+          </> : null} />
+      ) : null}
       {recoveryWithoutIntake && intakes ? (
         <Card style={{ gap: 10 }}>
           <Badge tone="warning">{t('Account recovery', 'Pagbawi sa account')}</Badge>
           <RegistrationRecovery t={t} />
-        </Card>
-      ) : !registration && !isLinked(beneficiary) && intakes ? (
-        <Card style={{ gap: 10 }}>
-          <Txt variant="label">{t('Complete your registration', 'Kompletoha ang imong rehistro')}</Txt>
-          <Txt variant="small">{t('Send your details, documents and a live selfie so your barangay can register you.', 'Ipadala ang imong detalye, dokumento ug live selfie aron marehistro ka sa imong barangay.')}</Txt>
-          <Button onPress={() => router.push('/requests/registration')}>{t('Start', 'Sugdi')}</Button>
         </Card>
       ) : null}
       {loading && !intakes ? <LoadingSkeleton label={t('Loading your requests…', 'Gi-load ang imong mga request…')} lines={3} /> : null}
@@ -696,8 +718,23 @@ export function RequestsScreen() {
       {intakes && !intakes.length && isLinked(beneficiary) ? <EmptyState icon={FileText} title={t('No requests yet', 'Wala pay request')} /> : null}
       {intakes?.map((item) => {
         const recovery = isRegistrationRecovery(item);
-        const status = recovery ? { label: t('Account recovery', 'Pagbawi sa account'), tone: 'warning' as const } : intakeStatus(item.status, t);
+        const status = recovery ? { label: t('Account recovery', 'Pagbawi sa account'), tone: 'warning' as const } : intakeStatus(item.status, t, item.kind);
         const burial = item.kind === 'BURIAL';
+        if (!burial && !recovery && guide) {
+          // The status card above already gives this registration's status, reason and next step.
+          return (
+            <Card key={item.intakeId} style={{ gap: 6 }}>
+              <View style={s.row}>
+                <UserRound size={22} color={c.primary} />
+                <View style={{ flex: 1 }}>
+                  <Txt variant="label">{t('Registration', 'Pagparehistro')}</Txt>
+                  <Txt variant="small">{t('Sent', 'Gipadala')} {new Date(item.submittedAt).toLocaleDateString()}</Txt>
+                </View>
+                <Badge tone={status.tone}>{status.label}</Badge>
+              </View>
+            </Card>
+          );
+        }
         return (
           <Card key={item.intakeId} style={{ gap: 10, ...(item.status === 'CORRECTION' && !recovery ? s.flagged : {}) }}>
             <View style={s.row}>

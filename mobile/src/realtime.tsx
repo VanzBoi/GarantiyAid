@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import { io, type Socket } from 'socket.io-client';
-import { hasServerFeature, isLinked, REALTIME_URL } from './api';
+import { hasServerFeature, isLinked, rateLimitWait, REALTIME_URL } from './api';
 import { useDemo } from './state';
 
 // Live updates from the office system: when staff verify a claim, release assistance, credit the wallet, publish a
@@ -16,6 +16,17 @@ export type BeneficiaryUpdate = {
   distributionId: string | null;
   scheduleId: string | null;
 };
+
+// Whether this server sends the pickup steps live: cash authorization, handover, and pickup moves or cancellations.
+// Servers with them say so with the "pickup_updates" feature; the first such update received also proves it.
+let pickupUpdatesSeen = false;
+const PICKUP_UPDATE = /^(CASH_PICKUP_|PICKUP_)/;
+export function livePickupUpdates() {
+  return pickupUpdatesSeen || (hasServerFeature('pickup_updates') && hasServerFeature('realtime'));
+}
+export function notePickupUpdate(type: string) {
+  if (PICKUP_UPDATE.test(type)) pickupUpdatesSeen = true;
+}
 
 /** Which records each kind of update changes. */
 export function recordsForUpdate(type: string) {
@@ -47,6 +58,7 @@ export function RealtimeBridge() {
       socket.on('connect', () => {
         setConnected(true);
         // Socket.IO can reconnect after the office committed a change while the phone was offline.
+        if (rateLimitWait() > 0) return;
         if (linked) {
           void refresh.current.refreshWallet();
           void refresh.current.refreshOverview();
@@ -58,6 +70,7 @@ export function RealtimeBridge() {
       socket.on('beneficiary.updated', (envelope: { data?: BeneficiaryUpdate }) => {
         const update = envelope?.data;
         if (!update?.type) return;
+        notePickupUpdate(update.type);
         const records = recordsForUpdate(update.type);
         if (records.wallet) void refresh.current.refreshWallet();
         if (records.overview) void refresh.current.refreshOverview();

@@ -64,7 +64,7 @@ test('Home progress counts a released claim for the scheduled event even before 
   const done = (wallet) => exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED' }, overview, wallet).filter((step) => step.state === 'done').length;
   // Before the barangay office links the account, the first step is that link, shown as needing a correction when sent back.
   const unlinked = exports.claimProgress(t, { id: 'me', linkStatus: 'REJECTED' }, { enrollments: [], nextSchedule: null }, null);
-  assert.deepEqual([unlinked[0].label, unlinked[0].state], ['Your registration needs a correction', 'blocked']);
+  assert.deepEqual([unlinked[0].label, unlinked[0].state], ['Correction requested', 'blocked']);
   assert.equal(exports.claimProgress(t, { id: 'me', linkStatus: 'PENDING' }, null, null)[0].state, 'current');
   // Before the link the enrollment step is not marked done or approved.
   assert.equal(unlinked[1].label, 'Apply for a program');

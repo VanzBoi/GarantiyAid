@@ -16,7 +16,7 @@ let serverFeatures = new Set<string>();
 export function setServerFeatures(features: readonly string[] | undefined) {
   serverFeatures = new Set(features ?? []);
 }
-export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history') {
+export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history' | 'pickup_updates') {
   return !IS_SHARED_BACKEND || serverFeatures.has(feature);
 }
 
@@ -71,6 +71,25 @@ export function isSharedBackendRoute(method: string, path: string) {
     || FEATURE_ROUTES.some(([feature, allowed, pattern]) => serverFeatures.has(feature) && allowed === method.toUpperCase() && pattern.test(route));
 }
 
+// After a 429 the server says how long to wait. Automatic refreshes and polling skip until then, so a phone that hit
+// the limit does not keep spending the quota it shares with others on the same network.
+let rateLimitedUntil = 0;
+/** Milliseconds until the server takes requests again after a 429; 0 when it is not limiting this app. */
+export function rateLimitWait(now = Date.now()) {
+  return Math.max(0, rateLimitedUntil - now);
+}
+export function clearRateLimit() {
+  rateLimitedUntil = 0;
+}
+
+// The server ended this phone's session: it expired, was signed out elsewhere, or the beneficiary record now opens with
+// another mobile number. The welcome and login screens say so once the app has signed out.
+let sessionEnded = false;
+export const sessionEndedByServer = () => sessionEnded;
+export function clearSessionEnded() {
+  sessionEnded = false;
+}
+
 async function request<T>(path: string, init?: RequestInit, timeoutMs = 10_000): Promise<T> {
   if (IS_SHARED_BACKEND && !isSharedBackendRoute(init?.method ?? 'GET', path)) {
     throw new ApiRequestError('NOT_FOUND', 'This feature is not available on the barangay office system yet.', 404);
@@ -85,6 +104,13 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 10_000):
       signal: controller.signal,
     });
     const body = response.status === 204 ? null : await response.json();
+    const signedIn = /^Bearer /.test(String((init?.headers as Record<string, string> | undefined)?.Authorization ?? ''));
+    if (response.status === 401 && signedIn) sessionEnded = true;
+    if (response.status === 429) {
+      const header = Number(response.headers?.get?.('retry-after'));
+      const seconds = Number(body?.error?.retryAfterSeconds) || (Number.isFinite(header) && header > 0 ? header : 60);
+      rateLimitedUntil = Date.now() + Math.min(seconds, 15 * 60) * 1000;
+    }
     if (!response.ok) {
       throw new ApiRequestError(
         body?.error?.code ?? 'REQUEST_FAILED',
@@ -93,7 +119,8 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 10_000):
         body?.error?.fields ?? (Array.isArray(body?.error?.details?.fields)
           ? Object.fromEntries(body.error.details.fields.map((item: { field: string; message: string }) => [item.field, item.message]))
           : undefined),
-        body?.error?.details && typeof body.error.details === 'object' ? body.error.details : undefined,
+        response.status === 429 ? { ...(body?.error?.details ?? {}), retryAfterSeconds: Math.ceil(rateLimitWait() / 1000) }
+          : body?.error?.details && typeof body.error.details === 'object' ? body.error.details : undefined,
       );
     }
     return body as T;
@@ -331,6 +358,9 @@ export type PickupAssignment = {
   queueNumber: number;
   /** The pickup uses a QR pass and has not been verified yet. */
   canShowQr: boolean;
+  /** How staff verify the beneficiary at this event: QR, QR_AND_BIOMETRIC, QR_OR_BIOMETRIC, BIOMETRIC or MANUAL.
+   * Sent by staff backends with the per-pickup field (proposal 5); older ones leave it out. */
+  verificationRequirement?: string;
 };
 
 export type CurrentClaim = Omit<ClaimRecord, 'id' | 'createdAt'> & {

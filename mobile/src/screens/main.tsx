@@ -69,11 +69,12 @@ import { peso, signedPeso, useDemo } from '../state';
 import { BARCODE_SCANNER } from '../build';
 import { assistanceSummary } from '../assistance';
 import { accountStatus, accountStatusText, type AccountStatus } from '../account-state';
+import { registrationGuide } from '../status-guide';
 import { AccountStatusCard } from './home';
 import { useAccountStatus } from '../state';
 import { friendlyError } from '../errors';
 import { runningVersion } from '../updates';
-import { PickupCard, ReceivedCard } from './pickup';
+import { PickupCard, ReceivedCard, usePickupRefresh } from './pickup';
 import {
   ApiRequestError,
   getOfficeLink,
@@ -303,7 +304,7 @@ function NotLinkedAssistance() {
 }
 
 export function WalletScreen() {
-  const { wallet, walletLoading, walletError, refreshWallet, refreshOverview, beneficiary, t } = useDemo();
+  const { wallet, walletLoading, walletError, refreshWallet, refreshOverview, beneficiary, liveUpdates, t } = useDemo();
   const [selected, setSelected] = useState<WalletTransaction | null>(null);
   // Claim records exist only once the office links the account; before that the server refuses them.
   const linked = isLinked(beneficiary);
@@ -325,19 +326,8 @@ export function WalletScreen() {
   const entries = wallet?.transactions ?? [];
   const currentClaim = wallet?.currentClaim;
   const aid = assistanceSummary(wallet);
-  // A pickup under way at the venue (verified, waiting for DSWD or the counter) changes within minutes. Staff backend
-  // 31daa13 sends no live update for the cash authorization or handover, so while one is under way and this screen is
-  // in front, its records are read again every 10 seconds; the handover then shows without pulling down.
-  const underway = [...aid.cash, ...aid.goods].some((pickup) => pickup.status === 'awaiting_credit' || pickup.status === 'ready_for_handover');
-  useFocusEffect(useCallback(() => {
-    if (!underway) return;
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const start = () => { timer ??= setInterval(() => void refresh.current(), 10_000); };
-    const stop = () => { if (timer) clearInterval(timer); timer = null; };
-    if (AppState.currentState === 'active') start();
-    const subscription = AppState.addEventListener('change', (state) => (state === 'active' ? start() : stop()));
-    return () => { stop(); subscription.remove(); };
-  }, [underway]));
+  // Pickups change within minutes on the day; the live connection and a 10-second fallback keep this screen current.
+  usePickupRefresh(wallet, () => refresh.current(), liveUpdates);
   // On a pickup server the received pickups have their own history; the rest (older wallet-paid claims) stay listed.
   const claims = (wallet?.claims ?? []).filter(claim => claim.id !== currentClaim?.id && !(aid.supported && aid.received.includes(claim)));
   const walletTools = (
@@ -367,7 +357,7 @@ export function WalletScreen() {
         <NotLinkedAssistance />
       ) : walletLoading && !wallet ? (
         <LoadingSkeleton label={t('Loading your assistance…', 'Nag-load sa imong ayuda…')} />
-      ) : walletError ? (
+      ) : walletError && !wallet ? (
         <>
           <Notice tone="error">
             {t('Your assistance records could not be loaded.', 'Wala ma-load ang imong rekord sa ayuda.')}
@@ -378,6 +368,9 @@ export function WalletScreen() {
         </>
       ) : aid.supported ? (
         <>
+          {/* A failed refresh (offline, server restarting) keeps the last records on screen and says so. */}
+          {walletError ? <Notice tone="warning">{t('Showing your last saved records. They could not be refreshed; check your connection. They update by themselves when you are back online.',
+            'Gipakita ang imong katapusang natipig nga rekord. Wala kini ma-refresh; susiha ang koneksyon. Mo-update kini sa kaugalingon inig balik nimo online.')}</Notice> : null}
           {/* Physical cash and goods pickups (staff backend 31daa13). */}
           <GradientCard>
             <View style={[styles.row, { justifyContent: 'space-between' }]}>
@@ -393,14 +386,14 @@ export function WalletScreen() {
                 <Txt variant="label" style={{ color: c.onPrimary }}>{peso(aid.scheduledCash)}</Txt>
               </View>
               <View style={s.split}>
-                <Txt variant="small" style={{ color: '#D9E6FF' }}>{t('Ready for handover', 'Andam na ihatag')}</Txt>
+                <Txt variant="small" style={{ color: '#D9E6FF' }}>{t('Ready for cash pickup', 'Andam na kuhaon ang cash')}</Txt>
                 <Txt variant="label" style={{ color: c.onPrimary }}>{peso(aid.readyCash)}</Txt>
               </View>
             </View>
           </GradientCard>
           <Notice>
-            {t('Scheduled for pickup: cash assigned to an event that staff have not verified yet. Ready for handover: staff verified your claim and DSWD authorized the cash, so collect it at the counter. The total goes down only after staff confirm the handover.',
-              'Naka-iskedyul nga kuhaon: cash nga gi-assign sa event nga wala pa ma-verify sa staff. Andam na ihatag: na-verify sa staff ang imong claim ug gi-awtorisar sa DSWD ang cash, busa kuhaa kini sa counter. Mokunhod lang ang total human i-confirm sa staff ang paghatag.')}
+            {t('Scheduled for pickup: cash assigned to an event that staff have not verified yet. Ready for cash pickup: staff verified your claim and DSWD authorized the cash, so collect it at the counter. The total goes down only after staff confirm the handover.',
+              'Naka-iskedyul nga kuhaon: cash nga gi-assign sa event nga wala pa ma-verify sa staff. Andam na kuhaon ang cash: na-verify sa staff ang imong claim ug gi-awtorisar sa DSWD ang cash, busa kuhaa kini sa counter. Mokunhod lang ang total human i-confirm sa staff ang paghatag.')}
           </Notice>
           <SectionHeader title={t('Cash to pick up', 'Cash nga kuhaon')} />
           {aid.cash.length
@@ -473,12 +466,12 @@ export function WalletScreen() {
           )}
         </>
       )}
-      {linked && !walletError && (
+      {linked && (!walletError || !!wallet) && (
         <Button variant="ghost" loading={walletLoading} onPress={() => void refresh.current()}>
           {t('Refresh records', 'I-refresh ang records')}
         </Button>
       )}
-      {linked && !walletError && (!walletLoading || !!wallet) && (
+      {linked && (!walletError || !!wallet) && (!walletLoading || !!wallet) && (
         <>
           {claims.length > 0 || !aid.supported ? <>
             <SectionHeader title={aid.supported ? t('Earlier claim records', 'Mga miaging claim records') : t('Claim history', 'Kasaysayan sa claim')} />
@@ -595,7 +588,7 @@ export function ProfileScreen() {
       case 'linked': return status.identity === 'approved' ? { tone: 'success' as const, text: t('Verified beneficiary', 'Na-verify nga benepisyaryo') }
         : { tone: 'info' as const, text: t('Account linked', 'Na-link ang account') };
       case 'pending': return { tone: 'info' as const, text: t('Request under review', 'Gisusi ang request') };
-      case 'correction': return { tone: 'warning' as const, text: t('Needs correction', 'Kinahanglan tul-iron') };
+      case 'correction': return { tone: 'warning' as const, text: t('Correction requested', 'Gipangayo ang pagtul-id') };
       case 'recovery': return { tone: 'warning' as const, text: t('Account recovery', 'Pagbawi sa account') };
       case 'not_linked': return { tone: 'neutral' as const, text: t('Not linked yet', 'Wala pa na-link') };
       case 'unavailable': return { tone: 'error' as const, text: t('Status unavailable', 'Dili makuha ang kahimtang') };
@@ -603,7 +596,7 @@ export function ProfileScreen() {
     }
   })();
   const identity = status.kind === 'linked'
-    ? { approved: t('Approved', 'Naaprobahan'), review: t('Under review', 'Gisusi'), correction: t('Send again', 'Ipadala pag-usab'), required: t('Not verified yet', 'Wala pa ma-verify') }[status.identity]
+    ? { approved: t('Approved', 'Naaprobahan'), review: t('Selfie matched · Waiting for Admin approval', 'Nagtugma ang selfie · Naghulat sa pag-aprobar sa Admin'), correction: t('Send again', 'Ipadala pag-usab'), required: t('Not verified yet', 'Wala pa ma-verify') }[status.identity]
     : t('After your account is linked', 'Human ma-link ang imong account');
   return (
     <Page tabs title={t('My Profile', 'Akong Profile')} back={false}>
@@ -616,7 +609,7 @@ export function ProfileScreen() {
 
       <SectionHeader title={t('Beneficiary account', 'Beneficiary account')} />
       <Card style={{ gap: 0, paddingVertical: 4 }}>
-        <MenuRow title={t('Linking status', 'Kahimtang sa pag-link')} subtitle={accountStatusText(status, t).title} icon={Landmark} tone="navy"
+        <MenuRow title={t('Linking status', 'Kahimtang sa pag-link')} subtitle={registrationGuide(status, t)?.status ?? accountStatusText(status, t).title} icon={Landmark} tone="navy"
           onPress={() => (status.kind === 'recovery' ? router.push('/account-recovery') : router.push(IS_SHARED_BACKEND ? '/requests' : '/office-link'))} />
         <MenuRow title={t('Identity verification', 'Pag-verify sa identity')} subtitle={identity} icon={ShieldCheck} tone="green"
           onPress={() => (status.kind === 'linked' ? router.push('/identity') : router.push('/requests'))} />

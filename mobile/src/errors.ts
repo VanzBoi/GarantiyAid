@@ -30,7 +30,11 @@ export function friendlyError(cause: unknown, t: Translate) {
   if (status === 404) return t('We could not find this record. It may have changed. Refresh and try again.', 'Wala makit-i kini nga rekord. Basin nausab kini. I-refresh ug sulayi pag-usab.');
   if (status === 409) return t('This was changed at the barangay office. Refresh to see the latest, then try again.', 'Nausab kini sa barangay office. I-refresh aron makita ang pinakabag-o, unya sulayi pag-usab.');
   if (status === 413) return t('The file is too large. Use a file up to 5 MB.', 'Dako kaayo ang file. Gamita ang file nga hangtod 5 MB.');
-  if (status === 429) return t('Too many tries. Please wait a minute and try again.', 'Daghan ra kaayo nga pagsulay. Palihug paghulat og usa ka minuto ug sulayi pag-usab.');
+  if (status === 429) {
+    const minutes = Math.max(1, Math.ceil(Number(cause.details?.retryAfterSeconds ?? 60) / 60));
+    return t(`The server is busy with too many requests. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+      `Daghan kaayo nga request ang server. Sulayi pag-usab human sa ${minutes} ka minuto.`);
+  }
   if (status >= 500 || status === 0) return t('We couldn’t complete your request. Please try again.', 'Wala mahuman ang imong hangyo. Palihug sulayi pag-usab.');
   // 400/422: the server names what to correct.
   return cause.message || t('Check what you entered and try again.', 'Susiha ang imong gisulod ug sulayi pag-usab.');

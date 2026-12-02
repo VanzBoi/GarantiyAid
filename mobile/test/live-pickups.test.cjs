@@ -1,0 +1,41 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+const ts = require('typescript');
+
+const loadRealtime = (features) => {
+  const exports = {};
+  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/realtime.tsx'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React },
+  }).outputText;
+  const mocks = {
+    react: {}, 'react-native': { AppState: {} }, 'socket.io-client': { io: () => null }, './state': {},
+    './api': { hasServerFeature: (name) => features.has(name), isLinked: () => true, rateLimitWait: () => 0, REALTIME_URL: 'x' },
+  };
+  vm.runInNewContext(code, { exports, require: (name) => { assert.ok(name in mocks, `Unexpected import: ${name}`); return mocks[name]; } });
+  return exports;
+};
+
+test('pickup steps count as live only when the server says so or one actually arrives; until then the timer stays', () => {
+  // Staff backend ef75d45 (deployed): realtime, but no cash authorization or handover updates.
+  const deployed = loadRealtime(new Set(['notifications', 'push_device', 'realtime']));
+  assert.equal(deployed.livePickupUpdates(), false);
+  deployed.notePickupUpdate('CLAIM_VERIFIED');
+  assert.equal(deployed.livePickupUpdates(), false, 'a QR check is live on every server; it proves nothing about cash steps');
+  deployed.notePickupUpdate('CASH_PICKUP_CREDITED');
+  assert.equal(deployed.livePickupUpdates(), true, 'the first cash update proves the server sends them');
+
+  // With the pickup update patch the profile says so from the start.
+  assert.equal(loadRealtime(new Set(['realtime', 'pickup_updates'])).livePickupUpdates(), true);
+  assert.equal(loadRealtime(new Set(['pickup_updates'])).livePickupUpdates(), false, 'no live connection, no live pickups');
+});
+
+test('each pickup update reads the records it changes: assistance, schedule and notices', () => {
+  const realtime = loadRealtime(new Set(['realtime']));
+  for (const type of ['CASH_PICKUP_CREDITED', 'CASH_PICKUP_COMPLETED', 'PICKUP_RESCHEDULED', 'PICKUP_CANCELLED', 'SCHEDULE_CHANGED', 'SCHEDULE_CANCELLED']) {
+    assert.deepEqual({ ...realtime.recordsForUpdate(type) }, { wallet: true, overview: true, notifications: true }, type);
+  }
+  assert.deepEqual({ ...realtime.recordsForUpdate('ENROLLMENT_APPROVED') }, { wallet: false, overview: true, notifications: true });
+});

@@ -130,18 +130,18 @@ test('programs chosen in the app reach enrollment review at the link, or after t
     return { saved, label: rules.applicationActionLabel(rules.applicationAction(saved, { open: true, submitting: false }), (en) => en).label };
   };
   await staffCall(`/enrollments/${applied.enrollmentId}/start-review`, reviewer, {});
-  assert.equal((await label(partial.token, applied.enrollmentId)).label, 'Under review');
+  assert.equal((await label(partial.token, applied.enrollmentId)).label, 'Program review in progress');
   // As on the web: DSWD accept the required documents, then approve.
   const partialId = (await api.getCurrentBeneficiary(partial.token)).id;
   for (const document of await prisma.beneficiaryDocument.findMany({ where: { beneficiaryId: partialId, reviewStatus: 'SUBMITTED' } })) {
     await staffCall(`/beneficiaries/${partialId}/documents/${document.documentId}/review`, reviewer, { decision: 'ACCEPTED' });
   }
   await staffCall(`/enrollments/${applied.enrollmentId}/approve`, reviewer, { remarks: 'Synthetic approval.' });
-  assert.equal((await label(partial.token, applied.enrollmentId)).label, 'Application approved');
+  assert.equal((await label(partial.token, applied.enrollmentId)).label, 'Approved');
   const medicalEnrollment = (await api.getBeneficiaryOverview(complete.token)).enrollments[0];
   await staffCall(`/enrollments/${medicalEnrollment.id}/start-review`, reviewer, {});
   await staffCall(`/enrollments/${medicalEnrollment.id}/reject`, reviewer, { reason: 'Synthetic: income above the program limit.' });
   const rejected = await label(complete.token, medicalEnrollment.id);
-  assert.equal(rejected.label, 'Application not approved');
+  assert.equal(rejected.label, 'Not approved');
   assert.equal(rejected.saved.reviewNotes, 'Synthetic: income above the program limit.', 'the staff reason reaches the app');
 });

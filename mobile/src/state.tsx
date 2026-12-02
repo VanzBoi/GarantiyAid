@@ -29,6 +29,7 @@ import {
   type BeneficiaryDocument,
   type DocumentType,
   type Intake,
+  clearSessionEnded,
 } from './api';
 import type { DocumentPickerAsset } from 'expo-document-picker';
 import { accountStatus } from './account-state';
@@ -455,6 +456,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     return () => { sessionVersion.current += 1; };
   }, []);
   const startSession = async (token: string, beneficiary: Beneficiary) => {
+    clearSessionEnded();
     const version = ++sessionVersion.current;
     setBiometrics(null);
     setBiometricsLoading(false);

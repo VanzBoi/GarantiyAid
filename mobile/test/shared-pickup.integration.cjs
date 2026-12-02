@@ -113,6 +113,8 @@ test('one beneficiary with two cash and two goods pickups: the right QR per even
   assert.equal(summary.supported, true);
   assert.deepEqual([summary.cashRemaining, summary.scheduledCash, summary.readyCash], [2500, 2500, 0]);
   assert.deepEqual(summary.cash.map((pickup) => [pickup.scheduleId, pickup.amount, pickup.canShowQr]), [[cashA.scheduleId, 1000, true], [cashB.scheduleId, 1500, true]]);
+  // Staff backends with the per-pickup field (proposal 5) say how each pickup checks the beneficiary; older ones leave it out.
+  for (const pickup of [...summary.cash, ...summary.goods]) if ('verificationRequirement' in pickup) assert.equal(pickup.verificationRequirement, 'QR');
   assert.deepEqual(summary.goods.map((pickup) => [pickup.scheduleId, aid.pickupWhat(pickup, en)]), [[foodC.scheduleId, '1 food pack'], [kitD.scheduleId, '2 hygiene kits']]);
   for (const [pickup, item] of [[summary.cash[0], cashA], [summary.goods[1], kitD]]) {
     assert.equal(pickup.location, `Hall ${item.key}`);

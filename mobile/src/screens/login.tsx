@@ -6,7 +6,7 @@ import { Camera, ChevronRight, LogIn, ScanFace, ShieldCheck } from 'lucide-react
 import {
   Badge, Button, Card, Checklist, flow, IconCircle, Logo, Notice, Page, PasswordInput, PhoneField, ScreenIntro, styles, TextLink, Txt,
 } from '../components';
-import { ApiRequestError, IS_SHARED_BACKEND, disableFaceLogin, enableFaceLogin, isUnavailableOnServer, passwordLogin, type FaceLoginResult } from '../api';
+import { ApiRequestError, IS_SHARED_BACKEND, sessionEndedByServer, disableFaceLogin, enableFaceLogin, isUnavailableOnServer, passwordLogin, type FaceLoginResult } from '../api';
 import { useAutomaticFace } from '../automatic-face';
 import { clearFaceLoginDevice, getFaceLoginDevice, storeFaceLoginDevice, type FaceLoginDevice } from '../session-storage';
 import { useDemo } from '../state';
@@ -91,6 +91,10 @@ export function LoginScreen() {
           {t('Log in with your mobile number and password.', 'Log in gamit ang imong numero ug password.')}
         </Txt>
       </View>
+{sessionEndedByServer() ? (
+        <Notice tone="warning">{t('You were signed out because your session ended on the server. This happens when it expires, when you sign out on another phone, or when your beneficiary record moves to another mobile number. Log in again. If you did not expect this, contact your barangay office with a valid ID.',
+          'Na-sign out ka kay natapos ang imong session sa server. Mahitabo kini kung na-expire, kung nag-sign out ka sa laing phone, o kung ang imong beneficiary record gibalhin sa laing mobile number. Log in pag-usab. Kung wala nimo kini gilauman, adto sa imong barangay office uban ang valid ID.')}</Notice>
+      ) : null}
       <Card style={{ gap: 14 }}>
         <PhoneField value={value} editable={!busy} error={errors.phone}
           onChangeText={(text) => { setValue(text); setErrors({}); }} />

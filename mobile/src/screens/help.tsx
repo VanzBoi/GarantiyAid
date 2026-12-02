@@ -14,7 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Bot, CircleHelp, History, Send, Sparkles, UserRound, Headset } from 'lucide-react-native';
 import { FadeIn, go, IconCircle, LanguageToggle, Notice, openRoute, styles, Txt } from '../components';
 import { peso, useDemo } from '../state';
-import { ApiRequestError, askAssistant, currentOfficeChat, escalateOfficeChat, isUnavailableOnServer, IS_SHARED_BACKEND } from '../api';
+import { ApiRequestError, rateLimitWait, askAssistant, currentOfficeChat, escalateOfficeChat, isUnavailableOnServer, IS_SHARED_BACKEND } from '../api';
 import {
   formatDate,
   formatDateTime,
@@ -65,7 +65,7 @@ export function HelpScreen() {
   }, [officeChat]);
   useEffect(() => {
     if (!officeChat || !withStaff) return;
-    const timer = setInterval(() => { if (AppState.currentState === 'active') void showOfficeChat(); }, STAFF_REPLY_CHECK_MS);
+    const timer = setInterval(() => { if (AppState.currentState === 'active' && rateLimitWait() === 0) void showOfficeChat(); }, STAFF_REPLY_CHECK_MS);
     return () => clearInterval(timer);
   }, [officeChat, withStaff]);
   const askStaff = async () => {
