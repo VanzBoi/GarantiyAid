@@ -35,6 +35,7 @@ import { BARCODE_SCANNER } from '../build';
 import { formatDateTime } from '../format';
 import { colors as c } from '../theme';
 import type { Translate } from '../format';
+import { friendlyError } from '../errors';
 
 export const WALLET_QR_PREFIX = 'GARANTIYAID-WALLET:';
 const CREDIT_LIMIT = 5000;
@@ -44,7 +45,7 @@ function failure(error: unknown, t: Translate, fallback: string) {
   if (isUnavailableOnServer(error)) {
     return t('The connected server does not support the simulated wallet yet.', 'Wala pay simulated wallet ang konektado nga server.');
   }
-  return error instanceof ApiRequestError ? error.message : fallback;
+  return error instanceof ApiRequestError ? friendlyError(error, t) : fallback;
 }
 
 /** Parses "₱1,234.50" style input into a number with at most two decimals, or null. */

@@ -1,5 +1,5 @@
 import { Tabs } from 'expo-router';
-import { CircleHelp, Home, UserRound, Wallet } from 'lucide-react-native';
+import { BookOpen, CircleHelp, Home, UserRound, Wallet } from 'lucide-react-native';
 import { colors, fonts } from '../../src/theme';
 import { useDemo } from '../../src/state';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -32,6 +32,13 @@ export default function TabLayout() {
         options={{
           title: t('Home', 'Home'),
           tabBarIcon: ({ color, focused }) => <TabIcon icon={Home} color={color} focused={focused} />,
+        }}
+      />
+      <Tabs.Screen
+        name="programs"
+        options={{
+          title: t('Programs', 'Programa'),
+          tabBarIcon: ({ color, focused }) => <TabIcon icon={BookOpen} color={color} focused={focused} />,
         }}
       />
       <Tabs.Screen

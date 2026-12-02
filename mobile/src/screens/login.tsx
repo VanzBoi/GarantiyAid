@@ -12,6 +12,7 @@ import { clearFaceLoginDevice, getFaceLoginDevice, storeFaceLoginDevice, type Fa
 import { useDemo } from '../state';
 import { colors as c, fonts } from '../theme';
 import { FaceCamera } from './face';
+import { friendlyError } from '../errors';
 
 /** Reads this phone's face login key once; `undefined` while loading. */
 function useFaceLoginDevice() {
@@ -61,7 +62,7 @@ export function LoginScreen() {
               ? t('Too many log in attempts from this connection. Wait a few minutes and try again.', 'Daghan kaayong pagsulay sa pag-log in. Paghulat og pipila ka minuto ug sulayi pag-usab.')
             : cause instanceof ApiRequestError && cause.code === 'ACCOUNT_INACTIVE'
               ? t('This beneficiary account is inactive. Contact your barangay facilitator.', 'Dili aktibo kini nga beneficiary account. Kontaka ang imong barangay facilitator.')
-            : cause instanceof ApiRequestError && cause.code !== 'NETWORK_ERROR' ? cause.message
+            : cause instanceof ApiRequestError && cause.code !== 'NETWORK_ERROR' ? friendlyError(cause, t)
               : t('Could not log in. Check your internet and try again.', 'Wala makalog in. Susiha ang internet ug sulayi pag-usab.'),
       });
     } finally {

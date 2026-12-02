@@ -25,6 +25,7 @@ import {
   Mail,
   ScanLine,
   MapPin,
+  Package,
   Plus,
   QrCode,
   Receipt as ReceiptIcon,
@@ -67,6 +68,9 @@ import {
 import { peso, signedPeso, useDemo } from '../state';
 import { BARCODE_SCANNER } from '../build';
 import { assistanceSummary } from '../assistance';
+import { accountStatus, accountStatusText, type AccountStatus } from '../account-state';
+import { AccountStatusCard } from './home';
+import { useAccountStatus } from '../state';
 import { PickupCard, ReceivedCard } from './pickup';
 import {
   ApiRequestError,
@@ -106,6 +110,8 @@ export function claimProgress(
   beneficiary: Beneficiary | null | undefined,
   overview: BeneficiaryOverview | null | undefined,
   wallet: WalletOverview | null | undefined,
+  /** Where the account stands (office system); without it the link step reads the profile alone. */
+  account?: AccountStatus,
 ): TimelineStep[] {
   const enrollments = overview?.enrollments ?? [];
   const approved = enrollments.find((item) => item.status === 'approved' || item.status === 'active');
@@ -123,22 +129,37 @@ export function claimProgress(
     : wallet?.claims?.find((claim) => isDone(claim.status) && (!schedule || claim.distributionId === schedule.distributionId));
   const inProgress = current && ['pending', 'verified'].includes(current.status);
   const registered = !!beneficiary || !!overview;
+  // On the barangay office system nothing else can start until the office links the registration to its record.
+  const status = account ?? accountStatus({ shared: IS_SHARED_BACKEND, beneficiary: beneficiary ?? null, linkRequest: null, statusError: false });
+  const linkedNow = status.kind === 'linked';
   return [
-    {
+    IS_SHARED_BACKEND && beneficiary ? {
+      label: linkedNow ? t('Account linked', 'Na-link ang account') : accountStatusText(status, t).title,
+      caption: linkedNow ? t('Linked by your barangay office', 'Gi-link sa imong barangay office')
+        : status.kind === 'correction' ? t('Read the staff note, correct it, and send it again', 'Basaha ang nota sa staff, tul-ira, ug ipadala pag-usab')
+        : status.kind === 'recovery' ? t('Log in with the linked number, or ask your barangay office', 'Log in gamit ang naka-link nga numero, o pangutana sa barangay office')
+        : status.kind === 'pending' ? t('Your barangay office is reviewing it', 'Gisusi kini sa imong barangay office')
+        : status.kind === 'unavailable' ? t('Pull down to try again', 'I-drag paubos aron sulayan pag-usab')
+        : t('Send your registration to your barangay office', 'Ipadala ang imong rehistro sa barangay office'),
+      state: linkedNow ? 'done' : status.kind === 'correction' || status.kind === 'recovery' ? 'blocked' : 'current',
+    } : {
       label: t('Registered', 'Narehistro'),
       caption: registered ? t('Beneficiary account created', 'Nahimo ang beneficiary account') : t('Account not loaded', 'Wala ma-load ang account'),
       state: registered ? 'done' : 'current',
     },
     {
-      label: t('Enrollment approved', 'Naaprobahan ang enrollment'),
+      label: approved ? t('Enrollment approved', 'Naaprobahan ang enrollment')
+        : blocked ? t('Enrollment not approved', 'Wala maaprobahi ang enrollment')
+        : pending ? t('Enrollment under review', 'Gisusi ang enrollment')
+        : t('Apply for a program', 'Pag-apply og programa'),
       caption: approved
         ? approved.program.name
         : blocked
           ? `${blocked.program.name} · ${formatStatus(blocked.status)}`
           : pending
             ? `${pending.program.name} · ${formatStatus(pending.status)}`
-            : t('No enrollment recorded yet', 'Wala pay enrollment nga narekord'),
-      state: approved || claimed ? 'done' : blocked ? 'blocked' : pending ? 'current' : 'todo',
+            : t('You are not currently enrolled in an assistance program.', 'Wala ka pa ma-enroll sa bisan unsang programa sa ayuda.'),
+      state: approved || claimed ? 'done' : blocked ? 'blocked' : (pending || !enrollments.length) && linkedNow ? 'current' : 'todo',
     },
     {
       label: t('Scheduled', 'Naka-iskedyul'),
@@ -161,453 +182,6 @@ export function claimProgress(
       state: claimed ? 'done' : inProgress || schedule ? 'current' : 'todo',
     },
   ];
-}
-
-function greeting(t: Translate) {
-  const hour = new Date().getHours();
-  if (hour < 12) return t('Good morning,', 'Maayong buntag,');
-  if (hour < 18) return t('Good afternoon,', 'Maayong hapon,');
-  return t('Good evening,', 'Maayong gabii,');
-}
-
-export function HomeScreen() {
-  const {
-    name,
-    beneficiary,
-    faceEnrolled,
-    overview,
-    overviewLoading,
-    overviewError,
-    refreshOverview,
-    wallet,
-    refreshWallet,
-    notifications,
-    documents,
-    documentsLoading,
-    refreshDocuments,
-    refreshNotifications,
-    refreshAccount,
-    accessToken,
-    t,
-  } = useDemo();
-  // Load saved documents once so Home can remind people who still need to upload an ID.
-  useEffect(() => {
-    if (accessToken && isLinked(beneficiary) && documents === null && !documentsLoading) void refreshDocuments();
-  }, [accessToken, isLinked(beneficiary)]);
-  // The registration request at the barangay office (hidden when that connection is not set up).
-  const [officeLink, setOfficeLink] = useState<OfficeLink | null>(null);
-  const lastOfficeStatus = useRef<string | null>(null);
-  const checkOfficeLink = () => {
-    if (!accessToken) return;
-    void getOfficeLink(accessToken).then((link) => {
-      setOfficeLink(link);
-      // Shared staff backend: a newly linked or approved account loads its schedule, wallet and notices.
-      if (link?.available && link.profile) void refreshAccount?.(link.profile);
-      const status = link?.available ? link.status : null;
-      // A staff decision is saved as a notification by the server while checking; show it right away,
-      // including one made while the app was closed (seen on the first check).
-      const decided = status === 'rejected' || status === 'linked';
-      if (status !== lastOfficeStatus.current && (lastOfficeStatus.current !== null || decided)) void refreshNotifications?.();
-      lastOfficeStatus.current = status;
-    }, () => { /* Offline: keep what was shown. */ });
-  };
-  useEffect(checkOfficeLink, [accessToken]);
-  usePullRefresh(checkOfficeLink);
-  // Each time Home is opened again, pick up staff decisions (registration, program approved, schedule published,
-  // a scanned QR pass or released assistance) and the notices staff sent.
-  const lastRefresh = useRef(Date.now());
-  const refreshDecisions = () => {
-    if (!accessToken || Date.now() - lastRefresh.current < 30_000) return;
-    lastRefresh.current = Date.now();
-    void refreshOverview();
-    if (isLinked(beneficiary)) {
-      void refreshWallet();
-      void refreshNotifications();
-    }
-    checkOfficeLink();
-  };
-  useFocusEffect(useCallback(refreshDecisions, [accessToken]));
-  // Also when the app comes back from the background; the status is read then, never polled continuously.
-  useEffect(() => {
-    const subscription = AppState.addEventListener('change', (state) => { if (state === 'active') refreshDecisions(); });
-    return () => subscription.remove();
-  }, [accessToken]);
-  const schedule = overview?.nextSchedule;
-  const unread = notifications.some((notice) => !notice.readAt);
-  const unreadCount = notifications.filter((notice) => !notice.readAt).length;
-  const recent = notifications.slice(0, 2);
-  const steps = claimProgress(t, beneficiary, overview, wallet);
-  // With several pickups that use a QR, the person picks the event on My Assistance, so the right pass opens.
-  const qrPickups = (wallet?.pickups ?? []).filter((pickup) => pickup.canShowQr);
-  const openQr = () => qrPickups.length > 1 ? router.navigate('/(tabs)/wallet')
-    : qrPickups.length === 1 ? go('qr-pass', { distributionId: qrPickups[0].distributionId }) : go('qr-pass');
-  const doneCount = steps.filter((step) => step.state === 'done').length;
-  // The step to act on: the current or blocked one, else the first not yet done (never the last step out of order).
-  const nextStep = steps.find((step) => step.state === 'current' || step.state === 'blocked')
-    ?? steps.find((step) => step.state !== 'done') ?? steps[steps.length - 1];
-  const allDone = doneCount === steps.length;
-  // Approved programs first, then pending, then the rest.
-  const order = { approved: 0, pending: 1, blocked: 2 } as const;
-  const programs = (overview?.enrollments ?? [])
-    .map((enrollment) => {
-      const info = programByCode(enrollment.program.code);
-      const typedIn = !info || info.code === 'OTHER';
-      return {
-        id: enrollment.id,
-        state: enrollmentState(enrollment.status),
-        short: programShortName(enrollment.program.code, enrollment.program.name),
-        // Up to five letters fit the square: "4Ps", "TUPAD", or initials such as "SP" for Social Pension.
-        mark: (() => {
-          const short = programShortName(enrollment.program.code, enrollment.program.name);
-          return short.length <= 5 ? short : short.split(/[\s,-]+/).filter(Boolean).map((word) => word[0]).join('').slice(0, 4).toUpperCase();
-        })(),
-        name: typedIn ? enrollment.program.name : t(info.en, info.bs),
-        about: typedIn ? enrollment.program.description : t(info.descEn, info.descBs),
-      };
-    })
-    .sort((a, b) => order[a.state] - order[b.state]);
-
-  // Things the beneficiary can still do to finish setting up, most important first.
-  const todos: { key: string; title: string; subtitle: string; icon: typeof KeyRound; tone: 'amber' | 'primary' | 'accent'; onPress: () => void }[] = [];
-  if (beneficiary && beneficiary.hasPassword === false) {
-    todos.push({ key: 'password', icon: KeyRound, tone: 'amber', onPress: () => router.push('/account/password'),
-      title: t('Set a password', 'Paghimo og password'),
-      subtitle: t('Log in faster without waiting for a code.', 'Mas paspas nga pag-log in nga dili maghulat og code.') });
-  }
-  // On the shared staff backend the photo ID is part of the identity check below.
-  if (!IS_SHARED_BACKEND && documents && !documents.some((item) => ['valid_id', 'senior_citizen_id', 'pwd_id'].includes(item.docType))) {
-    todos.push({ key: 'id', icon: FileText, tone: 'accent', onPress: () => go('enrollment-documents'),
-      title: t('Upload your valid ID', 'I-upload ang imong valid ID'),
-      subtitle: t('Staff need it to review your enrollment.', 'Kinahanglan kini sa staff sa pagsusi sa enrollment.') });
-  }
-  if (officeLink?.available && officeLink.status !== 'linked') {
-    const office = {
-      none: { tone: 'accent' as const, title: t('Send your registration', 'Ipadala ang imong rehistro'),
-        subtitle: t('Choose your barangay so its office can review you.', 'Pilia ang imong barangay aron masusi ka sa ilang opisina.') },
-      pending: { tone: 'primary' as const, title: t('Registration: pending review', 'Rehistro: naghulat sa pagsusi'),
-        subtitle: t('Your barangay office is checking your request.', 'Gisusi sa imong barangay office ang imong request.') },
-      rejected: { tone: 'amber' as const, title: t('Registration: correction needed', 'Rehistro: kinahanglan og pagtul-id'),
-        subtitle: t('Read the staff’s reason, then correct and resend.', 'Basaha ang rason sa staff, unya tul-ira ug ipadala pag-usab.') },
-    }[officeLink.status];
-    todos.push({ key: 'office', icon: Landmark, tone: office.tone, onPress: () => router.push(IS_SHARED_BACKEND ? '/requests' : '/office-link'), title: office.title, subtitle: office.subtitle });
-  }
-  if (IS_SHARED_BACKEND && isLinked(beneficiary) && beneficiary?.identityStatus !== 'APPROVED') {
-    const waiting = beneficiary?.identityStatus === 'MATCHED';
-    todos.push({ key: 'identity', icon: ScanFace, tone: beneficiary?.identityStatus === 'CORRECTION' ? 'amber' : 'primary', onPress: () => router.push('/identity'),
-      title: waiting ? t('Identity: waiting for approval', 'Identity: naghulat sa pag-aprobar') : t('Verify your identity', 'I-verify ang imong identity'),
-      subtitle: waiting
-        ? t('An administrator is reviewing your ID.', 'Gisusi sa administrator ang imong ID.')
-        : t('Photo ID and a selfie unlock your QR pass.', 'Ang photo ID ug selfie maoy moabli sa imong QR pass.') });
-  }
-  if (!faceEnrolled && !IS_SHARED_BACKEND) {
-    todos.push({ key: 'face', icon: ScanFace, tone: 'primary', onPress: () => flow('consent'),
-      title: t('Register your face', 'Irehistro ang imong nawong'),
-      subtitle: t('Optional · faster identity check on claiming day.', 'Opsyonal · mas dali nga pag-verify sa adlaw sa claim.') });
-  }
-
-  return (
-    <Page tabs header={false}>
-      {/* 1. Who is signed in, alerts, and where their claim stands. */}
-      <GradientCard style={{ gap: 16 }}>
-        <View style={[styles.row, { justifyContent: 'space-between', gap: 8 }]}>
-          <Txt variant="caption" style={{ color: '#D9E6FF', letterSpacing: 1.5 }}>GARANTIYAID</Txt>
-          <View style={[styles.row, { gap: 8 }]}>
-            <LanguageToggle light />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                unread
-                  ? t('Open notifications, unread messages', 'Ablihi ang pahibalo, adunay wala pa mabasa')
-                  : t('Open notifications', 'Ablihi ang pahibalo')
-              }
-              onPress={() => go('notifications')}
-              style={({ pressed }) => [s.bell, pressed && { opacity: 0.8 }]}
-            >
-              <Bell size={22} color={c.onPrimary} />
-              {unread && <View style={s.unreadDot} />}
-            </Pressable>
-          </View>
-        </View>
-        <View style={[styles.row, { gap: 12 }]}>
-          <ProfileAvatar name={name} size={56} light verified={!!beneficiary?.isVerified} />
-          <View style={{ flex: 1, gap: 4 }}>
-            <Txt variant="small" style={{ color: '#D9E6FF' }}>{greeting(t)}</Txt>
-            <Txt variant="heading" numberOfLines={2} style={{ color: c.onPrimary, fontSize: 20, lineHeight: 26 }}>{name}</Txt>
-            {programs.length > 0 ? (
-              <View style={s.programChips}>
-                {programs.slice(0, 3).map((program) => {
-                  const Icon = program.state === 'approved' ? CircleCheck : program.state === 'blocked' ? CircleAlert : Clock3;
-                  return (
-                    <Pressable
-                      key={program.id}
-                      accessibilityRole="button"
-                      accessibilityHint={t('Opens your programs', 'Ablihan ang imong mga programa')}
-                      onPress={() => go('programs')}
-                      style={({ pressed }) => [s.programChip, program.state === 'approved' && s.programChipApproved, pressed && { opacity: 0.8 }]}
-                    >
-                      <Icon size={14} color={program.state === 'approved' ? c.navy : c.onPrimary} />
-                      <Txt variant="small" numberOfLines={1} style={[s.programChipText, program.state === 'approved' && { color: c.navy }]}>
-                        {program.state === 'approved'
-                          ? t(`${program.short} beneficiary`, `Benepisyaryo sa ${program.short}`)
-                          : program.state === 'blocked'
-                            ? t(`${program.short} · not approved`, `${program.short} · wala maaprobahi`)
-                            : t(`${program.short} · waiting for approval`, `${program.short} · naghulat sa pag-aprobar`)}
-                      </Txt>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ) : beneficiary ? (
-              <View style={{ alignSelf: 'flex-start' }}>
-                <Badge tone="light">
-                  {overview ? t('No program recorded yet', 'Wala pay programa nga narekord')
-                    : beneficiary.isVerified ? t('Verified beneficiary', 'Naverify nga benepisyaryo') : t('Verification pending', 'Naghulat sa verification')}
-                </Badge>
-              </View>
-            ) : null}
-          </View>
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`${t('Your next step', 'Imong sunod nga lakang')}: ${nextStep.label}. ${nextStep.caption ?? ''}`}
-          onPress={() => go('claim-status')}
-          style={({ pressed }) => [s.nextStep, pressed && { opacity: 0.85 }]}
-        >
-          <View style={[styles.row, { justifyContent: 'space-between' }]}>
-            <Txt variant="caption" style={{ color: '#D9E6FF', letterSpacing: 1 }}>
-              {allDone ? t('CLAIM COMPLETE', 'NAHUMAN ANG CLAIM') : t('YOUR NEXT STEP', 'IMONG SUNOD NGA LAKANG')}
-            </Txt>
-            <Txt variant="small" style={{ color: '#D9E6FF' }}>{t(`${doneCount} of ${steps.length} done`, `${doneCount} sa ${steps.length} nahuman`)}</Txt>
-          </View>
-          <View style={{ flexDirection: 'row', gap: 6 }}>
-            {steps.map((step) => (
-              <View key={step.label} style={[s.heroBar, step.state === 'done' && { backgroundColor: c.onPrimary },
-                step.state === 'current' && { backgroundColor: c.accent }, step.state === 'blocked' && { backgroundColor: '#FFB4BA' }]} />
-            ))}
-          </View>
-          <View style={[styles.row, { gap: 10 }]}>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Txt variant="label" style={{ color: c.onPrimary }}>{nextStep.label}</Txt>
-              {nextStep.caption ? <Txt variant="small" numberOfLines={2} style={{ color: '#DFEAFF' }}>{nextStep.caption}</Txt> : null}
-            </View>
-            <ChevronRight size={20} color={c.onPrimary} />
-          </View>
-        </Pressable>
-      </GradientCard>
-
-      {/* 2. The programs this person belongs to. */}
-      {programs.length > 0 && (
-        <>
-          <SectionHeader
-            title={programs.length > 1 ? t('My programs', 'Akong mga programa') : t('My program', 'Akong programa')}
-            action={t('Details', 'Detalye')}
-            onAction={() => go('programs')}
-          />
-          <Card style={{ gap: 0, paddingVertical: 4 }}>
-            {programs.map((program, index) => (
-              <Pressable
-                key={program.id}
-                accessibilityRole="button"
-                onPress={() => go('programs')}
-                style={({ pressed }) => [s.programRow, index < programs.length - 1 && s.programRowDivider, pressed && { opacity: 0.85 }]}
-              >
-                <View style={[s.programMark, program.state === 'approved' ? s.programMarkApproved : program.state === 'blocked' ? s.programMarkBlocked : s.programMarkPending]}>
-                  <Txt variant="label" numberOfLines={1} style={{ fontSize: program.mark.length <= 3 ? 15 : program.mark.length <= 4 ? 13 : 11, color: program.state === 'approved' ? c.greenInk : program.state === 'blocked' ? c.error : c.amber }}>
-                    {program.mark}
-                  </Txt>
-                </View>
-                <View style={{ flex: 1, gap: 3 }}>
-                  <Txt variant="label">{program.name}</Txt>
-                  {program.about ? <Txt variant="small" numberOfLines={2}>{program.about}</Txt> : null}
-                  <View style={{ alignSelf: 'flex-start', marginTop: 2 }}>
-                    <Badge tone={program.state === 'approved' ? 'success' : program.state === 'blocked' ? 'error' : 'warning'}>
-                      {program.state === 'approved'
-                        ? t('Approved beneficiary', 'Aprobado nga benepisyaryo')
-                        : program.state === 'blocked'
-                          ? t('Not approved · contact staff', 'Wala maaprobahi · kontaka ang staff')
-                          : t('Staff are checking your membership', 'Gisusi sa staff ang imong pagkamiyembro')}
-                    </Badge>
-                  </View>
-                </View>
-                <ChevronRight size={20} color={c.subtle} />
-              </Pressable>
-            ))}
-          </Card>
-        </>
-      )}
-
-      {/* 3. Unfinished setup. */}
-      {todos.length > 0 && (
-        <>
-          <SectionHeader title={t('To do', 'Buhaton')} />
-          <Card style={{ gap: 0, paddingVertical: 4 }}>
-            {todos.map((todo, index) => (
-              <MenuRow key={todo.key} title={todo.title} subtitle={todo.subtitle} icon={todo.icon} tone={todo.tone}
-                onPress={todo.onPress} last={index === todos.length - 1} />
-            ))}
-          </Card>
-        </>
-      )}
-
-      {/* 3. The claim itself. */}
-      <SectionHeader
-        title={t('Upcoming claim', 'Umaabot nga claim')}
-        action={schedule ? t('Details', 'Detalye') : undefined}
-        onAction={() => go('schedule')}
-      />
-      {overviewLoading ? (
-        <LoadingSkeleton label={t('Loading your schedule…', 'Nag-load sa imong iskedyul…')} />
-      ) : overviewError ? (
-        <>
-          <Notice tone="error">
-            {t('Your enrollment and schedule could not be loaded.', 'Wala ma-load ang imong enrollment ug iskedyul.')}
-          </Notice>
-          <Button variant="outline" onPress={() => void refreshOverview()}>
-            {t('Try again', 'Sulayi pag-usab')}
-          </Button>
-        </>
-      ) : schedule ? (
-        <Card style={{ gap: 16, borderColor: c.primaryTint }}>
-          <View style={[styles.row, { alignItems: 'flex-start' }]}>
-            <View style={s.dateBlock}>
-              <Txt variant="small" style={{ color: c.primary, fontFamily: fonts.semibold, fontSize: 12 }}>
-                {new Intl.DateTimeFormat('en-PH', { month: 'short', timeZone: 'UTC' })
-                  .format(new Date(`${schedule.date}T00:00:00Z`))
-                  .toUpperCase()}
-              </Txt>
-              <Txt variant="heading" style={{ color: c.primary, fontSize: 24, lineHeight: 28 }}>
-                {schedule.date.slice(8, 10)}
-              </Txt>
-            </View>
-            <View style={{ flex: 1, gap: 4 }}>
-              <Txt variant="label" numberOfLines={2}>
-                {schedule.program.name}
-              </Txt>
-              <Txt variant="small">{formatDate(schedule.date)}</Txt>
-              <Badge tone="info">{formatStatus(schedule.status)}</Badge>
-            </View>
-          </View>
-          <View style={s.scheduleFacts}>
-            <View style={[styles.row, { gap: 10 }]}>
-              <Clock3 size={18} color={c.primary} />
-              <Txt variant="small" style={{ color: c.text, flex: 1 }}>
-                {formatTimeSlot(schedule.slotStart, schedule.slotEnd)}
-              </Txt>
-            </View>
-            <View style={[styles.row, { gap: 10 }]}>
-              <MapPin size={18} color={c.primary} />
-              <Txt variant="small" style={{ color: c.text, flex: 1 }}>
-                {schedule.location}
-              </Txt>
-            </View>
-          </View>
-          <View style={s.queuePanel}>
-            <View style={{ gap: 2 }}>
-              <Txt variant="caption" style={{ color: c.primary }}>
-                {t('QUEUE NUMBER', 'NUMERO SA PILA')}
-              </Txt>
-              <Txt variant="number" style={{ color: c.navy }}>
-                {formatQueueNumber(schedule.queueNumber)}
-              </Txt>
-            </View>
-            <View style={s.queueIcon}><QrCode size={30} color={c.primary} /></View>
-          </View>
-          <Button icon={QrCode} onPress={() => go('qr-pass', { distributionId: schedule.distributionId })}>
-            {t('View my QR pass', 'Tan-awa akong QR pass')}
-          </Button>
-        </Card>
-      ) : (
-        <EmptyState
-          icon={CalendarDays}
-          title={t('No claiming schedule yet', 'Wala pay iskedyul sa claim')}
-          body={t(
-            'Your next schedule appears here once staff publish it for your approved program.',
-            'Makita dinhi ang imong sunod nga iskedyul kon i-publish na sa staff alang sa imong aprobado nga programa.',
-          )}
-        >
-          <Button variant="ghost" loading={overviewLoading} onPress={() => void refreshOverview()}>
-            {t('Refresh schedule', 'I-refresh ang iskedyul')}
-          </Button>
-        </EmptyState>
-      )}
-
-      {/* 4. Everything else the beneficiary can open. */}
-      <SectionHeader title={t('Services', 'Mga serbisyo')} />
-      <View style={s.grid}>
-        <QuickAction style={s.gridItem} label={t('QR claim pass', 'QR claim pass')} icon={QrCode} onPress={openQr} />
-        <QuickAction style={s.gridItem} label={t('Schedule', 'Iskedyul')} icon={CalendarDays} tone="accent" onPress={() => go('schedule')} />
-        <QuickAction style={s.gridItem} label={t('Claim status', 'Kahimtang sa claim')} icon={ListChecks} tone="green" onPress={() => go('claim-status')} />
-        <QuickAction style={s.gridItem} label={t('My programs', 'Akong programa')} icon={BookOpen} tone="navy" onPress={() => go('programs')} />
-        <QuickAction style={s.gridItem} label={t('Documents', 'Mga dokumento')} icon={FileText} tone="accent" onPress={() => go('enrollment-documents')} />
-        {IS_SHARED_BACKEND
-          ? <QuickAction style={s.gridItem} label={t('My requests', 'Akong mga request')} icon={Landmark} tone="primary" onPress={() => router.push('/requests')} />
-          : <QuickAction style={s.gridItem} label={t('Scan QR', 'I-scan ang QR')} icon={ScanLine} tone="primary" onPress={() => router.push('/scan')} />}
-      </View>
-
-      {wallet ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t('Open wallet records', 'Ablihi ang wallet records')}
-          onPress={() => router.navigate('/(tabs)/wallet')}
-        >
-          <Card style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-            <IconCircle icon={WalletIcon} size={46} square />
-            <View style={{ flex: 1, gap: 2 }}>
-              <Txt variant="small">{t('Recorded wallet balance', 'Narekord nga balanse sa wallet')}</Txt>
-              <Txt variant="heading" style={{ color: c.navy }}>
-                {wallet.wallet ? peso(wallet.wallet.balance) : t('No wallet account yet', 'Wala pay wallet account')}
-              </Txt>
-              <Txt variant="small" style={{ fontSize: 12 }}>
-                {t('Simulation only · records assistance, no transfers', 'Simulation lamang · rekord sa ayuda, walay pagbalhin')}
-              </Txt>
-            </View>
-            <ChevronRight size={20} color={c.subtle} />
-          </Card>
-        </Pressable>
-      ) : null}
-
-      {/* 5. Latest messages, then help. */}
-      {recent.length > 0 && (
-        <>
-          <SectionHeader
-            title={unreadCount ? t(`Notifications · ${unreadCount} new`, `Mga pahibalo · ${unreadCount} bag-o`) : t('Notifications', 'Mga pahibalo')}
-            action={t('See all', 'Tan-awa tanan')}
-            onAction={() => go('notifications')}
-          />
-          {recent.map((notice) => (
-            <NotificationCard
-              key={notice.id}
-              icon={notice.notificationType === 'claim' ? CircleCheck : notice.notificationType === 'schedule' ? CalendarDays : Bell}
-              tone={notice.notificationType === 'claim' ? 'green' : notice.notificationType === 'reminder' ? 'amber' : 'primary'}
-              title={t(notice.title, notice.titleBs ?? notice.title)}
-              message={t(notice.message, notice.messageBs ?? notice.message)}
-              time={notice.sentAt ? formatDateTime(notice.sentAt) : ''}
-              unread={!notice.readAt}
-              accessibilityLabel={`${t(notice.title, notice.titleBs ?? notice.title)}. ${notice.readAt ? t('Read', 'Nabasa na') : t('Unread', 'Wala pa mabasa')}`}
-              onPress={() => go('notification-details', { id: notice.id })}
-            />
-          ))}
-        </>
-      )}
-
-      <Pressable accessibilityRole="button" onPress={() => router.navigate('/(tabs)/help')}>
-        <GradientCard from={c.primary} to={c.navy} style={{ flexDirection: 'row', alignItems: 'center', gap: 14, padding: 18 }}>
-          <View style={s.botBubble}>
-            <Bot size={26} color={c.primary} />
-          </View>
-          <View style={{ flex: 1, gap: 2 }}>
-            <Txt variant="label" style={{ color: c.onPrimary }}>
-              {t('Need help?', 'Kinahanglan og tabang?')}
-            </Txt>
-            <Txt variant="small" style={{ color: '#E6F1FF' }}>
-              {t('Ask the GarantiyAid assistant or talk to staff.', 'Pangutana sa GarantiyAid assistant o pakigsulti sa staff.')}
-            </Txt>
-          </View>
-          <ChevronRight size={20} color={c.onPrimary} />
-        </GradientCard>
-      </Pressable>
-    </Page>
-  );
 }
 
 function ClaimReleaseDetails({ claim }: { claim: ClaimRecord | CurrentClaim }) {
@@ -690,6 +264,42 @@ export function ReceiptBody({ entry, t }: { entry: WalletTransaction; t: Transla
   );
 }
 
+/**
+ * My Assistance before the barangay office links the registration: where it stands, what to do, and what this screen
+ * shows once it is linked. The server refuses claim records until then, so none are asked for.
+ */
+function NotLinkedAssistance() {
+  const { t } = useDemo();
+  const status = useAccountStatus();
+  const coming = [
+    { icon: Banknote, title: t('Cash to pick up', 'Cash nga kuhaon'),
+      body: t('Each cash pickup with its amount, venue, date, time and queue number.', 'Matag cash pickup uban ang kantidad, lugar, petsa, oras ug numero sa pila.') },
+    { icon: Package, title: t('Goods to pick up', 'Mga butang nga kuhaon'),
+      body: t('Food packs, kits and other goods, with their quantities.', 'Mga food pack, kit ug uban pang butang, uban ang gidaghanon.') },
+    { icon: QrCode, title: t('A claim QR for each pickup', 'Claim QR sa matag pickup'),
+      body: t('Staff scan it at the venue to verify you.', 'I-scan kini sa staff sa lugar aron ma-verify ka.') },
+    { icon: ReceiptIcon, title: t('Receipts', 'Mga resibo'),
+      body: t('A receipt for everything you receive.', 'Resibo sa tanan nimong nadawat.') },
+  ];
+  return (
+    <>
+      <AccountStatusCard status={status} />
+      <SectionHeader title={t('After your account is linked', 'Human ma-link ang imong account')} />
+      <Card style={{ gap: 14 }}>
+        {coming.map((item) => (
+          <View key={item.title} style={[styles.row, { gap: 12, alignItems: 'flex-start' }]}>
+            <IconCircle icon={item.icon} size={38} square />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Txt variant="label">{item.title}</Txt>
+              <Txt variant="small">{item.body}</Txt>
+            </View>
+          </View>
+        ))}
+      </Card>
+    </>
+  );
+}
+
 export function WalletScreen() {
   const { wallet, walletLoading, walletError, refreshWallet, refreshOverview, beneficiary, t } = useDemo();
   const [selected, setSelected] = useState<WalletTransaction | null>(null);
@@ -752,16 +362,7 @@ export function WalletScreen() {
   return (
     <Page tabs title={t('My Assistance', 'Akong Ayuda')} back={false}>
       {!linked ? (
-        <>
-          <Notice>
-            {t('Your claim records and QR claim pass appear after your barangay office links your registration.',
-              'Makita ang imong claim records ug QR claim pass human i-link sa imong barangay office ang imong rehistro.')}
-          </Notice>
-          <Button icon={Landmark} onPress={() => router.push(IS_SHARED_BACKEND ? '/requests' : '/office-link')}>
-            {t('Open registration status', 'Ablihi ang status sa rehistro')}
-          </Button>
-          <Button variant="outline" icon={QrCode} onPress={() => go('qr-pass')}>{t('QR claim pass', 'QR claim pass')}</Button>
-        </>
+        <NotLinkedAssistance />
       ) : walletLoading && !wallet ? (
         <LoadingSkeleton label={t('Loading your assistance…', 'Nag-load sa imong ayuda…')} />
       ) : walletError ? (

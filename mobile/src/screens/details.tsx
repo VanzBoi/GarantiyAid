@@ -61,7 +61,7 @@ import {
   Txt,
   usePullRefresh,
 } from '../components';
-import { appointment as a, peso, signedPeso, useDemo } from '../state';
+import { peso, signedPeso, useAccountStatus, useDemo } from '../state';
 import { colors as c } from '../theme';
 import { ApiRequestError, getBarangays, getCurrentBeneficiary, hasServerFeature, isLinked, issueClaimPass, requestOtp, MAX_DOCUMENT_BYTES, IS_SHARED_BACKEND, type Barangay, type Beneficiary, type ProfileUpdate, type BeneficiaryDocument, type DocumentType, type ClaimPass as ClaimPassData, type BeneficiaryOverview } from '../api';
 import {
@@ -90,14 +90,17 @@ export function DetailScreen() {
     schedule: {
       title: t('Claiming schedule', 'Iskedyul sa pag-claim'),
       content: <Schedule />,
+      active: 'wallet',
     },
     'qr-pass': {
       title: t('My QR claim pass', 'Akong QR claim pass'),
       content: <ClaimPass />,
+      active: 'wallet',
     },
     programs: {
       title: t('My programs', 'Akong mga programa'),
       content: <Programs />,
+      active: 'programs',
     },
     'claim-status': {
       title: t('Claim status', 'Kahimtang sa claim'),
@@ -141,23 +144,17 @@ export function DetailScreen() {
     'enrollment-status': {
       title: t('Enrollment status', 'Kahimtang sa enrollment'),
       content: <EnrollmentStatus />,
+      active: 'programs',
     },
     'enrollment-documents': {
       title: t('Enrollment documents', 'Mga dokumento sa enrollment'),
       content: <EnrollmentDocuments />,
+      active: 'programs',
     },
     'security-privacy': {
       title: t('Security & Privacy', 'Seguridad ug Privacy'),
       content: <Privacy />,
       active: 'profile',
-    },
-    'schedule-update': {
-      title: t('Schedule update', 'Nausab nga iskedyul'),
-      content: <Exception kind="schedule" />,
-    },
-    'qr-expired': {
-      title: t('QR verification', 'QR verification'),
-      content: <Exception kind="expired" />,
     },
     support: {
       title: t('Talk to staff', 'Pakigsulti sa staff'),
@@ -1467,54 +1464,6 @@ function DocumentUploads() {
 }
 function Privacy() { return <BiometricPrivacy />; }
 
-function Exception({ kind }: { kind: 'schedule' | 'expired' }) {
-  const { t } = useDemo();
-  const definitions = {
-    schedule: {
-      badge: t('Rescheduled', 'Nausab ang iskedyul'),
-      title: t('Your claiming schedule changed', 'Nausab ang iskedyul sa pag-claim'),
-      body: t(
-        'This sample shows how a schedule update will appear. Your assigned time is displayed below.',
-        'Kini nga sample nagpakita sa nausab nga iskedyul. Tan-awa ang oras sa ubos.',
-      ),
-      tone: 'warning' as const,
-    },
-    expired: {
-      badge: t('EXPIRED', 'EXPIRED'),
-      title: t('This QR pass has expired', 'Na-expire na ang QR pass'),
-      body: t(
-        'Request a new pass or ask staff for help. This is a preview of the expired state.',
-        'Paghangyo og bag-ong pass o tabang sa staff. Preview kini sa expired nga pass.',
-      ),
-      tone: 'error' as const,
-    },
-  };
-  const item = definitions[kind];
-  return (
-    <>
-      <ScreenIntro icon={kind === 'schedule' ? CalendarDays : QrCode} tone={kind === 'schedule' ? 'amber' : 'error'} size={60} title={item.title} />
-      <View style={{ alignItems: 'center' }}>
-        <Badge tone={item.tone}>{item.badge}</Badge>
-      </View>
-      <Notice tone={item.tone}>{item.body}</Notice>
-      {kind === 'schedule' && (
-        <Card>
-          <DetailRow icon={CalendarDays} label={t('Date', 'Petsa')} value={a.date} />
-          <DetailRow icon={Clock3} label={t('Time', 'Oras')} value={a.time} />
-          <DetailRow icon={MapPin} label={t('Venue', 'Lugar')} value={a.venue} />
-        </Card>
-      )}
-      <Button onPress={() => (kind === 'schedule' ? go('schedule') : go('support'))}>
-        {kind === 'schedule'
-          ? t('View updated schedule', 'Tan-awa ang iskedyul')
-          : t('Contact staff', 'Kontaka ang staff')}
-      </Button>
-      <Button variant="outline" onPress={() => go('qr-pass')}>
-        {t('Back to QR pass', 'Balik sa QR pass')}
-      </Button>
-    </>
-  );
-}
 function Support() { return <SupportContent />; }
 function FaceLogin() {
   const { t } = useDemo();
@@ -1658,7 +1607,8 @@ function Programs() {
 function ClaimStatus() {
   const { beneficiary, overview, overviewLoading, overviewError, refreshOverview, wallet, walletLoading, walletError, refreshWallet, liveUpdates, t } = useDemo();
   const loading = (overviewLoading && !overview) || (walletLoading && !wallet);
-  const steps = claimProgress(t, beneficiary, overview, wallet);
+  const account = useAccountStatus();
+  const steps = claimProgress(t, beneficiary, overview, wallet, account);
   const current = wallet?.currentClaim;
   return (
     <>

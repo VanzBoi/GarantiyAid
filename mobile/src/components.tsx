@@ -25,6 +25,7 @@ import { router, useFocusEffect } from 'expo-router';
 import {
   ArrowLeft,
   Bell,
+  BookOpen,
   CalendarDays,
   Check,
   ChevronRight,
@@ -1483,6 +1484,7 @@ export function BottomLinks({ active = 'home' }: { active?: string }) {
   const { t } = useDemo();
   const links = [
     { id: 'home', path: '/(tabs)/home', label: t('Home', 'Home'), Icon: Home },
+    { id: 'programs', path: '/(tabs)/programs', label: t('Programs', 'Programa'), Icon: BookOpen },
     { id: 'wallet', path: '/(tabs)/wallet', label: t('Assistance', 'Ayuda'), Icon: Wallet },
     { id: 'help', path: '/(tabs)/help', label: t('Help', 'Tabang'), Icon: CircleHelp },
     { id: 'profile', path: '/(tabs)/profile', label: t('Profile', 'Profile'), Icon: UserRound },

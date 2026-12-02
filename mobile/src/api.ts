@@ -96,7 +96,7 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 10_000):
     if (error instanceof ApiRequestError) throw error;
     throw new ApiRequestError(
       'NETWORK_ERROR',
-      'Cannot reach the GarantiyAid server. Check the API address and try again.',
+      'Cannot reach the GarantiyAid server. Check your internet connection and try again.',
     );
   } finally {
     clearTimeout(timeout);

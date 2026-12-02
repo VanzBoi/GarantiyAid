@@ -17,6 +17,8 @@ const stub = new Proxy({}, { get: (_, key) => String(key) });
 const screen = load('screens/program-apply.tsx', {
   react: {}, 'react-native': { StyleSheet: { create: (styles) => styles } }, 'expo-document-picker': {}, 'lucide-react-native': stub,
   '../components': stub, '../api': {}, '../format': load('format.ts', {}), '../state': {}, '../theme': { colors: {} },
+  'expo-router': {}, '../account-state': load('account-state.ts', {}), '../errors': load('errors.ts', { './api': { ApiRequestError: class extends Error {} } }),
+  './home': { AccountStatusCard: 'AccountStatusCard' },
 });
 const en = (value) => value;
 const bs = (_, value) => value;
@@ -76,6 +78,8 @@ test('when the office refuses an application it names each missing document, so 
   const local = load('screens/program-apply.tsx', {
     react: {}, 'react-native': { StyleSheet: { create: (styles) => styles } }, 'expo-document-picker': {}, 'lucide-react-native': stub,
     '../components': stub, '../api': { ApiRequestError }, '../format': load('format.ts', {}), '../state': {}, '../theme': { colors: {} },
+    'expo-router': {}, '../account-state': load('account-state.ts', {}), '../errors': load('errors.ts', { './api': { ApiRequestError } }),
+    './home': { AccountStatusCard: 'AccountStatusCard' },
   });
   const missing = (details) => local.errorText(new ApiRequestError('MISSING_REQUIRED_DOCUMENTS', 'x', 409, undefined, details), en);
   assert.match(missing({ missingDocumentTypes: ['BARANGAY_CERTIFICATE', 'OTHER'], missingOtherDocumentNames: ['Certificate of indigency'] }),

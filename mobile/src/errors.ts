@@ -1,0 +1,26 @@
+import { ApiRequestError } from './api';
+
+type Translate = (en: string, bs: string) => string;
+
+/**
+ * A plain, translated message for a failed request, by what went wrong rather than by the server's wording.
+ * Screens handle the errors that need a specific action (missing documents, a changed record) themselves first.
+ * Field validation keeps the server's own sentence, which names the field to fix.
+ */
+export function friendlyError(cause: unknown, t: Translate) {
+  if (!(cause instanceof ApiRequestError)) return t('Something went wrong. Please try again.', 'Naay sayop. Palihug sulayi pag-usab.');
+  if (cause.code === 'NETWORK_ERROR' || cause.code === 'TIMEOUT') {
+    return t('We could not reach the GarantiyAid server. Check your internet connection and try again.',
+      'Wala makonektar sa GarantiyAid server. Susiha ang imong internet ug sulayi pag-usab.');
+  }
+  const status = cause.status ?? 0;
+  if (status === 401) return t('Your session has ended. Please log in again.', 'Natapos na ang imong session. Palihug pag-log in pag-usab.');
+  if (status === 403) return t('You cannot do this with your account yet.', 'Dili pa nimo kini mahimo sa imong account.');
+  if (status === 404) return t('We could not find this record. It may have changed. Refresh and try again.', 'Wala makit-i kini nga rekord. Basin nausab kini. I-refresh ug sulayi pag-usab.');
+  if (status === 409) return t('This was changed at the barangay office. Refresh to see the latest, then try again.', 'Nausab kini sa barangay office. I-refresh aron makita ang pinakabag-o, unya sulayi pag-usab.');
+  if (status === 413) return t('The file is too large. Use a file up to 5 MB.', 'Dako kaayo ang file. Gamita ang file nga hangtod 5 MB.');
+  if (status === 429) return t('Too many tries. Please wait a minute and try again.', 'Daghan ra kaayo nga pagsulay. Palihug paghulat og usa ka minuto ug sulayi pag-usab.');
+  if (status >= 500 || status === 0) return t('We couldn’t complete your request. Please try again.', 'Wala mahuman ang imong hangyo. Palihug sulayi pag-usab.');
+  // 400/422: the server names what to correct.
+  return cause.message || t('Check what you entered and try again.', 'Susiha ang imong gisulod ug sulayi pag-usab.');
+}

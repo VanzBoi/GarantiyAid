@@ -12,6 +12,7 @@ import { documentTypeForId } from '../id-types';
 import { useDemo } from '../state';
 import { colors as c } from '../theme';
 import type { Translate } from '../format';
+import { friendlyError } from '../errors';
 
 
 /** Photo IDs the identity check accepts: an ID with a portrait, saved as JPEG or PNG, not rejected or replaced. */
@@ -30,7 +31,7 @@ function errorText(cause: unknown, t: Translate) {
     case 'IDENTITY_REVIEW_CHANGED': return t('Your identity check changed. Pull to refresh and try again.', 'Nausab ang imong identity check. I-refresh ug sulayi pag-usab.');
     default: return cause.status === 429
       ? t('Too many tries. Wait a few minutes and try again.', 'Daghan na kaayong sulay. Paghulat og pipila ka minuto.')
-      : cause.message || t('Something went wrong. Try again.', 'Naay sayop. Sulayi pag-usab.');
+      : friendlyError(cause, t);
   }
 }
 

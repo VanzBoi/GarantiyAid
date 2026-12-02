@@ -20,6 +20,7 @@ import { isOfficeRecoveryNote, isRegistrationRecovery, RegistrationRecovery } fr
 import { useDemo } from '../state';
 import { colors as c } from '../theme';
 import type { Translate } from '../format';
+import { friendlyError } from '../errors';
 
 
 // ───────────── Labels shared by the list and the forms ─────────────
@@ -67,7 +68,7 @@ function errorText(cause: unknown, t: Translate) {
   if (cause.code.startsWith('PROGRAM_')) return t('The program you chose stopped accepting applications. Choose another one or none.', 'Ang programa nga imong gipili wala na modawat og aplikasyon. Pagpili og lain o wala.');
   if (cause.code === 'ID_IMAGE_REQUIRED') return t('Mark a photo of your ID (JPEG or PNG) as your photo ID.', 'Markahi ang litrato sa imong ID (JPEG o PNG) isip imong photo ID.');
   if (cause.status === 413) return t('A file is too large. Use files up to 5 MB.', 'Dako kaayo ang usa ka file. Gamita ang file nga hangtod 5 MB.');
-  return cause.message || t('Something went wrong. Try again.', 'Naay sayop. Sulayi pag-usab.');
+  return friendlyError(cause, t);
 }
 
 // ───────────── Documents: existing uploads on this phone, or new files and photos ─────────────

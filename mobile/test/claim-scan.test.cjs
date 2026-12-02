@@ -11,6 +11,10 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../s
 }).outputText, { exports: format, Intl });
 
 const claim = (distributionId, status) => ({ distributionId, status });
+const accountState = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/account-state.ts'), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS },
+}).outputText, { exports: accountState, require: () => ({}) });
 
 test('an open QR pass learns it was scanned only from its own distribution claim record', () => {
   assert.equal(format.scannedClaim(null, 'd1'), undefined);
@@ -37,7 +41,8 @@ test('the QR pass screen checks for the scan on a timer only while focused and i
 
 test('Home and the Wallet tab read claim records again when opened', () => {
   const main = fs.readFileSync(path.join(__dirname, '../src/screens/main.tsx'), 'utf8');
-  const home = main.slice(main.indexOf('const refreshDecisions'), main.indexOf('useFocusEffect(useCallback(refreshDecisions'));
+  const homeSource = fs.readFileSync(path.join(__dirname, '../src/screens/home.tsx'), 'utf8');
+  const home = homeSource.slice(homeSource.indexOf('read.current = () =>'), homeSource.indexOf('useFocusEffect(useCallback(() => { read.current(); }'));
   assert.match(home, /refreshWallet\(\)/);
   assert.match(home, /refreshNotifications\(\)/);
   const wallet = main.slice(main.indexOf('export function WalletScreen'));
@@ -51,12 +56,25 @@ test('Home progress counts a released claim for the scheduled event even before 
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true },
   }).outputText, { exports, require: (name) => ({
     react: {}, 'react-native': { StyleSheet: { create: (s) => s } }, '../format': format, '../theme': { colors: {}, fonts: {} },
-    '../programs': { enrollmentState: () => ({}), programByCode: () => null, programShortName: () => '' },
+    '../programs': { enrollmentState: () => ({}), programByCode: () => null, programShortName: () => '' }, '../account-state': accountState,
   })[name] ?? stub });
   const t = (en) => en;
   const overview = { enrollments: [{ status: 'approved', program: { name: 'Relief' } }],
     nextSchedule: { distributionId: 'event', date: '2026-12-01', slotStart: '2026-12-01T03:06:00Z', slotEnd: '2026-12-01T09:16:00Z', status: 'checked_in' } };
-  const done = (wallet) => exports.claimProgress(t, { id: 'me' }, overview, wallet).filter((step) => step.state === 'done').length;
+  const done = (wallet) => exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED' }, overview, wallet).filter((step) => step.state === 'done').length;
+  // Before the barangay office links the account, the first step is that link, shown as needing a correction when sent back.
+  const unlinked = exports.claimProgress(t, { id: 'me', linkStatus: 'REJECTED' }, { enrollments: [], nextSchedule: null }, null);
+  assert.deepEqual([unlinked[0].label, unlinked[0].state], ['Your registration needs a correction', 'blocked']);
+  assert.equal(exports.claimProgress(t, { id: 'me', linkStatus: 'PENDING' }, null, null)[0].state, 'current');
+  // Before the link the enrollment step is not marked done or approved.
+  assert.equal(unlinked[1].label, 'Apply for a program');
+  assert.notEqual(unlinked[1].state, 'done');
+  // A recovery referral says so, rather than asking for a correction.
+  const recovery = exports.claimProgress(t, { id: 'me', linkStatus: 'REJECTED', linkNote: 'Contact the barangay office for assisted account recovery using your existing record.' }, null, null)[0];
+  assert.equal(recovery.label, 'Your record is linked to another account');
+  // Linked with no enrollment: never "approved".
+  const empty = exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED' }, { enrollments: [], nextSchedule: null }, null)[1];
+  assert.deepEqual([empty.label, empty.caption], ['Apply for a program', 'You are not currently enrolled in an assistance program.']);
   assert.equal(done({ currentClaim: null, claims: [{ distributionId: 'event', status: 'claimed', claimedAt: '2026-12-01T03:29:00Z' }] }), 4);
   assert.equal(done({ currentClaim: null, claims: [{ distributionId: 'older', status: 'claimed', claimedAt: '2026-11-01T03:29:00Z' }] }), 3,
     'An earlier event does not complete the scheduled one');
@@ -86,7 +104,3 @@ test('no pass: the reason and next step follow the account and the schedule just
   assert.equal(guide('CLAIM_PASS_REVOKED'), null, 'Other codes keep their own message');
 });
 
-test('Home names the first unfinished step when none is in progress', () => {
-  const main = fs.readFileSync(path.join(__dirname, '../src/screens/main.tsx'), 'utf8');
-  assert.match(main, /\?\? steps\.find\(\(step\) => step\.state !== 'done'\) \?\? steps\[steps\.length - 1\]/);
-});

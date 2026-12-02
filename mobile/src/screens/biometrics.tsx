@@ -20,7 +20,7 @@ import {
   Txt,
   type TimelineStep,
 } from '../components';
-import { ApiRequestError, type BiometricOverview } from '../api';
+import { ApiRequestError, IS_SHARED_BACKEND, isLinked, type BiometricOverview } from '../api';
 import { useDemo } from '../state';
 import { formatDateTime } from '../format';
 import type { Translate } from '../format';
@@ -77,18 +77,21 @@ function enrollmentSteps(data: BiometricOverview | null, t: Translate): Timeline
 }
 
 export function BiometricSummary() {
-  const { biometrics: data, biometricsLoading, biometricsError, refreshBiometrics, t } = useDemo();
+  const { biometrics: data, biometricsLoading, biometricsError, refreshBiometrics, beneficiary, t } = useDemo();
   const verified = isVerified(data);
+  // The office system keeps face records for linked accounts only; before the link there is no status to read.
+  const waitingForLink = IS_SHARED_BACKEND && !isLinked(beneficiary);
   return <Card>
     <Row gap={14}>
       <NamedIcon name="scan-face" tone={verified ? 'green' : 'amber'} size={46} square />
       <Stack>
         <Txt variant="label">{t('Face verification', 'Pag-verify sa nawong')}</Txt>
-        {biometricsError ? null : biometricsLoading ? <Txt variant="small">{t('Loading saved status…', 'Gikuha ang natipig nga kahimtang…')}</Txt>
+        {waitingForLink ? <Txt variant="small">{t('Available after your barangay office links your account', 'Magamit human i-link sa imong barangay office ang imong account')}</Txt>
+          : biometricsError ? null : biometricsLoading ? <Txt variant="small">{t('Loading saved status…', 'Gikuha ang natipig nga kahimtang…')}</Txt>
           : data ? <Badge tone={verified ? 'success' : 'warning'}>{enrollmentLabel(data, t)}</Badge> : <Txt variant="small">{t('Status unavailable', 'Dili makuha ang kahimtang')}</Txt>}
       </Stack>
     </Row>
-    {biometricsError ? <>
+    {biometricsError && !waitingForLink ? <>
       <Notice tone="error">{t('Face verification status could not be loaded.', 'Wala makuha ang kahimtang sa face verification.')}</Notice>
       <Button variant="outline" onPress={() => void refreshBiometrics()}>{t('Try again', 'Sulayi pag-usab')}</Button>
     </> : null}

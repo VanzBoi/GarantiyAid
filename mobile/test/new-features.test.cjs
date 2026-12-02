@@ -204,3 +204,54 @@ test('Pickup notices name the aid and open the matching pickup, or the receipt o
   assert.equal(aid.pickupNotice({ title: 'Claiming schedule available', scheduleId: 's-other', distributionId: 'd-other' }, records, t), null);
   assert.equal(aid.pickupNotice({ title: 'Claiming schedule available', scheduleId: 's-cash' }, { ...records, pickups: undefined }, t), null);
 });
+
+test('account status keeps registration, link, identity and errors apart, and never guesses when it cannot read', () => {
+  const s = loadPure('account-state.ts');
+  const state = (beneficiary, linkRequest, statusError = false) => s.accountStatus({ shared: true, beneficiary, linkRequest, statusError }).kind;
+  const person = (extra) => ({ isVerified: false, status: 'active', ...extra });
+  assert.equal(state(null, undefined), 'loading');
+  assert.equal(state(null, undefined, true), 'unavailable');
+  // Not linked: the registration request tells "not sent", "under review", "returned" and "recovery" apart.
+  assert.equal(state(person({ linkStatus: 'PENDING' }), null), 'not_linked');
+  assert.equal(state(person({ linkStatus: 'PENDING' }), { kind: 'REGISTRATION', status: 'SUBMITTED' }), 'pending');
+  assert.equal(state(person({ linkStatus: 'PENDING' }), undefined), 'loading');
+  const returned = { kind: 'REGISTRATION', status: 'CORRECTION', correction: { note: 'Upload a clearer ID.', targets: ['VALID_ID'] } };
+  const corrected = s.accountStatus({ shared: true, beneficiary: person({ linkStatus: 'REJECTED', linkNote: 'Upload a clearer ID.' }), linkRequest: returned, statusError: false });
+  assert.equal(corrected.kind, 'correction');
+  assert.equal(corrected.note, 'Upload a clearer ID.');
+  const referral = { kind: 'REGISTRATION', status: 'CORRECTION', correction: { note: 'Contact the barangay office for account recovery.', targets: [] } };
+  assert.equal(state(person({ linkStatus: 'REJECTED', linkNote: 'Contact the barangay office for assisted account recovery using your existing record.' }), referral), 'recovery');
+  // A failed read is "unavailable", never "not linked".
+  assert.equal(state(person({ linkStatus: 'PENDING' }), undefined, true), 'unavailable');
+  // Linked: the identity check is a separate state.
+  const linked = (identityStatus) => s.accountStatus({ shared: true, beneficiary: person({ linkStatus: 'LINKED', identityStatus }), linkRequest: null, statusError: false });
+  assert.equal(linked('APPROVED').identity, 'approved');
+  assert.equal(linked('MATCHED').identity, 'review');
+  assert.equal(linked('REQUIRED').identity, 'required');
+  assert.equal(s.canUseRecord(linked('REQUIRED')), true);
+  assert.equal(s.canUseQrPass(linked('REQUIRED')), false);
+  assert.equal(s.canUseQrPass(linked('APPROVED')), true);
+  assert.equal(s.canUseRecord(s.accountStatus({ shared: true, beneficiary: person({ linkStatus: 'PENDING' }), linkRequest: null, statusError: false })), false);
+  assert.equal(s.accountStatusText(linked('APPROVED'), (en) => en).title, 'Beneficiary account successfully linked');
+  assert.equal(s.accountStatusText({ kind: 'pending' }, (en) => en).title, 'Your request is under review');
+  assert.equal(s.accountStatusText({ kind: 'not_linked' }, (en) => en).title, 'Link your beneficiary account');
+});
+
+test('program applications map the saved enrollment status to one action, with no invented states', () => {
+  const s = loadPure('account-state.ts');
+  const action = (status, open = true, submitting = false) => s.applicationAction(status ? { status } : null, { open, submitting }).kind;
+  assert.equal(action(null), 'apply');
+  assert.equal(action(null, false), 'closed');
+  assert.equal(action(null, true, true), 'submitting');
+  assert.equal(action('pending'), 'pending');
+  assert.equal(action('for_validation'), 'review');
+  assert.equal(action('needs_correction'), 'resubmit');
+  assert.equal(action('needs_correction', false), 'closed');
+  assert.equal(action('approved', false), 'approved');
+  assert.equal(action('rejected'), 'rejected');
+  assert.equal(action('suspended'), 'inactive');
+  assert.equal(s.applicationActionLabel({ kind: 'review' }, (en) => en).label, 'Under review');
+  assert.equal(s.enrollmentSummary({ enrollments: [] }).kind, 'none');
+  const some = s.enrollmentSummary({ enrollments: [{ status: 'approved' }, { status: 'for_validation' }, { status: 'needs_correction' }] });
+  assert.deepEqual([some.approved.length, some.reviewing.length, some.returned.length], [1, 1, 1]);
+});

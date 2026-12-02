@@ -14,6 +14,8 @@ import {
   revokeBiometricConsent,
   saveAssistantMessages,
   isLinked,
+  getIntakes,
+  IS_SHARED_BACKEND,
   configureOfficeChatStore,
   setServerFeatures,
   type OfficeChat,
@@ -26,8 +28,10 @@ import {
   type ProfileUpdate,
   type BeneficiaryDocument,
   type DocumentType,
+  type Intake,
 } from './api';
 import type { DocumentPickerAsset } from 'expo-document-picker';
+import { accountStatus } from './account-state';
 import { clearOfficeChats, clearStoredToken, getStoredToken, loadOfficeChats, saveOfficeChats, storeToken } from './session-storage';
 
 type Language = 'en' | 'bs';
@@ -100,6 +104,15 @@ type DemoState = {
   restoreSession: () => Promise<void>;
   /** Applies a newer profile; when the account just became linked, loads the records that needed the link. */
   refreshAccount: (latest: Beneficiary) => Promise<void>;
+  /**
+   * Office system, before the link: the registration request (null when none was sent, undefined while unknown).
+   * With the profile it tells "not sent", "under review", "returned" and "account recovery" apart.
+   */
+  linkRequest: Intake | null | undefined;
+  /** The last attempt to read the account status (profile or registration request) failed; the status is unknown. */
+  accountStatusError: boolean;
+  /** Reads the profile and the registration request again (on focus, resume, or Retry). */
+  refreshAccountStatus: () => Promise<void>;
   /** Pull to refresh: reads the profile again, then every record it has (schedule, wallet, notices, documents). */
   refreshAll: () => Promise<void>;
   /** True while the office system sends this account live updates (Socket.IO); screens then stop asking on a timer. */
@@ -161,6 +174,9 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
   const [documentsLoading, setDocumentsLoading] = useState(false);
   const [documentsError, setDocumentsError] = useState(false);
   const [liveUpdates, setLiveUpdates] = useState(false);
+  const [linkRequest, setLinkRequest] = useState<Intake | null | undefined>(undefined);
+  const [accountStatusError, setAccountStatusError] = useState(false);
+  const linkRequestCall = useRef(0);
   const documentRequest = useRef(0);
   const overviewRequest = useRef(0);
   const walletRequest = useRef(0);
@@ -191,6 +207,8 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     setDocumentsLoading(false);
     setDocumentsError(false);
     setServerFeatures([]);
+    setLinkRequest(undefined);
+    setAccountStatusError(false);
     await Promise.all([clearStoredToken(), clearOfficeChats()]);
   };
   const applyBeneficiary = (beneficiary: Beneficiary) => {
@@ -379,6 +397,22 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
   };
   // Schedule, wallet, notices and consent exist only once the account is linked to a beneficiary record
   // (always on the standalone backend). Before that the shared staff backend answers them with LINK_REQUIRED.
+  // The registration request decides what an account the office has not linked yet sees. Linked accounts need none.
+  const loadLinkRequest = async (token: string, version: number, account: Beneficiary) => {
+    if (!IS_SHARED_BACKEND || isLinked(account)) {
+      if (version === sessionVersion.current) setLinkRequest(null);
+      return true;
+    }
+    const call = ++linkRequestCall.current;
+    try {
+      const intakes = await getIntakes(token);
+      if (version !== sessionVersion.current || call !== linkRequestCall.current) return true;
+      setLinkRequest(intakes.find((item) => item.kind === 'REGISTRATION') ?? null);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const loadLinkedRecords = async (token: string, version: number, account: Beneficiary) => {
     if (!isLinked(account)) return;
     await Promise.all([loadOverview(token, version), loadWallet(token, version), loadNotifications(token, version), loadBiometrics(token, version)]);
@@ -398,7 +432,9 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
       if (version !== sessionVersion.current) return;
       setAccessToken(token);
       applyBeneficiary(beneficiary);
-      await loadLinkedRecords(token, version, beneficiary);
+      setAccountStatusError(false);
+      await Promise.all([loadLinkedRecords(token, version, beneficiary),
+        loadLinkRequest(token, version, beneficiary).then((ok) => { if (version === sessionVersion.current && !ok) setAccountStatusError(true); })]);
     } catch (error) {
       if (version !== sessionVersion.current) return;
       if (error instanceof ApiRequestError && error.status === 401) {
@@ -438,19 +474,42 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     setAuthLoading(false);
     setAuthError(false);
     applyBeneficiary(beneficiary);
-    await loadLinkedRecords(token, version, beneficiary);
+    setLinkRequest(undefined);
+    setAccountStatusError(false);
+    await Promise.all([loadLinkedRecords(token, version, beneficiary),
+      loadLinkRequest(token, version, beneficiary).then((ok) => { if (version === sessionVersion.current && !ok) setAccountStatusError(true); })]);
   };
   const refreshAccount = async (latest: Beneficiary) => {
     const version = renderedSessionVersion;
     if (!accessToken || version !== sessionVersion.current) return;
     const wasLinked = isLinked(beneficiary);
     applyBeneficiary(latest);
+    setAccountStatusError(false);
+    const requestRead = loadLinkRequest(accessToken, version, latest);
     if (!wasLinked && isLinked(latest)) await loadLinkedRecords(accessToken, version, latest);
+    if (!(await requestRead) && version === sessionVersion.current) setAccountStatusError(true);
+  };
+  const refreshAccountStatus = async () => {
+    const version = renderedSessionVersion;
+    if (!accessToken || version !== sessionVersion.current) return;
+    try {
+      const latest = await getCurrentBeneficiary(accessToken);
+      if (version !== sessionVersion.current) return;
+      await refreshAccount(latest);
+    } catch (error) {
+      if (version !== sessionVersion.current) return;
+      if (error instanceof ApiRequestError && error.status === 401) {
+        await reset();
+        return;
+      }
+      setAccountStatusError(true);
+    }
   };
   const refreshAll = async () => {
     const version = renderedSessionVersion;
     if (!accessToken || version !== sessionVersion.current) return;
     let latest = beneficiary;
+    let profileRead = true;
     try {
       latest = await getCurrentBeneficiary(accessToken);
       if (version !== sessionVersion.current) return;
@@ -462,7 +521,10 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       // Offline or a server error: still try the records with the profile already shown.
+      profileRead = false;
     }
+    const requestRead = latest ? await loadLinkRequest(accessToken, version, latest) : false;
+    if (version === sessionVersion.current) setAccountStatusError(!profileRead || !requestRead);
     await Promise.all([
       latest ? loadLinkedRecords(accessToken, version, latest) : Promise.resolve(),
       documents !== null ? loadDocuments(accessToken, version) : Promise.resolve(),
@@ -505,6 +567,9 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
         startSession,
         restoreSession,
         refreshAccount,
+        linkRequest,
+        accountStatusError,
+        refreshAccountStatus,
         refreshAll,
         liveUpdates,
         setLiveUpdates,
@@ -541,17 +606,12 @@ export function useDemo() {
   return state;
 }
 
-// Synthetic display data for screens that are still explicitly labeled as previews.
-export const appointment = {
-  program: '4Ps — Pantawid Pamilya',
-  date: 'Thursday, July 10, 2025',
-  dateBisaya: 'Huwebes, Hulyo 10, 2025',
-  time: '9:00 AM – 10:00 AM',
-  queue: '#047',
-  venue: 'Barangay Punta Princesa Hall',
-  amount: 1500,
-  reference: 'GAI-2025-0612-047',
-};
+/** Where the signed-in account stands with the barangay office; every screen reads the same answer. */
+export function useAccountStatus() {
+  const { beneficiary, linkRequest, accountStatusError } = useDemo();
+  return accountStatus({ shared: IS_SHARED_BACKEND, beneficiary, linkRequest, statusError: accountStatusError });
+}
+
 export const peso = (amount: number) =>
   `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export const signedPeso = (amount: number) => `${amount > 0 ? '+' : amount < 0 ? '−' : ''}${peso(Math.abs(amount))}`;

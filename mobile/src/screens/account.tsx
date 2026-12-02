@@ -31,6 +31,7 @@ import { meetsPasswordRules, StrengthMeter } from '../password';
 import { getFaceLoginDevice } from '../session-storage';
 import { colors as c, fonts } from '../theme';
 import type { Translate } from '../format';
+import { friendlyError } from '../errors';
 
 
 export { meetsPasswordRules, passwordStrength } from '../password';
@@ -39,7 +40,7 @@ function message(error: unknown, t: Translate, fallback: string) {
   if (isUnavailableOnServer(error)) {
     return t('This feature is not available on the connected server yet.', 'Wala pa kini nga feature sa konektado nga server.');
   }
-  return error instanceof ApiRequestError ? error.message : fallback;
+  return error instanceof ApiRequestError ? friendlyError(error, t) : fallback;
 }
 
 /** Login Account with mobile number and password. */

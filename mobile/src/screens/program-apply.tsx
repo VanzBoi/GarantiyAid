@@ -1,14 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
-import { BookOpen, Check, CircleAlert, ClipboardList, Send, Upload } from 'lucide-react-native';
-import { Badge, Button, Card, EmptyState, LoadingSkeleton, Notice, Page, ScreenIntro, SectionHeader, Txt } from '../components';
+import { router, useFocusEffect } from 'expo-router';
+import { BookOpen, Check, CircleAlert, FileText, Send, Upload } from 'lucide-react-native';
+import { Badge, Button, Card, EmptyState, go, LoadingSkeleton, Notice, Page, SectionHeader, Txt, usePullRefresh } from '../components';
 import {
   ApiRequestError, MAX_DOCUMENT_BYTES, getOpenPrograms, isLinked, submitProgramEnrollment,
   type BeneficiaryDocument, type DocumentType, type OpenProgram, type ProgramRequirement,
 } from '../api';
 import { formatDocumentType } from '../format';
-import { useDemo } from '../state';
+import { useAccountStatus, useDemo } from '../state';
+import { applicationAction, applicationActionLabel, canUseRecord } from '../account-state';
+import { friendlyError } from '../errors';
+import { AccountStatusCard } from './home';
 import { colors as c } from '../theme';
 import type { Translate } from '../format';
 
@@ -43,9 +47,8 @@ export function errorText(cause: unknown, t: Translate) {
   }
   if (cause.code.startsWith('PROGRAM_')) return t('This program is not accepting applications right now.', 'Dili modawat og aplikasyon kini nga programa karon.');
   if (cause.code === 'LINK_REQUIRED') return t('The barangay office has not linked your account yet.', 'Wala pa i-link sa barangay office ang imong account.');
-  if (cause.code === 'NETWORK_ERROR') return t('Check your connection and try again.', 'Susiha ang koneksyon ug sulayi pag-usab.');
   if (cause.code === 'DOCUMENT_TOO_LARGE') return t('Choose a file up to 5 MB.', 'Pagpili og file nga hangtod 5 MB.');
-  return cause.message || t('Something went wrong. Try again.', 'Naay sayop. Sulayi pag-usab.');
+  return friendlyError(cause, t);
 }
 
 function Requirement({ requirement, have, t }: { requirement: ProgramRequirement; have: boolean | null; t: Translate }) {
@@ -57,19 +60,26 @@ function Requirement({ requirement, have, t }: { requirement: ProgramRequirement
   );
 }
 
+/** The Programs tab: the same screen, as a tab without a back button. */
+export function ProgramsTabScreen() {
+  return <ProgramApplyScreen asTab />;
+}
+
 /**
- * Documents → Choose a program and apply. Sends missing documents, then applies; the office puts an application with
- * every required document in Enrollments for staff review. Staff approve the enrollment.
+ * Programs: my applications with their saved status, then the programs accepting applications. Sends missing
+ * documents, then applies (POST /beneficiaries/me/enrollments); the application goes to the office's enrollment
+ * review on the web app, and its status comes back with the overview. One application per program (server-enforced).
  */
-export function ProgramApplyScreen() {
+export function ProgramApplyScreen({ asTab = false }: { asTab?: boolean } = {}) {
   const { accessToken, beneficiary, documents, overview, refreshDocuments, refreshOverview, submitDocument, t } = useDemo();
+  const status = useAccountStatus();
   const [programs, setPrograms] = useState<OpenProgram[] | null>(null);
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState<{ key: string; text: string } | null>(null);
   const [notice, setNotice] = useState('');
   const active = useRef(true);
-  const linked = isLinked(beneficiary);
+  const linked = isLinked(beneficiary) && canUseRecord(status);
 
   const load = useCallback(async () => {
     if (!accessToken) return;
@@ -87,6 +97,14 @@ export function ProgramApplyScreen() {
     if (linked) { void refreshDocuments(); void refreshOverview(); }
     return () => { active.current = false; };
   }, [load, linked]);
+  // Staff review applications on the web app; opening the tab again reads their decisions (at most every 30 seconds).
+  const lastRead = useRef(Date.now());
+  useFocusEffect(useCallback(() => {
+    if (!linked || Date.now() - lastRead.current < 30_000) return;
+    lastRead.current = Date.now();
+    void refreshOverview();
+  }, [linked]));
+  usePullRefresh(() => Promise.all([load(), linked ? refreshOverview() : null, linked ? refreshDocuments() : null]));
 
   const apply = async (program: OpenProgram) => {
     if (!accessToken || busy) return;
@@ -130,40 +148,49 @@ export function ProgramApplyScreen() {
     }
   };
 
-  const title = t('Choose a program', 'Pagpili og programa');
-  if (!accessToken || !beneficiary) return <Page title={title}><Notice>{t('Log in first.', 'Log in una.')}</Notice></Page>;
+  const title = asTab ? t('Programs', 'Mga programa') : t('Choose a program', 'Pagpili og programa');
+  const page = (children: React.ReactNode) => <Page title={title} tabs={asTab} back={asTab ? false : undefined}>{children}</Page>;
+  if (!accessToken || !beneficiary) return page(<Notice>{t('Log in first.', 'Log in una.')}</Notice>);
   if (loadError && !programs) {
-    return <Page title={title}><Notice tone="error">{loadError}</Notice><Button variant="outline" onPress={() => void load()}>{t('Try again', 'Sulayi pag-usab')}</Button></Page>;
+    return page(<><Notice tone="error">{loadError}</Notice><Button variant="outline" onPress={() => void load()}>{t('Try again', 'Sulayi pag-usab')}</Button></>);
   }
-  if (!programs) return <Page title={title}><LoadingSkeleton label={t('Loading programs…', 'Gi-load ang mga programa…')} lines={4} /></Page>;
+  if (!programs) return page(<LoadingSkeleton label={t('Loading programs…', 'Gi-load ang mga programa…')} lines={4} />);
 
   const enrollments = linked ? overview?.enrollments ?? [] : [];
   // Programs already applied for come first, with their review status.
   const applied = enrollments.filter((enrollment) => enrollment.status !== 'needs_correction');
   const open = programs.filter((program) => !applied.some((enrollment) => enrollment.program.id === program.id));
-  return (
-    <Page title={title}>
-      <ScreenIntro icon={ClipboardList} title={t('Choose a program and apply', 'Pagpili og programa ug pag-apply')}
-        subtitle={linked
-          ? t('Send every required document, then apply. Your application goes to the office for review, and staff approve the enrollment.',
-            'Ipadala ang tanang gikinahanglang dokumento, unya pag-apply. Mosulod ang imong aplikasyon sa opisina para sa pagsusi, ug ang staff ang mo-aprobar sa enrollment.')
-          : t('You can apply here after the barangay office links your account. Until then, choose a program in your registration request.',
-            'Makaapply ka dinhi human i-link sa barangay office ang imong account. Samtang wala pa, pilia ang programa sa imong registration request.')} />
+  return page(
+    <>
+      {/* Applying needs the beneficiary record; before the link the programs are shown for reference only. */}
+      {!linked ? <AccountStatusCard status={status} /> : (
+        <Txt variant="small">
+          {t('Send every required document, then apply. Your application goes to your barangay office for review, and you see the decision here.',
+            'Ipadala ang tanang gikinahanglang dokumento, unya pag-apply. Mosulod ang imong aplikasyon sa barangay office para sa pagsusi, ug makita nimo dinhi ang desisyon.')}
+        </Txt>
+      )}
       {notice ? <Notice tone="success">{notice}</Notice> : null}
 
-      {applied.length > 0 && <SectionHeader title={t('My applications', 'Akong mga aplikasyon')} />}
+      {linked ? <SectionHeader title={t('My applications', 'Akong mga aplikasyon')} /> : null}
+      {linked && applied.length === 0 && !enrollments.length ? (
+        <Card><Txt variant="small">{t('You are not currently enrolled in an assistance program.', 'Wala ka pa ma-enroll sa bisan unsang programa sa ayuda.')}</Txt></Card>
+      ) : null}
       {applied.map((enrollment) => {
-        const status = enrollmentStatus(enrollment.status, t);
+        const action = applicationAction(enrollment, { open: programs.some((program) => program.id === enrollment.program.id), submitting: false });
+        const label = applicationActionLabel(action, t);
         return (
           <Card key={enrollment.id} style={{ gap: 8 }}>
             <View style={[s.row, { alignItems: 'flex-start' }]}>
               <Txt variant="label" style={{ flex: 1 }}>{enrollment.program.name}</Txt>
-              <Badge tone={status.tone}>{status.label}</Badge>
+              <Badge tone={label.tone}>{label.label}</Badge>
             </View>
-            {enrollment.reviewNotes ? <Txt variant="small">{enrollment.reviewNotes}</Txt> : null}
+            {enrollment.reviewNotes ? <Txt variant="small">{action.kind === 'rejected' ? `${t('Staff reason', 'Rason sa staff')}: ` : ''}{enrollment.reviewNotes}</Txt> : null}
           </Card>
         );
       })}
+      {linked ? (
+        <Button variant="outline" icon={FileText} onPress={() => go('enrollment-documents')}>{t('My documents', 'Akong mga dokumento')}</Button>
+      ) : null}
 
       <SectionHeader title={t('Programs accepting applications', 'Mga programa nga nagdawat og aplikasyon')} />
       {open.length === 0 ? (
@@ -197,8 +224,9 @@ export function ProgramApplyScreen() {
             {linked ? (
               <>
                 {/* The office decides whether the documents are complete; a mismatch here must not block applying. */}
-                <Button icon={Send} loading={busy === applyKey} disabled={!!busy && busy !== applyKey} onPress={() => void apply(program)}>
-                  {returned ? t('Resubmit application', 'Ipadala pag-usab ang aplikasyon') : t('Apply for this program', 'Pag-apply niini nga programa')}
+                <Button icon={Send} loading={busy === applyKey} disabled={!!busy} onPress={() => void apply(program)}>
+                  {busy === applyKey ? applicationActionLabel({ kind: 'submitting' }, t).label
+                    : returned ? t('Resubmit application', 'Ipadala pag-usab ang aplikasyon') : t('Apply now', 'Pag-apply karon')}
                 </Button>
                 {missing.length > 0 ? <Txt variant="small" style={{ textAlign: 'center' }}>{t('Send the documents not marked ✓ first, or apply to check with the office.', 'Ipadala una ang mga dokumento nga walay ✓, o pag-apply aron masusi sa opisina.')}</Txt> : null}
               </>
@@ -207,7 +235,7 @@ export function ProgramApplyScreen() {
           </Card>
         );
       })}
-    </Page>
+    </>,
   );
 }
 

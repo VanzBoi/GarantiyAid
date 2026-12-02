@@ -23,7 +23,9 @@ function loadSource(file, mocks, globals = {}) {
       if (name === '../programs' && !(name in mocks)) return loadSource('programs.ts', {});
       if (name === './biometrics') return { BiometricSummary: 'BiometricSummary', BiometricPrivacy: 'BiometricPrivacy', BiometricConsentScreen: 'BiometricConsentScreen', BiometricEnrollmentScreen: 'BiometricEnrollmentScreen' };
       if (name === './support') return { SupportContent: 'SupportContent' };
-      if (name === '../registration-recovery') return loadSource('registration-recovery.tsx', { react: mocks.react, './components': mocks['../components'] });
+      if (name === '../registration-recovery') return loadSource('registration-recovery.tsx', { react: mocks.react, './components': mocks['../components'],
+        'expo-router': { router: { push: () => {} }, ...mocks['expo-router'] }, 'react-native': { View: 'View', ...mocks['react-native'] },
+        'lucide-react-native': new Proxy({}, { get: (_, key) => String(key) }), './state': mocks['../state'] ?? { useDemo: () => ({ t: (en) => en }) } });
       if (name === './document-checklist') return { DocumentChecklist: 'DocumentChecklist' };
       if (name === './document-preview') return { DocumentPreview: 'DocumentPreview' };
       if (name === './notification-settings') return { NotificationSettings: 'NotificationSettings' };
@@ -32,6 +34,10 @@ function loadSource(file, mocks, globals = {}) {
       if (name === '../birth-date-picker') return { BirthDatePicker: 'BirthDatePicker' };
       if (name === '../build' && !(name in mocks)) return { BARCODE_SCANNER: true };
       if (name === '../assistance' && !(name in mocks)) return loadSource('assistance.ts', {});
+      // The account-state rules have no imports of their own; screens and state use the real ones.
+      if ((name === './account-state' || name === '../account-state') && !(name in mocks)) return loadSource('account-state.ts', {});
+      if (name === '../errors' && !(name in mocks)) return loadSource('errors.ts', { './api': mocks['../api'] ?? { ApiRequestError: class extends Error {} } });
+      if (name === './home' && !(name in mocks)) return { AccountStatusCard: 'AccountStatusCard' };
       // Pickup cards and receipts are their own screen; the screens that show them get stand-ins.
       if (name === './pickup' && !(name in mocks)) return { PickupCard: 'PickupCard', ReceivedCard: 'ReceivedCard', openPickupReceipt: () => {}, openPickupQr: () => {} };
       assert.ok(name in mocks, `Unexpected import: ${name}`);
@@ -1046,19 +1052,15 @@ test('Home, schedule and enrollment screens render shared records and honest sta
   const nodes = (node) => Array.isArray(node) ? node.flatMap(nodes)
     : node && typeof node === 'object' ? [node, ...nodes(node.children ?? [])] : [];
   const text = (tree) => JSON.stringify(tree);
-  assert.ok(text(main.HomeScreen()).includes('Loading your schedule'));
   assert.ok(text(detail()).includes('Loading your enrollment'));
   assert.ok(!text(detail()).includes('No program enrollment'));
   state.overviewLoading = false; state.overviewError = true;
-  assert.ok(text(main.HomeScreen()).includes('Your enrollment and schedule could not be loaded.'));
-  assert.ok(!text(main.HomeScreen()).includes('No claiming schedule yet'));
   assert.ok(text(detail()).includes('Your enrollment could not be loaded.'));
   state.overviewError = false;
   state.overview = { enrollments: [], nextSchedule: null };
   assert.ok(text(detail()).includes('No program enrollment is recorded'));
   nodes(detail()).find(node => node.type === 'Button' && node.children.includes('Refresh status')).props.onPress();
-  nodes(main.HomeScreen()).find(node => node.type === 'Button' && node.children.includes('Refresh schedule')).props.onPress();
-  assert.equal(refreshes, 2);
+  assert.equal(refreshes, 1);
   state.overview.enrollments = [{ id: 'enrollment', enrollmentDate: '2026-11-01', status: 'needs_correction',
     reviewNotes: 'Please correct the sample details. 保留原文', reviewedAt: '2026-11-03T00:00:00Z',
     program: { id: 'program', name: 'Saved program', code: 'TEST', grantAmount: null, description: 'Saved program details' } }];
@@ -1075,7 +1077,7 @@ test('Home, schedule and enrollment screens render shared records and honest sta
   state.overview.nextSchedule = { id: 'schedule', status: 'scheduled', date: '2026-11-10',
     slotStart: '2026-11-09T16:15:00Z', slotEnd: '2026-11-09T16:45:00Z', queueNumber: 47,
     location: 'Assigned session venue', program: { name: 'Saved program' } };
-  for (const tree of [detail(), main.HomeScreen()]) {
+  for (const tree of [detail()]) {
     assert.ok(text(tree).includes('Assigned session venue'));
     assert.ok(text(tree).includes('#047'));
     assert.ok(text(tree).includes('12:15 AM'));
@@ -1740,12 +1742,6 @@ test('notification screens render saved records, translations, and honest loadin
   state.notifications = [];
   assert.ok(content().includes('Dili magamit nga pahibalo.'));
 
-  const main = loadSource('screens/main.tsx', mocks);
-  state.t = (en) => en;
-  state.notifications = [{ id: 'saved', readAt: null }];
-  assert.ok(JSON.stringify(main.HomeScreen()).includes('Open notifications, unread messages'));
-  state.notifications[0].readAt = 'saved';
-  assert.ok(!JSON.stringify(main.HomeScreen()).includes('Open notifications, unread messages'));
 });
 
 function claimPassScreen(issueClaimPass) {
@@ -2078,89 +2074,6 @@ test('document selection, uploading, failure retry, and received status follow s
   cleanup();
 });
 
-test('Home shows what kind of beneficiary the person is, from their saved programs, in EN and BS', () => {
-  for (const language of ['en', 'bs']) {
-    const state = {
-      name: 'Maria Santos', faceEnrolled: true, notifications: [], overviewLoading: false, overviewError: false,
-      beneficiary: { id: 'owner', isVerified: true, hasPassword: true }, documents: [], accessToken: 'session',
-      refreshOverview: async () => {}, refreshDocuments: async () => {}, t: (en, bs) => language === 'en' ? en : bs,
-      overview: { nextSchedule: null, enrollments: [
-        { id: 'tupad', status: 'pending', enrollmentDate: '2026-11-20', program: { id: 'p2', code: 'TUPAD', name: 'TUPAD', type: '', description: null, grantAmount: null } },
-        { id: '4ps', status: 'approved', enrollmentDate: '2026-01-01', program: { id: 'p1', code: '4PS', name: 'Pantawid Pamilyang Pilipino Program', type: '', description: null, grantAmount: 1500 } },
-        { id: 'other', status: 'rejected', enrollmentDate: '2026-11-20', program: { id: 'p3', code: 'OTHER', name: 'Lingap sa Barangay', type: '', description: null, grantAmount: null } },
-      ] },
-    };
-    const components = new Proxy({}, { get: (_, key) => String(key) });
-    const main = loadSource('screens/main.tsx', {
-      react: { createElement: (type, props, ...children) => ({ type, props, children }), useState: (v) => [v, () => {}], useRef: () => ({ current: false }), useEffect: () => {} },
-      'react-native': { StyleSheet: { create: (styles) => styles } }, 'expo-router': {},
-      'lucide-react-native': components, '../components': components,
-      '../state': { useDemo: () => state, peso: String }, '../api': { isLinked: () => true },
-      '../format': loadSource('format.ts', {}), '../theme': { colors: {}, fonts: {} },
-    });
-    const text = JSON.stringify(main.HomeScreen());
-    const expected = language === 'en'
-      ? ['4Ps beneficiary', 'TUPAD · waiting for approval', 'Lingap sa Barangay · not approved', 'My programs', 'Approved beneficiary', 'Staff are checking your membership']
-      : ['Benepisyaryo sa 4Ps', 'TUPAD · naghulat sa pag-aprobar', 'Lingap sa Barangay · wala maaprobahi', 'Akong mga programa', 'Aprobado nga benepisyaryo', 'Gisusi sa staff ang imong pagkamiyembro'];
-    for (const phrase of expected) assert.ok(text.includes(phrase), `${language}: ${phrase}`);
-    // Approved programs come first in the header.
-    assert.ok(text.indexOf(expected[0]) < text.indexOf(expected[1]));
-  }
-});
-
-test('Home follows the registration request until it is linked, and checks again when the app returns', async () => {
-  const render = (officeLink, language = 'en') => {
-    let notificationRefreshes = 0, walletRefreshes = 0;
-    const state = {
-      name: 'Maria Santos', faceEnrolled: true, notifications: [], overviewLoading: false, overviewError: false,
-      beneficiary: { id: 'owner', isVerified: true, hasPassword: true }, documents: [{ docType: 'valid_id' }], accessToken: 'session',
-      refreshOverview: async () => {}, refreshDocuments: async () => {}, refreshNotifications: async () => { notificationRefreshes++; },
-      refreshWallet: async () => { walletRefreshes++; },
-      t: (en, bs) => language === 'en' ? en : bs,
-      overview: { nextSchedule: null, enrollments: [] },
-    };
-    const components = new Proxy({}, { get: (_, key) => String(key) });
-    let fetched = 0;
-    const listeners = [];
-    const main = loadSource('screens/main.tsx', {
-      // The office link is Home's only state; give it the value under test.
-      // The refresh time starts long ago, as if Home has been open a while, so returning to the app is not throttled.
-      react: { createElement: (type, props, ...children) => ({ type, props, children }), useState: () => [officeLink, () => {}], useRef: (value) => ({ current: typeof value === 'number' ? 0 : value }), useEffect: (run) => run() },
-      'react-native': { StyleSheet: { create: (styles) => styles }, AppState: { addEventListener: (_, listener) => { listeners.push(listener); return { remove() {} }; } } },
-      'expo-router': { router: { push: () => {} } },
-      'lucide-react-native': components, '../components': components,
-      '../state': { useDemo: () => state, peso: String },
-      '../api': { isLinked: () => true, getOfficeLink: async () => { fetched++; return officeLink; } },
-      '../format': loadSource('format.ts', {}), '../theme': { colors: {}, fonts: {} },
-    });
-    const text = JSON.stringify(main.HomeScreen());
-    return { text, fetched: () => fetched, listeners, notificationRefreshes: () => notificationRefreshes, walletRefreshes: () => walletRefreshes };
-  };
-  const base = { available: true, barangayId: null, reviewNote: null, reviewedAt: null, recordActive: null };
-  const none = render({ ...base, status: 'none' });
-  assert.ok(none.text.includes('Send your registration'));
-  assert.equal(none.fetched(), 1, 'Home checks the request status when it opens.');
-  assert.ok(render({ ...base, status: 'none' }, 'bs').text.includes('Ipadala ang imong rehistro'));
-  assert.ok(render({ ...base, status: 'pending' }).text.includes('Registration: pending review'));
-  assert.ok(render({ ...base, status: 'rejected', reviewNote: 'x' }).text.includes('Registration: correction needed'));
-  for (const quiet of [{ available: false }, { ...base, status: 'linked', recordActive: true }, null]) {
-    const { text } = render(quiet);
-    assert.ok(!text.includes('Registration:') && !text.includes('Send your registration'), JSON.stringify(quiet));
-  }
-
-  // A decision made while the app was closed shows its notification on the first check.
-  const linked = render({ ...base, status: 'linked', recordActive: true });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(linked.notificationRefreshes(), 1);
-  // Coming back from the background checks again; going to the background does not.
-  linked.listeners.forEach((listener) => listener('background'));
-  assert.equal(linked.fetched(), 1);
-  linked.listeners.forEach((listener) => listener('active'));
-  assert.equal(linked.fetched(), 2);
-  assert.equal(linked.walletRefreshes(), 1, 'A QR scan or release while away shows when the app returns');
-  assert.equal(linked.notificationRefreshes(), 2);
-});
-
 test('My requests names each status and the exact fields, files or selfie staff returned, in EN and BS', () => {
   const stub = new Proxy({}, { get: (_, key) => String(key) });
   const requests = loadSource('screens/requests.tsx', {
@@ -2195,13 +2108,23 @@ test('a staff recovery referral opens the original login and keeps the registrat
   const components = new Proxy({ flow: (step) => { destination = step; } }, { get: (target, key) => target[key] ?? String(key) });
   let destination;
   const react = { createElement: (type, props, ...children) => ({ type, props, children }), Fragment: 'Fragment' };
-  const recovery = loadSource('registration-recovery.tsx', { react, './components': components });
+  const recovery = loadSource('registration-recovery.tsx', { react, './components': components,
+    'expo-router': { router: { push: (route) => { destination = route; }, navigate: (route) => { destination = route; } } },
+    'react-native': { View: 'View' }, 'lucide-react-native': new Proxy({}, { get: (_, key) => String(key) }),
+    './state': { useDemo: () => ({ t }) } });
   const nodes = (node) => Array.isArray(node) ? node.flatMap(nodes) : node && typeof node === 'object' ? [node, ...nodes(node.children ?? [])] : [];
   const button = (tree, label) => nodes(tree).find((node) => node.type === 'Button' && node.children.includes(label));
   const content = recovery.RegistrationRecovery({ t });
   assert.match(JSON.stringify(content), /ask your barangay office/);
   button(content, 'Log in to my existing account').props.onPress();
   assert.equal(destination, 'login');
+  // Lost the old number: the recovery screen explains the office's help. The deployed backend cannot move a record to a
+  // new number, so nothing offers or promises that.
+  button(content, 'I no longer have that number').props.onPress();
+  assert.equal(destination, '/account-recovery');
+  const help = JSON.stringify(recovery.AccountRecoveryScreen());
+  assert.match(help, /bring a valid ID/);
+  assert.doesNotMatch(help, /move your record|this number instead/i);
   assert.equal(recovery.isOfficeRecoveryNote('Contact the barangay office for assisted account recovery using your existing record.'), true);
 
   const ordinary = { ...referral, correction: { note: 'Please correct your address.', targets: ['address'] } };
@@ -2211,7 +2134,7 @@ test('a staff recovery referral opens the original login and keeps the registrat
   const mocks = {
     react,
     'react-native': { StyleSheet: { create: (styles) => styles }, Image: 'Image', Pressable: 'Pressable', View: 'View' },
-    'expo-router': { router: { push: (route) => { destination = route; } } },
+    'expo-router': { router: { push: (route) => { destination = route; } }, useLocalSearchParams: () => ({}) },
     'expo-document-picker': {}, 'lucide-react-native': components, '../components': components,
     '../api': { IS_SHARED_BACKEND: true, isLinked: () => false, intakeProgram: () => null, getIntakes: async () => [referral],
       getOpenPrograms: async () => [] },
@@ -2357,7 +2280,8 @@ test('the pass names its own appointment when an earlier appointment does not us
   assert.ok(!screen.content().includes('This pass is for'), 'Same appointment: no note');
 });
 
-test('Wallet before the link explains it and keeps the QR pass reachable, without asking the server for records', () => {
+test('My Assistance before the link shows where the registration stands and what comes next, without asking the server for records', () => {
+  const accountRules = loadSource('account-state.ts', {});
   let reads = 0;
   const state = { wallet: null, walletLoading: false, walletError: true, beneficiary: { linkStatus: 'PENDING' }, t: (en) => en,
     refreshWallet: async () => { reads++; }, refreshOverview: async () => { reads++; } };
@@ -2371,16 +2295,27 @@ test('Wallet before the link explains it and keeps the QR pass reachable, withou
     'react-native': { StyleSheet: { create: (styles) => styles } },
     'expo-router': { useFocusEffect: (effect) => { effects.push(effect); } },
     'lucide-react-native': components, '../components': components,
-    '../state': { useDemo: () => state, peso: String, signedPeso: String },
+    '../state': { useDemo: () => state, peso: String, signedPeso: String,
+      useAccountStatus: () => accountRules.accountStatus({ shared: true, beneficiary: state.beneficiary, linkRequest: state.linkRequest, statusError: false }) },
     '../api': { isLinked: (account) => account?.linkStatus === 'LINKED', IS_SHARED_BACKEND: true },
     '../format': {}, '../theme': { colors: {}, fonts: {} },
   });
-  const text = JSON.stringify(source.WalletScreen());
+  // Inner screen parts are functions; render them too.
+  const expand = (node) => Array.isArray(node) ? node.map(expand) : node && typeof node === 'object'
+    ? typeof node.type === 'function' ? expand(node.type(node.props)) : { ...node, children: expand(node.children) } : node;
+  const text = JSON.stringify(expand(source.WalletScreen()));
   focus();
   assert.equal(reads, 0, 'No record request before the link');
-  assert.ok(text.includes('appear after your barangay office links your registration'));
-  assert.ok(text.includes('QR claim pass'));
+  // The shared account card shows the state (the request is under review); the screen lists what comes after the link.
+  state.linkRequest = { kind: 'REGISTRATION', status: 'SUBMITTED' };
+  const pending = JSON.stringify(expand(source.WalletScreen()));
+  assert.ok(pending.includes('"type":"AccountStatusCard"') && pending.includes('"kind":"pending"'));
+  assert.ok(text.includes('Cash to pick up') && text.includes('Goods to pick up') && text.includes('A claim QR for each pickup'));
   assert.ok(!text.includes('could not be loaded'), 'A refused request before the link is not shown as an error');
+  // Sent back for a correction: the staff note and the way to fix it.
+  state.beneficiary = { linkStatus: 'REJECTED', linkNote: 'Upload a clearer ID photo.' };
+  const sentBack = JSON.stringify(expand(source.WalletScreen()));
+  assert.ok(sentBack.includes('"kind":"correction"') && sentBack.includes('Upload a clearer ID photo.'));
   state.beneficiary = { linkStatus: 'LINKED' };
   effects = [];
   source.WalletScreen();
