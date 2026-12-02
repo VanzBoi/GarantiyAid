@@ -1,0 +1,132 @@
+diff --git a/src/middleware/rateLimit.js b/src/middleware/rateLimit.js
+index 111213d..36130e2 100644
+--- a/src/middleware/rateLimit.js
++++ b/src/middleware/rateLimit.js
+@@ -2,6 +2,8 @@ import { ipKeyGenerator, rateLimit } from "express-rate-limit";
+ import { env } from "../config/env.js";
+ import { verifyAccessToken } from "../modules/auth/auth.service.js";
+ import { verifyMobileAccessToken } from "../modules/beneficiaries/mobileAccount.auth.js";
++import prisma from "../lib/prisma.js";
++import { hashMobileSecret } from "../modules/mobile/mobile.service.js";
+ 
+ function rateLimitHandler(req, res, _next, options) {
+   const retryAfterSeconds = Math.max(1, Math.ceil((req.rateLimit.resetTime.getTime() - Date.now()) / 1000));
+@@ -38,11 +40,44 @@ export function apiRateLimitKey(req) {
+   return `ip:${ipKeyGenerator(req.ip)}`;
+ }
+ 
++// Beneficiary app sessions use opaque tokens. Only a token that matches an active session gets its own quota; anything
++// else (malformed, unknown, revoked or expired) keeps the shared address quota, so random tokens cannot multiply quotas.
++const MOBILE_SESSION_TOKEN = /^Bearer (gya_mobile_[A-Za-z0-9_-]{43})$/;
++const MOBILE_SESSION_CACHE_MS = 60_000;
++const MOBILE_SESSION_CACHE_SIZE = 5_000;
++const mobileSessionCache = new Map();
++
++export function clearMobileSessionRateLimitCache() {
++  mobileSessionCache.clear();
++}
++
++const findMobileSession = (tokenHash) => prisma.beneficiaryMobileSession.findUnique({ where: { tokenHash },
++  select: { sessionId: true, authMode: true, revokedAt: true, expiresAt: true } });
++
++export async function mobileSessionRateLimitKey(req, { now = Date.now(), findSession = findMobileSession } = {}) {
++  const match = MOBILE_SESSION_TOKEN.exec(req.get("authorization") ?? "");
++  if (!match) return null;
++  let tokenHash;
++  try { tokenHash = hashMobileSecret(`session:${match[1]}`); } catch { return null; }
++  const cached = mobileSessionCache.get(tokenHash);
++  if (cached && cached.checkedAt > now - MOBILE_SESSION_CACHE_MS) return cached.key;
++  const session = await findSession(tokenHash).catch(() => null);
++  const key = session && session.authMode === env.mobileAuthMode && !session.revokedAt && session.expiresAt > new Date(now)
++    ? `mobile-session:${session.sessionId}` : null;
++  if (mobileSessionCache.size >= MOBILE_SESSION_CACHE_SIZE) mobileSessionCache.delete(mobileSessionCache.keys().next().value);
++  mobileSessionCache.set(tokenHash, { key, checkedAt: now });
++  return key;
++}
++
++export async function apiRateLimitKeyForRequest(req) {
++  return await mobileSessionRateLimitKey(req) ?? apiRateLimitKey(req);
++}
++
+ export const apiRateLimiter = rateLimit({
+   ...commonOptions,
+   identifier: "garantiyaid-api",
+   limit: env.apiRateLimitPer15Minutes,
+-  keyGenerator: apiRateLimitKey,
++  keyGenerator: apiRateLimitKeyForRequest,
+ });
+ 
+ export const authenticationRateLimiter = rateLimit({
+diff --git a/src/modules/mobile/mobileWallet.service.js b/src/modules/mobile/mobileWallet.service.js
+index 2d2e699..fb99fcf 100644
+--- a/src/modules/mobile/mobileWallet.service.js
++++ b/src/modules/mobile/mobileWallet.service.js
+@@ -107,6 +107,9 @@ export async function getMobileWallet(session) {
+         package: cash ? null : { name: distribution.packageName, unit: distribution.packageUnit, quantity: distribution.packageQuantity },
+         ...distributionSlotToResponse(schedule.slot), queueNumber: schedule.queueNumber,
+         canShowQr: status === "scheduled" && QR_VERIFICATION_REQUIREMENTS.includes(distribution.verificationRequirement),
++        // How staff verify the beneficiary at this event (QR, QR_AND_BIOMETRIC, QR_OR_BIOMETRIC, BIOMETRIC or MANUAL),
++        // so the app can ask for face setup before a pickup that checks the face.
++        verificationRequirement: distribution.verificationRequirement,
+       }];
+     })).sort((a, b) => a.slotStart.localeCompare(b.slotStart) || a.scheduleId.localeCompare(b.scheduleId));
+     const history = claims.map(mobileClaim);
+diff --git a/test/mobileRateLimit.test.js b/test/mobileRateLimit.test.js
+new file mode 100644
+index 0000000..0a55135
+--- /dev/null
++++ b/test/mobileRateLimit.test.js
+@@ -0,0 +1,53 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import { env } from "../src/config/env.js";
++import { apiRateLimitKeyForRequest, clearMobileSessionRateLimitCache, mobileSessionRateLimitKey } from "../src/middleware/rateLimit.js";
++
++const token = (fill) => `gya_mobile_${fill.repeat(43)}`;
++const request = (authorization, ip = "203.0.113.7") => ({ ip, get: (name) => (name.toLowerCase() === "authorization" ? authorization : undefined) });
++
++test("each active beneficiary session gets its own API quota; unknown, revoked or expired tokens share the address quota", async (t) => {
++  clearMobileSessionRateLimitCache();
++  t.after(clearMobileSessionRateLimitCache);
++  const original = { mode: env.mobileAuthMode, secret: env.mobileAuthSecret };
++  env.mobileAuthSecret ||= "test-only-mobile-auth-secret-at-least-32-characters";
++  t.after(() => { env.mobileAuthMode = original.mode; env.mobileAuthSecret = original.secret; });
++  const future = new Date(Date.now() + 3_600_000);
++  const sessions = new Map();
++  let lookups = 0;
++  const { hashMobileSecret } = await import("../src/modules/mobile/mobile.service.js");
++  const add = (fill, session) => sessions.set(hashMobileSecret(`session:${token(fill)}`), { authMode: env.mobileAuthMode, revokedAt: null, expiresAt: future, ...session });
++  add("a", { sessionId: "session-a" });
++  add("b", { sessionId: "session-b" });
++  add("r", { sessionId: "session-r", revokedAt: new Date() });
++  add("e", { sessionId: "session-e", expiresAt: new Date(Date.now() - 1_000) });
++  const findSession = async (tokenHash) => { lookups++; return sessions.get(tokenHash) ?? null; };
++  const key = (authorization, now) => mobileSessionRateLimitKey(request(authorization), { findSession, ...(now && { now }) });
++
++  // Two phones behind the same Wi-Fi address no longer share one quota.
++  const a = await key(`Bearer ${token("a")}`);
++  const b = await key(`Bearer ${token("b")}`);
++  assert.equal(a, "mobile-session:session-a");
++  assert.equal(b, "mobile-session:session-b");
++
++  // Anything that is not an active session keeps the address quota, so made-up tokens cannot add quotas.
++  const address = await apiRateLimitKeyForRequest(request(undefined));
++  assert.ok(address.startsWith("ip:"));
++  for (const fill of ["u", "r", "e"]) assert.equal(await key(`Bearer ${token(fill)}`), null);
++  assert.equal(await key("Bearer gya_mobile_short"), null);
++  assert.equal(await key("Basic abc"), null);
++  // Without an active session the request falls back to the shared address quota.
++  assert.equal(await apiRateLimitKeyForRequest(request("Bearer gya_mobile_short")), address);
++
++  // A session is looked up at most once a minute, not on every request.
++  const before = lookups;
++  await key(`Bearer ${token("a")}`);
++  assert.equal(lookups, before);
++  assert.equal(await key(`Bearer ${token("a")}`, Date.now() + 61_000), "mobile-session:session-a");
++  assert.equal(lookups, before + 1);
++
++  // A session from another sign-in mode is not trusted.
++  env.mobileAuthMode = env.mobileAuthMode === "DEVELOPMENT" ? "PRODUCTION" : "DEVELOPMENT";
++  clearMobileSessionRateLimitCache();
++  assert.equal(await key(`Bearer ${token("a")}`), null);
++});

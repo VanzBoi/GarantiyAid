@@ -14,6 +14,7 @@
 | 2 | Move a beneficiary record to a new mobile number | Backend and web | Patches and tests |
 | 3 | Program details for the app | Backend, 1 file | Design only |
 | 4 | Raw notice type on mobile notices | Backend, 1 file | Design only |
+| 5 | How each pickup checks the beneficiary, and one API quota per signed-in phone | Backend, 2 files and 1 test | Patch and tests |
 
 The app works today without any of these. Each one, once deployed, makes a screen more accurate or removes a workaround, as described below.
 
@@ -34,21 +35,45 @@ The app works today without any of these. Each one, once deployed, makes a scree
 **Proposed change.**
 - Add the four types to `MOBILE_UPDATE_TYPES`.
 - Build the notice text from `claim.distribution.title`, which `claimPublicSelect` already selects.
+- Add `"pickup_updates"` to `MOBILE_SERVER_FEATURES` (`src/modules/mobile/mobile.service.js`), so the app knows the pickup steps arrive live. The app then stops re-reading its pickups every 10 seconds while it is connected, and keeps the 10-second check only when the connection drops.
 
 **Affected files:**
 - `src/realtime/socket.js`
 - `src/modules/distributions/distributionClaimRelease.controller.js`
+- `src/modules/mobile/mobile.service.js`
 - `test/mobileUpdates.test.js`
 
 **API contract.** No route, request or response changes. The `beneficiary.updated` Socket.IO event now also carries these four types, with the same payload shape (`type`, `notificationId`, `claimId`, `distributionId`, `scheduleId`).
 
 **Security.** None new. The events still go only to the beneficiary's own room, and they carry no names or amounts.
 
-**Tests.** Backend `npm test` on `ef75d45`: 540 pass, 0 fail, 13 skipped. `test/mobileUpdates.test.js` now checks that the four types reach the open app.
+**Tests.**
+- Backend `npm test` on `ef75d45`: 540 pass, 0 fail, 13 skipped. `test/mobileUpdates.test.js` now checks that the four types reach the open app and that the profile lists `pickup_updates`.
+- **Android emulator, ₱1,000 cash pickup, with My Assistance open:**
+  - Without the patch (as deployed), the credit and the handover showed through the app's 10-second check.
+  - With the patch, the credit showed in about 3 seconds and the handover in about 2, with no timed reads while connected.
+  - Both runs ended at ₱0.00 with one "Cash received" notice and one receipt.
 
 **Deploy.** Apply the patch and redeploy the API. No migration and no new variables.
 
 **Rollback.** Revert the commit and redeploy. The app already handles both cases: without the live update it re-reads every 10 seconds while a pickup is under way, and it writes its own notice text.
+
+---
+
+## Combined check
+
+All three backend patches (1, 2 and 5) apply together on `ef75d45`:
+
+| Run | Result |
+|---|---|
+| Backend `npm test` | 541 pass, 0 fail |
+| Mobile integration suite | 11 pass, 1 skipped |
+| Mobile transfer test | Pass |
+
+**Android emulator, transfer:**
+- After the move, the old number's open app was signed out and told why.
+- The new number opened the same record, the same two applications and the same ₱1,000 receipt.
+- The old number, after logging in again, saw "Your record moved to another number", with account help and no "resubmit".
 
 ---
 
@@ -156,3 +181,59 @@ The app works today without any of these. Each one, once deployed, makes a scree
 **Tests.** None yet: this is a design.
 
 **Deploy and rollback.** No migration. Revert to roll back; the app falls back to matching by title.
+
+---
+
+## 5. How each pickup checks the beneficiary, and one API quota per signed-in phone
+
+**Patch:** `mobile-pickup-checks-and-session-quota.patch`. It applies cleanly on `ef75d45`, and Proposal 1 still applies after it.
+
+### 5a. `verificationRequirement` on each pickup
+
+**Problem.** The app should ask for face setup before a pickup that checks the face. It can only tell this for the next schedule (`overview.nextSchedule`). For a second pickup that uses `BIOMETRIC` or `QR_AND_BIOMETRIC`, the app cannot know until that pickup becomes the next one.
+
+**Root cause.** `src/modules/mobile/mobileWallet.service.js` already selects `distribution.verificationRequirement` for each pickup, and uses it to compute `canShowQr`, but does not return it.
+
+**Proposed change.** Add `verificationRequirement: distribution.verificationRequirement` to each item in `wallet.pickups`.
+
+**API contract.** One additive field on each pickup. Older apps ignore it.
+
+**Security.** None new. It is the beneficiary's own event, and the overview already sends the same field for the next schedule.
+
+### 5b. One API quota per signed-in phone
+
+**Problem.** `apiRateLimiter` allows 300 requests per 15 minutes for each key. Staff get a key per user. Beneficiary app sessions use opaque `gya_mobile_` tokens, which `verifyMobileAccessToken` (JWT) does not accept, so every phone falls back to `ip:…`.
+
+At the defense, or in a barangay hall, every phone on the same Wi-Fi shares one address. Together they share 300 requests. In local testing, one phone and the staff fixture calls on one address reached the limit within minutes.
+
+**Root cause.** `apiRateLimitKey` keys only signed staff or mobile JWTs. Opaque mobile session tokens get the address key.
+
+**Proposed change** (`src/middleware/rateLimit.js`):
+- A new async key, `apiRateLimitKeyForRequest`, used by `apiRateLimiter`. When the bearer token has the exact `gya_mobile_` session format, it looks up the session by its HMAC hash (`hashMobileSecret`, the same as `authenticateMobile`).
+- Only an **active** session gets its own key, `mobile-session:<sessionId>`: it exists, is not revoked, is not expired, and has the current `MOBILE_AUTH_MODE`.
+- Anything else keeps the shared `ip:` key. This covers malformed, unknown, revoked and expired tokens, so made-up tokens cannot add quotas.
+- Lookups are cached for 60 seconds (at most 5,000 entries), so a phone costs at most one small indexed query per minute.
+- The existing synchronous `apiRateLimitKey` is unchanged, so its tests and callers stay the same.
+
+**API contract.** No change. Clients still get `429 RATE_LIMIT_EXCEEDED` with `retryAfterSeconds`.
+
+**Security.**
+- The limit per phone stays at `API_RATE_LIMIT_PER_15_MINUTES`.
+- A token is trusted for the key only after the database confirms an active session.
+- Signed-out or revoked sessions return to the address quota within 60 seconds.
+
+### Tests
+
+| Run | Result |
+|---|---|
+| Backend `npm test` on `ef75d45` + patch | 541 pass, 0 fail, 13 skipped |
+| New `test/mobileRateLimit.test.js` | 2 active sessions on one address get separate keys; unknown, revoked, expired, malformed and wrong-mode tokens get none; a session is looked up at most once a minute |
+| Mobile integration `shared-pickup`, against the patched backend | Checks `verificationRequirement === 'QR'` on each pickup |
+
+**The app works with or without this patch.**
+- **Pickup checks:** the app reads the new field when it is there, else the matching next schedule. When neither says, it shows "Staff verify you at the pickup" instead of guessing face or ID.
+- **429s:** after a 429 the app waits the server's `retryAfterSeconds` before any automatic refresh or polling.
+
+**Deploy.** Apply the patch and redeploy the API. No migration and no new variables.
+
+**Rollback.** Revert the commit. Phones return to the shared address quota, and the app falls back to the next schedule.

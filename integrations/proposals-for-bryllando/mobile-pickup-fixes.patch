@@ -19,6 +19,21 @@ index 325672d..5c900e1 100644
        })], skipDuplicates: true });
        const responseBody = releaseResponse(releasedClaim, receipt);
        await saveIdempotencyRecord({
+diff --git a/src/modules/mobile/mobile.service.js b/src/modules/mobile/mobile.service.js
+index b8f29bc..fc983ba 100644
+--- a/src/modules/mobile/mobile.service.js
++++ b/src/modules/mobile/mobile.service.js
+@@ -22,7 +22,9 @@ export function hashMobileSecret(value) {
+ }
+ 
+ // What this server offers the app beyond the basic routes, so older and newer servers both work with one app.
+-export const MOBILE_SERVER_FEATURES = Object.freeze(["notifications", "push_device", "realtime"]);
++// "pickup_updates": the mobile namespace also sends cash authorization, cash handover and pickup moves or cancellations,
++// so an app with a live connection can stop re-reading its pickups on a timer.
++export const MOBILE_SERVER_FEATURES = Object.freeze(["notifications", "push_device", "realtime", "pickup_updates"]);
+ 
+ export function mobileProfile(account) {
+   const person = account.link?.beneficiary ?? account.registration;
 diff --git a/src/realtime/socket.js b/src/realtime/socket.js
 index 629e962..6529632 100644
 --- a/src/realtime/socket.js
@@ -33,10 +48,18 @@ index 629e962..6529632 100644
  
  export const REALTIME_EVENT_NAMES = Object.freeze([
 diff --git a/test/mobileUpdates.test.js b/test/mobileUpdates.test.js
-index 1128f51..ecdcae6 100644
+index 1128f51..31db910 100644
 --- a/test/mobileUpdates.test.js
 +++ b/test/mobileUpdates.test.js
-@@ -54,8 +54,13 @@ test("beneficiaries get only their own updates on the mobile namespace, never st
+@@ -13,6 +13,7 @@ import {
+ } from "../src/realtime/socket.js";
+ import { mobileNotificationMessage } from "../src/modules/mobile/mobileNotifications.service.js";
+ import { notifyBeneficiaries } from "../src/modules/mobile/mobileUpdates.service.js";
++import { MOBILE_SERVER_FEATURES } from "../src/modules/mobile/mobile.service.js";
+ 
+ const beneficiaryA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+ const beneficiaryB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+@@ -54,8 +55,15 @@ test("beneficiaries get only their own updates on the mobile namespace, never st
      assert.equal(publishBeneficiaryEvent(beneficiaryA, { type: "STAFF_SECRET" }), false);
      assert.equal(publishBeneficiaryEvent(null, { type: "CLAIM_VERIFIED" }), false);
      assert.equal(publishBeneficiaryEvent(beneficiaryA, { type: "CLAIM_VERIFIED", claimId: "c1", distributionId: "d1" }), true);
@@ -48,6 +71,8 @@ index 1128f51..ecdcae6 100644
 -    assert.equal(received.a.length, 1);
 +    assert.deepEqual(received.a.map(({ payload }) => payload.data.type),
 +      ["CLAIM_VERIFIED", "CASH_PICKUP_CREDITED", "CASH_PICKUP_COMPLETED", "PICKUP_RESCHEDULED", "PICKUP_CANCELLED"]);
++    // The app learns from the profile that these arrive live, so it stops re-reading its pickups on a timer.
++    assert.ok(MOBILE_SERVER_FEATURES.includes("pickup_updates"));
      assert.deepEqual(received.a[0].event, "beneficiary.updated");
      assert.deepEqual(received.a[0].payload.data, { type: "CLAIM_VERIFIED", notificationId: null, claimId: "c1", distributionId: "d1", scheduleId: null });
      assert.deepEqual([received.b.length, received.pending.length], [0, 0]);
