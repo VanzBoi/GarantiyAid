@@ -14,7 +14,9 @@ test('mobile consent is owned, persistent, revocable, and used by facilitator en
   require(path.join(shared, 'node_modules/dotenv')).config({ path: path.join(shared, '.env'), quiet: true });
   // Uploaded test files go to a temporary folder, not the working directory.
   process.env.UPLOAD_ROOT = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'garantiyaid-test-uploads-'));
-  assert.equal(new URL(process.env.DATABASE_URL).port, '51244', 'Use the isolated migrated test database on port 51244.');
+  const database = new URL(process.env.DATABASE_URL);
+  assert.ok(['127.0.0.1', 'localhost'].includes(database.hostname), 'Use a local test database only.');
+  assert.equal(database.port, process.env.SHARED_TEST_DB_PORT ?? '51244', 'Use the configured isolated test database.');
   process.env.BIOMETRIC_PROCESSOR_MODE = 'SIMULATED';
   process.env.BIOMETRIC_RATE_LIMIT_PER_15_MINUTES = '200';
   process.env.AUTH_RATE_LIMIT_PER_15_MINUTES = '100';

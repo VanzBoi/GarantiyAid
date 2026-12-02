@@ -14,7 +14,9 @@ test('mobile support reaches the scoped staff queue, saves replies and resolutio
   require(path.join(shared, 'node_modules/dotenv')).config({ path: path.join(shared, '.env'), quiet: true });
   // Uploaded test files go to a temporary folder, not the working directory.
   process.env.UPLOAD_ROOT = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'garantiyaid-test-uploads-'));
-  assert.equal(new URL(process.env.DATABASE_URL).port, '51244', 'Use isolated PostgreSQL 51244.');
+  const database = new URL(process.env.DATABASE_URL);
+  assert.ok(['127.0.0.1', 'localhost'].includes(database.hostname), 'Use a local test database only.');
+  assert.equal(database.port, process.env.SHARED_TEST_DB_PORT ?? '51244', 'Use the configured isolated test database.');
   process.env.AUTH_RATE_LIMIT_PER_15_MINUTES = '100'; process.env.CHATBOT_RATE_LIMIT_PER_15_MINUTES = '200';
   const load = file => import(pathToFileURL(path.join(shared, file)).href);
   const [{ default: app }, { default: prisma }, { signAccessToken }] = await Promise.all([load('src/app.js'), load('src/lib/prisma.js'), load('src/modules/auth/auth.service.js')]);

@@ -6,7 +6,7 @@ import { Camera, FileText, IdCard, QrCode, RefreshCw, ScanFace, ShieldCheck } fr
 import { Badge, Button, Card, Notice, Page, ScreenIntro, Txt, flow, go } from '../components';
 import { cropSelfie } from '../image-crop';
 import {
-  ApiRequestError, IS_SHARED_BACKEND, getCurrentBeneficiary, isLinked, submitIdentity, type BeneficiaryDocument,
+  ApiRequestError, IS_SHARED_BACKEND, getCurrentBeneficiary, isLinked, submitIdentity, verifyEnrolledFace, type BeneficiaryDocument,
 } from '../api';
 import { documentTypeForId } from '../id-types';
 import { useDemo } from '../state';
@@ -50,6 +50,8 @@ export function IdentityScreen() {
   const [sending, setSending] = useState(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
+  const [registeringFace, setRegisteringFace] = useState(false);
+  const [faceVerified, setFaceVerified] = useState(false);
   const title = t('Verify your identity', 'I-verify ang imong identity');
   const linked = isLinked(beneficiary);
   const status = beneficiary?.identityStatus ?? 'REQUIRED';
@@ -60,7 +62,8 @@ export function IdentityScreen() {
     void refreshBiometrics();
   }, [accessToken, linked]);
 
-  const ids = usableIdDocuments(documents);
+  const approved = status === 'APPROVED';
+  const ids = usableIdDocuments(documents).filter(item => !approved || item.status.toLowerCase() === 'accepted');
   const selectedId = ids.find((item) => item.id === chosenId) ?? ids[0] ?? null;
   const consent = biometrics?.consent?.status === 'active' ? biometrics.consent : null;
 
@@ -85,12 +88,33 @@ export function IdentityScreen() {
       </Page>
     );
   }
-  if (status === 'APPROVED') {
+  if (approved && !registeringFace) {
+    const enrolled = biometrics?.profile?.status === 'enrolled' && biometrics.profile.processorCompatible;
+    if (selfieOpen) return <SelfieCamera t={t} busy={sending} error={error} onCancel={() => setSelfieOpen(false)} onPhoto={(uri) => {
+      void (async () => {
+        setSending(true);
+        setError('');
+        try {
+          await verifyEnrolledFace(accessToken, { uri, name: 'selfie.jpg', type: 'image/jpeg' });
+          setFaceVerified(true);
+          setSelfieOpen(false);
+          await refreshBiometrics();
+        } catch (cause) { setError(errorText(cause, t)); }
+        finally { setSending(false); }
+      })();
+    }} />;
     return (
       <Page title={title}>
         <ScreenIntro icon={ShieldCheck} tone="green" title={t('Identity approved', 'Naaprobahan ang identity')}
           subtitle={t('Your QR pass is ready whenever you have a published claiming schedule.', 'Andam na ang imong QR pass kung naa kay gipatik nga iskedyul sa pag-claim.')} />
         <Button icon={QrCode} onPress={() => go('qr-pass')}>{t('Open my QR pass', 'Ablihi ang akong QR pass')}</Button>
+        {faceVerified && <Notice tone="success">{t('Live face verified.', 'Naverify ang live nga nawong.')}</Notice>}
+        {biometrics?.mobileFaceCapture && <Button icon={Camera} variant="outline" onPress={() => {
+          setError('');
+          setFaceVerified(false);
+          if (enrolled) setSelfieOpen(true);
+          else setRegisteringFace(true);
+        }}>{enrolled ? t('Verify my face', 'I-verify ang akong nawong') : t('Register my face', 'Irehistro ang akong nawong')}</Button>}
       </Page>
     );
   }
@@ -125,6 +149,8 @@ export function IdentityScreen() {
       const result = await submitIdentity(accessToken, { documentId: selectedId.id, consentId: consent.id, selfie: { uri, name: 'selfie.jpg', type: 'image/jpeg' } });
       setSelfieOpen(false);
       await refreshAccount({ ...beneficiary, identityStatus: result.identityStatus, identityNote: result.identityNote });
+      await refreshBiometrics();
+      setRegisteringFace(false);
     } catch (cause) { setError(errorText(cause, t)); }
     finally { setSending(false); }
   };
@@ -133,8 +159,8 @@ export function IdentityScreen() {
 
   const pngOrJpeg = registration.idPhoto && /\.(jpe?g|png)$/i.test(registration.idPhoto.name);
   return (
-    <Page title={title}>
-      <ScreenIntro icon={ScanFace} tone={status === 'CORRECTION' ? 'amber' : 'primary'} title={title}
+    <Page title={registeringFace ? t('Register my face', 'Irehistro ang akong nawong') : title}>
+      <ScreenIntro icon={ScanFace} tone={status === 'CORRECTION' ? 'amber' : 'primary'} title={registeringFace ? t('Register my face', 'Irehistro ang akong nawong') : title}
         subtitle={t('Your QR pass opens after your barangay office confirms you are the person on your photo ID.', 'Maablihan ang imong QR pass human makumpirma sa barangay office nga ikaw ang tawo sa imong photo ID.')} />
       {status === 'CORRECTION' && beneficiary.identityNote ? (
         <Notice tone="warning">{t('Please try again: ', 'Palihug sulayi pag-usab: ')}{beneficiary.identityNote}</Notice>
@@ -181,7 +207,7 @@ export function IdentityScreen() {
         <Txt variant="small">{t('Your selfie is compared with the photo on your ID to confirm it is you. You can withdraw consent later in Security & Privacy.', 'Ikumpara ang imong selfie sa litrato sa imong ID aron makumpirma nga ikaw kini. Mahimo nimong bawion ang pagtugot unya sa Seguridad ug Privacy.')}</Txt>
         {!consent && biometrics ? (
           <Button variant="outline" loading={biometricsSaving} onPress={() => void giveConsent({
-            consentVersion: biometrics.policy.version, retentionUntil: biometrics.policy.retentionUntil, expectedConsentId: null,
+            consentVersion: biometrics.policy.version, retentionUntil: biometrics.policy.retentionUntil, expectedConsentId: biometrics.consent?.id ?? null,
           }).catch((cause) => setError(errorText(cause, t)))}>{t('I agree', 'Mouyon ko')}</Button>
         ) : null}
       </Card>

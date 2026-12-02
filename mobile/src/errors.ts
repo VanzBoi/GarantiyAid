@@ -13,6 +13,17 @@ export function friendlyError(cause: unknown, t: Translate) {
     return t('We could not reach the GarantiyAid server. Check your internet connection and try again.',
       'Wala makonektar sa GarantiyAid server. Susiha ang imong internet ug sulayi pag-usab.');
   }
+  // The office paused the program or its application dates do not include today (staff backend since ef75d45).
+  if (cause.code === 'PROGRAM_APPLICATIONS_PAUSED') {
+    return t('This program is not taking applications right now. Your earlier applications stay in Programs.',
+      'Dili pa modawat og aplikasyon kini nga programa karon. Ang imong mga naunang aplikasyon anaa gihapon sa Mga programa.');
+  }
+  if (cause.code === 'PROGRAM_APPLICATION_CLOSED' || cause.code === 'PROGRAM_NOT_ACCEPTING_ENROLLMENTS') {
+    return t('Applications for this program are closed.', 'Sirado na ang aplikasyon para niini nga programa.');
+  }
+  if (cause.code === 'PROGRAM_APPLICATION_NOT_STARTED') {
+    return t('Applications for this program have not opened yet.', 'Wala pa magsugod ang aplikasyon para niini nga programa.');
+  }
   const status = cause.status ?? 0;
   if (status === 401) return t('Your session has ended. Please log in again.', 'Natapos na ang imong session. Palihug pag-log in pag-usab.');
   if (status === 403) return t('You cannot do this with your account yet.', 'Dili pa nimo kini mahimo sa imong account.');

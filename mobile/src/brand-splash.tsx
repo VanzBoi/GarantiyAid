@@ -2,12 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, Easing, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
+import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { Logo, Txt, useReducedMotion } from './components';
 import { colors as c, fonts } from './theme';
 
 // Keep the native splash (blue + white shield) until the first frame of the branded screen is ready.
 SplashScreen.preventAutoHideAsync().catch(() => {});
-SplashScreen.setOptions({ duration: 250, fade: true });
+if (Constants.executionEnvironment !== ExecutionEnvironment.StoreClient) {
+  SplashScreen.setOptions({ duration: 250, fade: true });
+}
 
 const MIN_VISIBLE_MS = 1100;
 const FADE_MS = 320;

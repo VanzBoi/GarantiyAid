@@ -87,3 +87,15 @@ test('when the office refuses an application it names each missing document, so 
   assert.doesNotMatch(missing({ missingDocumentTypes: ['BARANGAY_CERTIFICATE', 'OTHER'], missingOtherDocumentNames: ['Certificate of indigency'] }), /Other/i);
   assert.match(missing(undefined), /Send the missing ones, then apply again\./);
 });
+
+test('a paused, closed or not-yet-open program says so plainly instead of "changed at the office" (staff backend ef75d45)', () => {
+  class ApiRequestError extends Error { constructor(code, message, status) { super(message); Object.assign(this, { code, status }); } }
+  const errors = load('errors.ts', { './api': { ApiRequestError } });
+  const text = (code) => errors.friendlyError(new ApiRequestError(code, 'server wording', 409), en);
+  assert.match(text('PROGRAM_APPLICATIONS_PAUSED'), /not taking applications right now/);
+  assert.equal(text('PROGRAM_APPLICATION_CLOSED'), 'Applications for this program are closed.');
+  assert.equal(text('PROGRAM_NOT_ACCEPTING_ENROLLMENTS'), 'Applications for this program are closed.');
+  assert.match(text('PROGRAM_APPLICATION_NOT_STARTED'), /not opened yet/);
+  assert.match(errors.friendlyError(new ApiRequestError('PROGRAM_APPLICATIONS_PAUSED', 'x', 409), bs), /Dili pa modawat/);
+  assert.match(text('ENROLLMENT_CONCURRENT_CHANGE'), /changed at the barangay office/);
+});

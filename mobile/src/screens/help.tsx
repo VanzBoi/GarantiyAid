@@ -49,7 +49,7 @@ export function HelpScreen() {
   const officeChat = IS_SHARED_BACKEND && !!accessToken;
   // The saved conversation, with staff replies, replaces what is shown; answers from records shown only here stay.
   const showOfficeChat = async () => {
-    const chat = await currentOfficeChat().catch(() => null);
+    const chat = await currentOfficeChat(accessToken).catch(() => null);
     if (!chat || !['ACTIVE', 'ESCALATED'].includes(chat.session.status)) {
       setWithStaff(false);
       return;
@@ -72,7 +72,7 @@ export function HelpScreen() {
     if (escalating) return;
     setEscalating(true);
     try {
-      await escalateOfficeChat(language);
+      await escalateOfficeChat(language, accessToken);
       setWithStaff(true);
       setMessages((previous) => [...previous, { id: -id(), role: 'assistant',
         en: 'I sent this conversation to the barangay office staff. Their reply will appear here; you can leave this screen and come back. For your own records, Talk to staff also works.',
@@ -230,7 +230,7 @@ export function HelpScreen() {
     if (!shown || busy.current) return;
     const question: Message = { id: id(), role: 'user', en: en.trim(), bs: bs.trim() };
     setInput('');
-    if (!accessToken || aiOff) {
+    if (!accessToken || (aiOff && !IS_SHARED_BACKEND)) {
       const answer = scriptedAnswer(en, kind);
       // Saved in the language shown, so chat history reads the way the person saw it.
       saveChat?.([{ role: 'user', text: shown }, { role: 'assistant', text: t(answer.en, answer.bs) }]);
@@ -250,17 +250,10 @@ export function HelpScreen() {
       saveChat?.([{ role: 'user', text: shown }, { role: 'assistant', text }]);
       setMessages((previous) => [...previous, { id: id(), role: 'assistant', en: text, bs: text }]);
       if (IS_SHARED_BACKEND) {
-        // The office chatbot gives general guidance only; the person's own schedule and claim come from their records.
-        const detected = detectKind(en, kind);
-        if (detected === 'schedule' || detected === 'status') {
-          const own = scriptedAnswer(en, kind);
-          setMessages((previous) => [...previous, { id: -id(), role: 'assistant',
-            en: `From your records: ${own.en}`, bs: `Gikan sa imong rekord: ${own.bs}` }]);
-        }
         if (escalated) setWithStaff(true);
       }
     } catch (error) {
-      if (isUnavailableOnServer(error) || (error instanceof ApiRequestError && error.code === 'ASSISTANT_UNAVAILABLE')) {
+      if (!IS_SHARED_BACKEND && (isUnavailableOnServer(error) || (error instanceof ApiRequestError && error.code === 'ASSISTANT_UNAVAILABLE'))) {
         setAiOff(true);
         const answer = scriptedAnswer(en, kind);
         setMessages((previous) => [...previous, { id: id(), role: 'assistant', ...answer }]);

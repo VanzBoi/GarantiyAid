@@ -44,7 +44,15 @@ export function RealtimeBridge() {
       if (socket) return;
       // WebSocket only: the polling transport would need cookies and CORS that a phone app does not use.
       socket = io(REALTIME_URL, { transports: ['websocket'], auth: { token: accessToken }, reconnectionDelayMax: 30_000, timeout: 15_000 });
-      socket.on('connect', () => setConnected(true));
+      socket.on('connect', () => {
+        setConnected(true);
+        // Socket.IO can reconnect after the office committed a change while the phone was offline.
+        if (linked) {
+          void refresh.current.refreshWallet();
+          void refresh.current.refreshOverview();
+        }
+        void refresh.current.refreshNotifications();
+      });
       socket.on('disconnect', () => setConnected(false));
       socket.on('connect_error', () => setConnected(false));
       socket.on('beneficiary.updated', (envelope: { data?: BeneficiaryUpdate }) => {

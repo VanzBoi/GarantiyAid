@@ -550,7 +550,8 @@ test('consent UI saves once before continuing, offers a harmless skip, and trans
         if (!(index in slots)) slots[index] = { current: initial }; return slots[index]; } };
     const components = new Proxy({}, { get: (_, key) => key === 'flow' ? step => { navigation = step; } : String(key) });
     const source = loadSource('screens/biometrics.tsx', { react, 'expo-router': { router: { replace: route => { navigation = route; } }, useLocalSearchParams: () => ({}) },
-      '../components': components, '../state': { useDemo: () => state }, '../api': { ApiRequestError }, '../format': { formatDateTime: value => value } });
+      '../components': components, '../state': { useDemo: () => state }, '../api': { ApiRequestError }, '../format': { formatDateTime: value => value },
+      './identity': { IdentityScreen: () => null } });
     const render = () => { cursor = 0; return source.BiometricConsentScreen(); };
     const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node && typeof node === 'object' ? [node, ...nodes(node.children ?? [])] : [];
     const agree = () => nodes(render()).find(node => node.type === 'Button' && node.children[0] === state.t('Agree and save consent', 'Motugot ug tipigi ang pagtugot'));
@@ -1486,7 +1487,8 @@ for (const platform of ['web', 'android']) {
         async arrayBuffer() { if (unreadable) throw new Error('No access'); return bytes; }
       } },
     }, {
-      process: { env: {} }, AbortController, setTimeout, clearTimeout,
+      // The standalone prototype backend: it takes raw file bytes, not multipart.
+      process: { env: { EXPO_PUBLIC_API_URL: 'http://127.0.0.1:3000' } }, AbortController, setTimeout, clearTimeout,
       fetch: async (_url, init) => {
         requests++;
         assert.equal(init.method, 'POST');

@@ -32,7 +32,7 @@ import {
 } from './api';
 import type { DocumentPickerAsset } from 'expo-document-picker';
 import { accountStatus } from './account-state';
-import { clearOfficeChats, clearStoredToken, getStoredToken, loadOfficeChats, saveOfficeChats, storeToken } from './session-storage';
+import { clearStoredToken, getStoredToken, loadOfficeChats, saveOfficeChats, storeToken } from './session-storage';
 
 type Language = 'en' | 'bs';
 export type RegistrationInfo = {
@@ -144,6 +144,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
   const [language, setLanguage] = useState<Language>('en');
   const [phone, setPhone] = useState('');
   const [accessToken, setAccessToken] = useState('');
+  const [sessionExpiresAt, setSessionExpiresAt] = useState<string>();
   const [beneficiary, setBeneficiary] = useState<Beneficiary | null>(null);
   const [overview, setOverview] = useState<BeneficiaryOverview | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
@@ -185,6 +186,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     sessionVersion.current += 1;
     setPhone('');
     setAccessToken('');
+    setSessionExpiresAt(undefined);
     setBeneficiary(null);
     setOverview(null);
     setOverviewLoading(false);
@@ -209,7 +211,8 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     setServerFeatures([]);
     setLinkRequest(undefined);
     setAccountStatusError(false);
-    await Promise.all([clearStoredToken(), clearOfficeChats()]);
+    configureOfficeChatStore({ load: async () => [], save: async () => {} });
+    await clearStoredToken();
   };
   const applyBeneficiary = (beneficiary: Beneficiary) => {
     setServerFeatures(beneficiary.serverFeatures);
@@ -431,6 +434,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
       const beneficiary = await getCurrentBeneficiary(token);
       if (version !== sessionVersion.current) return;
       setAccessToken(token);
+      setSessionExpiresAt(beneficiary.sessionExpiresAt);
       applyBeneficiary(beneficiary);
       setAccountStatusError(false);
       await Promise.all([loadLinkedRecords(token, version, beneficiary),
@@ -471,6 +475,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     await storeToken(token);
     if (version !== sessionVersion.current) return;
     setAccessToken(token);
+    setSessionExpiresAt(beneficiary.sessionExpiresAt);
     setAuthLoading(false);
     setAuthError(false);
     applyBeneficiary(beneficiary);
@@ -479,6 +484,15 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     await Promise.all([loadLinkedRecords(token, version, beneficiary),
       loadLinkRequest(token, version, beneficiary).then((ok) => { if (version === sessionVersion.current && !ok) setAccountStatusError(true); })]);
   };
+  useEffect(() => {
+    const deadline = Date.parse(sessionExpiresAt ?? '');
+    if (!accessToken || !Number.isFinite(deadline)) return;
+    const version = sessionVersion.current;
+    const timer = setTimeout(() => {
+      if (version === sessionVersion.current) void reset();
+    }, Math.max(0, deadline - Date.now()));
+    return () => clearTimeout(timer);
+  }, [accessToken, sessionExpiresAt]);
   const refreshAccount = async (latest: Beneficiary) => {
     const version = renderedSessionVersion;
     if (!accessToken || version !== sessionVersion.current) return;

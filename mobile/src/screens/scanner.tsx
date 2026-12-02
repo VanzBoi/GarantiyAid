@@ -23,7 +23,7 @@ export function classifyScan(data: string): ScanResult {
     const walletNumber = text.slice(WALLET_QR_PREFIX.length).toUpperCase();
     if (/^GA-[0-9A-F]{8}$/.test(walletNumber)) return { kind: 'wallet', walletNumber };
   }
-  if (/^GAI1\.[A-Za-z0-9_-]{20,}$/.test(text)) return { kind: 'claim-pass' };
+  if (/^GAI1\.[A-Za-z0-9_-]{20,}$/.test(text) || /^gya1_[A-Za-z0-9_-]{43}$/.test(text)) return { kind: 'claim-pass' };
   return { kind: 'unknown' };
 }
 

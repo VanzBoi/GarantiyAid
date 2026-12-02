@@ -21,6 +21,8 @@ test('scanner accepts GarantiyAid wallet codes, flags claim passes, and rejects 
   assert.deepEqual({ ...classifyScan('GARANTIYAID-WALLET:GA-1a2b3c4d') }, { kind: 'wallet', walletNumber: 'GA-1A2B3C4D' });
   assert.equal(classifyScan('GARANTIYAID-WALLET:GA-XYZ').kind, 'unknown');
   assert.equal(classifyScan(`GAI1.${'a'.repeat(43)}`).kind, 'claim-pass');
+  assert.equal(classifyScan(`gya1_${'a'.repeat(43)}`).kind, 'claim-pass');
+  assert.equal(classifyScan('gya1_short').kind, 'unknown');
   for (const value of ['https://example.com', '', 'GA-1A2B3C4D']) assert.equal(classifyScan(value).kind, 'unknown');
 });
 

@@ -1,9 +1,9 @@
 import { Platform } from 'react-native';
 import type { DocumentPickerAsset } from 'expo-document-picker';
 
-const configuredUrl = process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, '');
+const configuredUrl = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/+$/, '');
 export const API_URL =
-  configuredUrl ?? (Platform.OS === 'android' ? 'http://10.0.2.2:3000' : 'http://127.0.0.1:3000');
+  configuredUrl || (Platform.OS === 'android' ? 'http://10.0.2.2:4000/api/v1/mobile' : 'http://127.0.0.1:4000/api/v1/mobile');
 export const IS_SHARED_BACKEND = API_URL.endsWith('/api/v1/mobile');
 /** The staff backend's public help chatbot, next to its mobile routes. */
 const CHATBOT_URL = IS_SHARED_BACKEND ? `${API_URL.slice(0, -'/mobile'.length)}/chatbot` : '';
@@ -16,7 +16,7 @@ let serverFeatures = new Set<string>();
 export function setServerFeatures(features: readonly string[] | undefined) {
   serverFeatures = new Set(features ?? []);
 }
-export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime') {
+export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history') {
   return !IS_SHARED_BACKEND || serverFeatures.has(feature);
 }
 
@@ -41,6 +41,8 @@ const SHARED_BACKEND_ROUTES: [method: string, path: RegExp][] = [
   ['GET', /^\/(auth\/)?barangays$/],
   ['POST', /^\/auth\/(register|otp\/request|otp\/verify|logout|password\/login|password\/reset\/request|password\/reset)$/],
   ['PUT', /^\/beneficiaries\/me\/password$/],
+  ['POST', /^\/beneficiaries\/me\/email(\/verify)?$/],
+  ['POST', /^\/beneficiaries\/me\/biometrics\/verification$/],
   ['GET', /^\/beneficiaries\/me(\/(biometrics|document-requirements|documents|notifications|overview|support|wallet))?$/],
   ['PATCH', /^\/beneficiaries\/me$/],
   ['GET', /^\/beneficiaries\/me\/(documents\/[^/]+\/content|support\/[^/]+)$/],
@@ -54,10 +56,13 @@ const SHARED_BACKEND_ROUTES: [method: string, path: RegExp][] = [
   ['POST', /^\/beneficiaries\/me\/wallet(\/simulated-transfers)?$/],
   ['GET', /^\/beneficiaries\/me\/wallet\/recipients\/[^/]+$/],
 ];
-const FEATURE_ROUTES: [feature: 'push_device', method: string, path: RegExp][] = [
+const FEATURE_ROUTES: [feature: 'push_device' | 'chat_history', method: string, path: RegExp][] = [
   ['push_device', 'GET', /^\/beneficiaries\/me\/push-device$/],
   ['push_device', 'PUT', /^\/beneficiaries\/me\/push-device$/],
   ['push_device', 'DELETE', /^\/beneficiaries\/me\/push-device$/],
+  ['chat_history', 'GET', /^\/beneficiaries\/me\/chat\/sessions(\/[^/]+(\/messages)?)?$/],
+  ['chat_history', 'POST', /^\/beneficiaries\/me\/chat\/sessions(\/[^/]+\/(messages|escalate))?$/],
+  ['chat_history', 'DELETE', /^\/beneficiaries\/me\/chat\/sessions$/],
 ];
 
 export function isSharedBackendRoute(method: string, path: string) {
@@ -112,6 +117,7 @@ export type Barangay = {
 };
 
 export type Beneficiary = {
+  sessionExpiresAt?: string;
   id: string;
   firstName: string;
   middleName: string | null;
@@ -153,6 +159,7 @@ export function isLinked(beneficiary: Pick<Beneficiary, 'linkStatus'> | null | u
 export type ProfileUpdate = Pick<Beneficiary, 'firstName' | 'middleName' | 'lastName' | 'address' | 'barangayId'>;
 
 export type BiometricOverview = {
+  mobileFaceCapture?: boolean;
   enrollmentMethod: 'staff_assisted' | 'self_capture';
   processorMode: 'simulated' | 'remote';
   /** True when this server accepts in-app face capture (simulated processor). */
@@ -593,7 +600,9 @@ export async function downloadDocument(accessToken: string, document: Beneficiar
 }
 
 export type DocumentRequirement = { docType: DocumentType; documentName: string | null };
-export type DocumentRequirements = { programs: { id: string; code: string; name: string; status: string; requirements: DocumentRequirement[] }[];
+export type DocumentRequirements = { programs: { id: string; code: string; name: string; status: string;
+  /** Staff backend since ef75d45: false while the program is paused or outside its application dates. */
+  acceptingApplications?: boolean; requirements: DocumentRequirement[] }[];
   pagination: { page: number; pageSize: number; total: number; totalPages: number } };
 export async function getDocumentRequirements(accessToken: string, page = 1) {
   return (await request<{ data: DocumentRequirements }>(`/beneficiaries/me/document-requirements?page=${page}`, {
@@ -656,7 +665,7 @@ export async function requestProgram(accessToken: string, input: { programCode: 
 
 /** Asks the AI assistant. The server adds the person's own records and keeps the AI key private. */
 export async function askAssistant(accessToken: string, messages: { role: 'user' | 'assistant'; text: string }[], language: 'en' | 'bs'): Promise<AssistantReply> {
-  if (IS_SHARED_BACKEND) return askOfficeChatbot(messages.filter((message) => message.role === 'user').at(-1)?.text ?? '', language);
+  if (IS_SHARED_BACKEND) return askOfficeChatbot(messages.filter((message) => message.role === 'user').at(-1)?.text ?? '', language, accessToken);
   return (await request<{ data: { text: string } }>('/beneficiaries/me/assistant/reply', {
     method: 'POST', headers: auth(accessToken), body: JSON.stringify({ messages, language }),
   }, 90_000)).data;
@@ -731,6 +740,14 @@ export async function submitIdentity(accessToken: string, input: { documentId: s
   }, 120_000)).data;
 }
 
+export async function verifyEnrolledFace(accessToken: string, selfie: PhotoFile) {
+  const body = new FormData();
+  appendFile(body, 'faceCapture', selfie);
+  return (await request<{ data: { verifiedAt: string } }>('/beneficiaries/me/biometrics/verification', {
+    method: 'POST', body, headers: auth(accessToken),
+  }, 120_000)).data;
+}
+
 // ───────────── Requests to the barangay office (shared staff backend) ─────────────
 /** SUBMITTED: waiting for review. CORRECTION: staff returned it. COMPLETED: approved and filed. */
 export type IntakeStatus = 'SUBMITTED' | 'CORRECTION' | 'COMPLETED';
@@ -778,7 +795,7 @@ export async function getOpenPrograms(accessToken: string) {
   for (let page = 1; page <= 20; page++) {
     const result = await getDocumentRequirements(accessToken, page);
     for (const program of result.programs) {
-      if (program.status === 'active') programs.push({ id: program.id, code: program.code, name: program.name, requirements: program.requirements });
+      if (program.acceptingApplications ?? program.status === 'active') programs.push({ id: program.id, code: program.code, name: program.name, requirements: program.requirements });
     }
     if (page >= result.pagination.totalPages) break;
   }
@@ -969,7 +986,7 @@ export type AssistantReply = {
   escalated?: boolean;
 };
 export async function getAssistantMessages(accessToken: string) {
-  if (IS_SHARED_BACKEND) return officeChatMessages();
+  if (IS_SHARED_BACKEND) return officeChatMessages(accessToken);
   return (await request<{ data: AssistantMessage[] }>('/beneficiaries/me/assistant/messages', { headers: auth(accessToken) })).data;
 }
 export async function saveAssistantMessages(accessToken: string, messages: { role: 'user' | 'assistant'; text: string }[]) {
@@ -980,7 +997,10 @@ export async function saveAssistantMessages(accessToken: string, messages: { rol
   });
 }
 export async function clearAssistantMessages(accessToken: string) {
-  if (IS_SHARED_BACKEND) return clearOfficeChats();
+  if (IS_SHARED_BACKEND) {
+    if (hasServerFeature('chat_history')) await signedInChatRequest('/sessions', accessToken, { method: 'DELETE' });
+    return clearOfficeChats();
+  }
   await request<null>('/beneficiaries/me/assistant/messages', { method: 'DELETE', headers: auth(accessToken) });
 }
 
@@ -1002,6 +1022,17 @@ export function configureOfficeChatStore(store: OfficeChatStore) {
 const OFFICE_CHATS_KEPT = 10;
 export type OfficeChatSession = { sessionId: string; status: 'ACTIVE' | 'ESCALATED' | 'RESOLVED' | 'ENDED'; isEscalated: boolean };
 type OfficeChatMessage = { messageId: string; senderType: 'USER' | 'BOT' | 'STAFF'; messageText: string; createdAt: string };
+type OwnedOfficeChat = Omit<OfficeChat, 'token'>;
+
+function signedInChatRequest<T>(path: string, accessToken: string, init?: RequestInit) {
+  return request<{ data: T } | null>(`/beneficiaries/me/chat${path}`, {
+    ...init, headers: auth(accessToken),
+  }, 30_000).then(reply => reply?.data as T);
+}
+
+const useOwnedChat = (accessToken: string) => Boolean(accessToken) && hasServerFeature('chat_history');
+const ownedChatList = async (accessToken: string) =>
+  (await signedInChatRequest<{ sessions: OwnedOfficeChat[] }>('/sessions', accessToken)).sessions;
 
 async function chatbotRequest<T>(path: string, chat: OfficeChat | null, init?: RequestInit): Promise<T> {
   const controller = new AbortController();
@@ -1029,7 +1060,12 @@ const chatLanguage = (language: 'en' | 'bs') => (language === 'bs' ? 'ceb' : 'en
 // A conversation that ended, was resolved, expired or was removed takes no new messages; a new one is opened.
 const CLOSED_CHAT_CODES = new Set(['CHATBOT_SESSION_EXPIRED', 'CHATBOT_SESSION_ENDED', 'CHATBOT_SESSION_RESOLVED', 'CHATBOT_SESSION_NOT_FOUND']);
 
-async function openOfficeChat(language: 'en' | 'bs') {
+async function openOfficeChat(language: 'en' | 'bs', accessToken: string) {
+  if (useOwnedChat(accessToken)) {
+    return (await signedInChatRequest<{ session: OwnedOfficeChat }>('/sessions', accessToken, {
+      method: 'POST', body: JSON.stringify({ language: chatLanguage(language) }),
+    })).session;
+  }
   const created = await chatbotRequest<{ session: { sessionId: string; startedAt: string }; sessionToken: string }>('/sessions', null, {
     method: 'POST', body: JSON.stringify({ language: chatLanguage(language) }),
   });
@@ -1039,46 +1075,54 @@ async function openOfficeChat(language: 'en' | 'bs') {
   return chat;
 }
 
-async function askOfficeChatbot(question: string, language: 'en' | 'bs'): Promise<AssistantReply> {
+function officeChatRequest<T>(path: string, chat: OfficeChat | OwnedOfficeChat, accessToken: string, init?: RequestInit) {
+  return 'token' in chat ? chatbotRequest<T>(path, chat, init) : signedInChatRequest<T>(path, accessToken, init);
+}
+
+async function activeOfficeChat(accessToken: string) {
+  return (useOwnedChat(accessToken) ? await ownedChatList(accessToken) : await officeChatStore.load()).at(-1);
+}
+
+async function askOfficeChatbot(question: string, language: 'en' | 'bs', accessToken: string): Promise<AssistantReply> {
   const text = question.trim();
   if (!text) throw new ApiRequestError('VALIDATION_ERROR', 'Type a question first.', 400);
-  let chat = (await officeChatStore.load()).at(-1) ?? await openOfficeChat(language);
+  let chat = await activeOfficeChat(accessToken) ?? await openOfficeChat(language, accessToken);
   for (let attempt = 0; ; attempt++) {
     try {
-      const turn = await chatbotRequest<{ botMessage: OfficeChatMessage; session: OfficeChatSession }>(
-        `/sessions/${encodeURIComponent(chat.sessionId)}/messages`, chat, { method: 'POST', body: JSON.stringify({ messageText: text.slice(0, 1000) }) },
+      const turn = await officeChatRequest<{ botMessage: OfficeChatMessage; session: OfficeChatSession }>(
+        `/sessions/${encodeURIComponent(chat.sessionId)}/messages`, chat, accessToken, { method: 'POST', body: JSON.stringify({ messageText: text.slice(0, 1000) }) },
       );
       return { text: turn.botMessage.messageText, escalated: turn.session.isEscalated };
     } catch (error) {
       if (attempt > 0 || !(error instanceof ApiRequestError) || !CLOSED_CHAT_CODES.has(error.code)) throw error;
-      chat = await openOfficeChat(language);
+      chat = await openOfficeChat(language, accessToken);
     }
   }
 }
 
 /** Hands the current conversation to staff; they reply from the web app and the reply shows in the chat. */
-export async function escalateOfficeChat(language: 'en' | 'bs') {
-  const chat = (await officeChatStore.load()).at(-1) ?? await openOfficeChat(language);
+export async function escalateOfficeChat(language: 'en' | 'bs', accessToken = '') {
+  const chat = await activeOfficeChat(accessToken) ?? await openOfficeChat(language, accessToken);
   try {
-    const result = await chatbotRequest<{ session: OfficeChatSession }>(`/sessions/${encodeURIComponent(chat.sessionId)}/escalate`, chat, {
+    const result = await officeChatRequest<{ session: OfficeChatSession }>(`/sessions/${encodeURIComponent(chat.sessionId)}/escalate`, chat, accessToken, {
       method: 'POST', body: JSON.stringify({ reason: 'HUMAN_REQUESTED' }),
     });
     return result.session;
   } catch (error) {
     // The chatbot already handed it over by itself (for a question it could not answer).
     if (!(error instanceof ApiRequestError) || error.code !== 'CHATBOT_ALREADY_ESCALATED') throw error;
-    return (await chatbotRequest<{ session: OfficeChatSession }>(`/sessions/${encodeURIComponent(chat.sessionId)}`, chat)).session;
+    return (await officeChatRequest<{ session: OfficeChatSession }>(`/sessions/${encodeURIComponent(chat.sessionId)}`, chat, accessToken)).session;
   }
 }
 
 /** The current conversation and its messages, including staff replies. */
-export async function currentOfficeChat() {
-  const chat = (await officeChatStore.load()).at(-1);
+export async function currentOfficeChat(accessToken = '') {
+  const chat = await activeOfficeChat(accessToken);
   if (!chat) return null;
   try {
     const [session, messages] = await Promise.all([
-      chatbotRequest<{ session: OfficeChatSession }>(`/sessions/${encodeURIComponent(chat.sessionId)}`, chat),
-      chatMessages(chat),
+      officeChatRequest<{ session: OfficeChatSession }>(`/sessions/${encodeURIComponent(chat.sessionId)}`, chat, accessToken),
+      chatMessages(chat, accessToken),
     ]);
     return { session: session.session, messages };
   } catch (error) {
@@ -1087,11 +1131,11 @@ export async function currentOfficeChat() {
   }
 }
 
-async function chatMessages(chat: OfficeChat): Promise<AssistantMessage[]> {
+async function chatMessages(chat: OfficeChat | OwnedOfficeChat, accessToken: string): Promise<AssistantMessage[]> {
   const messages: AssistantMessage[] = [];
   for (let page = 1; page <= 10; page++) {
-    const result = await chatbotRequest<{ messages: OfficeChatMessage[]; pagination: { totalPages: number } }>(
-      `/sessions/${encodeURIComponent(chat.sessionId)}/messages?page=${page}&pageSize=50`, chat,
+    const result = await officeChatRequest<{ messages: OfficeChatMessage[]; pagination: { totalPages: number } }>(
+      `/sessions/${encodeURIComponent(chat.sessionId)}/messages?page=${page}&pageSize=50`, chat, accessToken,
     );
     messages.push(...result.messages.map((message) => ({
       id: message.messageId, text: message.messageText, createdAt: message.createdAt,
@@ -1102,13 +1146,13 @@ async function chatMessages(chat: OfficeChat): Promise<AssistantMessage[]> {
   return messages;
 }
 
-async function officeChatMessages() {
+async function officeChatMessages(accessToken: string) {
   const chats = await officeChatStore.load();
   const kept: OfficeChat[] = [];
   const messages: AssistantMessage[] = [];
   for (const chat of chats) {
     try {
-      messages.push(...await chatMessages(chat));
+      messages.push(...await chatMessages(chat, accessToken));
       kept.push(chat);
     } catch (error) {
       // The office deletes conversations after its retention period; they are forgotten here too.
@@ -1117,6 +1161,9 @@ async function officeChatMessages() {
     }
   }
   if (kept.length !== chats.length) await officeChatStore.save(kept);
+  if (useOwnedChat(accessToken)) {
+    for (const chat of await ownedChatList(accessToken)) messages.push(...await chatMessages(chat, accessToken));
+  }
   // Conversations are kept oldest first and each lists its messages in order.
   return messages;
 }

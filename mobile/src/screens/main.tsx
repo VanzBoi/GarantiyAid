@@ -628,7 +628,8 @@ export function ProfileScreen() {
       <Card style={{ gap: 0, paddingVertical: 4 }}>
         <MenuRow title={t('Name and address', 'Ngalan ug adres')} subtitle={beneficiary?.address ?? undefined} icon={UserRound} onPress={() => go('edit-profile')}
           last={IS_SHARED_BACKEND} />
-        {!IS_SHARED_BACKEND && <MenuRow title={t('Email address', 'Email address')} subtitle={beneficiary?.email ?? t('Add and verify', 'Idugang ug i-verify')} icon={Mail} tone="accent" onPress={() => router.push('/account/email')} last />}
+        {/* The team backend sends `email` only once it supports email verification; until then the row is hidden. */}
+        {(!IS_SHARED_BACKEND || beneficiary?.email !== undefined) && <MenuRow title={t('Email address', 'Email address')} subtitle={beneficiary?.email ?? t('Add and verify', 'Idugang ug i-verify')} icon={Mail} tone="accent" onPress={() => router.push('/account/email')} last />}
       </Card>
 
       <SectionHeader title={t('Account security', 'Seguridad sa account')} />

@@ -30,7 +30,8 @@ async function linkPhone({ t, base, api, token, contactNumber, person }) {
   const { beneficiaryId } = await prisma.beneficiary.create({ data: { barangayId: person.barangayId, firstName: person.firstName,
     lastName: person.lastName, address: person.address, birthDate: new Date(person.birthDate), sex: 'FEMALE' } });
 
-  const mode = { processor: env.biometricProcessorMode, url: env.biometricServiceUrl };
+  const mode = { processor: env.biometricProcessorMode, engine: env.biometricRemoteEngine, url: env.biometricServiceUrl };
+  env.biometricRemoteEngine = 'DEEPFACE';
   env.biometricProcessorMode = 'REMOTE'; env.biometricServiceUrl = 'https://face-fixture.invalid';
   const transport = globalThis.fetch;
   const face = t.mock.method(globalThis, 'fetch', async (url, options) => url === 'https://face-fixture.invalid/represent'
@@ -51,7 +52,7 @@ async function linkPhone({ t, base, api, token, contactNumber, person }) {
       beneficiaryId, confirmedIdentity: true, note: 'Compared the synthetic fixture record.' });
   } finally {
     face.mock.restore();
-    env.biometricProcessorMode = mode.processor; env.biometricServiceUrl = mode.url;
+    env.biometricProcessorMode = mode.processor; env.biometricRemoteEngine = mode.engine; env.biometricServiceUrl = mode.url;
   }
   assert.equal((await api.getOfficeLink(token)).status, 'linked');
   return beneficiaryId;

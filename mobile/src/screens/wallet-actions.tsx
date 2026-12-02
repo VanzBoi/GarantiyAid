@@ -118,13 +118,18 @@ export function WalletActionScreen() {
 }
 
 function CreditFromClaims({ title }: { title: string }) {
-  const { wallet, t } = useDemo();
+  const { wallet, biometrics, t } = useDemo();
+  // Only servers with in-app face capture require a live face check before a wallet credit.
+  const faceFirst = !!biometrics?.mobileFaceCapture;
   const credits = (wallet?.transactions ?? []).filter((entry) => entry.type === 'benefit_credit');
   return (
     <Page title={title}>
       <ScreenIntro icon={CirclePlus} tone="green" size={60} title={t('Credit comes after verification', 'Ang credit moabot human sa verification')} />
       <Notice>
-        {t(
+        {faceFirst ? t(
+          'Complete a live face check and show your QR claim pass to staff. Once staff post the credit, it appears here and in your wallet history.',
+          'Kompletoha ang live face check ug ipakita ang imong QR claim pass sa staff. Makita dinhi ug sa kasaysayan sa wallet ang credit human kini ma-post sa staff.',
+        ) : t(
           'Your simulated wallet is credited by the barangay office when staff verify your claim at a distribution that pays into the wallet. Show your QR claim pass; the credit appears here and in your history once they verify it.',
           'Ang imong simulated wallet ma-credit sa barangay office inig verify sa staff sa imong claim sa distribution nga mobayad sa wallet. Ipakita ang imong QR claim pass; makita dinhi ug sa kasaysayan ang credit human nila kini ma-verify.',
         )}
@@ -134,6 +139,7 @@ function CreditFromClaims({ title }: { title: string }) {
         <KeyValue label={t('Balance', 'Balanse')} value={peso(wallet?.wallet?.balance ?? 0)} />
       </Card>
       <SimulationBanner t={t} />
+      {faceFirst && <Button variant="outline" onPress={() => router.push('/identity')}>{t('Open face verification', 'Ablihi ang face verification')}</Button>}
       <Button icon={QrCode} onPress={() => router.push({ pathname: '/[page]', params: { page: 'qr-pass' } })}>{t('Open my QR claim pass', 'Ablihi akong QR claim pass')}</Button>
     </Page>
   );

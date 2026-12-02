@@ -24,6 +24,7 @@ import { ApiRequestError, IS_SHARED_BACKEND, isLinked, type BiometricOverview } 
 import { useDemo } from '../state';
 import { formatDateTime } from '../format';
 import type { Translate } from '../format';
+import { IdentityScreen } from './identity';
 
 
 function enrollmentLabel(data: BiometricOverview, t: Translate) {
@@ -95,8 +96,9 @@ export function BiometricSummary() {
       <Notice tone="error">{t('Face verification status could not be loaded.', 'Wala makuha ang kahimtang sa face verification.')}</Notice>
       <Button variant="outline" onPress={() => void refreshBiometrics()}>{t('Try again', 'Sulayi pag-usab')}</Button>
     </> : null}
-    <Txt variant="small">{data?.selfCapture ? t('Review consent, then follow the automatic camera guidance.', 'Basaha ang pagtugot, dayon sunda ang automatic nga giya sa camera.') : t('Review consent here. Your barangay facilitator captures your face in person.', 'Basaha dinhi ang pagtugot. Ang barangay facilitator mokuha sa imong nawong sa personal.')}</Txt>
-    <Button variant="ghost" onPress={() => flow('capture')}>{t('View face verification', 'Tan-awa ang face verification')}</Button>
+    <Txt variant="small">{data?.mobileFaceCapture ? t('Use your photo ID and a live selfie to register your face.', 'Gamita ang imong photo ID ug live selfie aron marehistro ang imong nawong.')
+      : data?.selfCapture ? t('Review consent, then follow the automatic camera guidance.', 'Basaha ang pagtugot, dayon sunda ang automatic nga giya sa camera.') : t('Review consent here. Your barangay facilitator captures your face in person.', 'Basaha dinhi ang pagtugot. Ang barangay facilitator mokuha sa imong nawong sa personal.')}</Txt>
+    <Button variant="ghost" onPress={() => data?.mobileFaceCapture ? router.push('/identity') : flow('capture')}>{t('View face verification', 'Tan-awa ang face verification')}</Button>
   </Card>;
 }
 
@@ -196,13 +198,14 @@ export function BiometricConsentScreen() {
   </Page>;
 }
 
-/** Capture / liveness / verify-identity status. The app never captures a face; it shows the saved staff result. */
+/** Shared InsightFace capture uses the same identity screen as the Profile entry point. */
 export function BiometricEnrollmentScreen() {
   const { biometrics: data, biometricsLoading, biometricsError, refreshBiometrics, t } = useDemo();
   useEffect(() => { void refreshBiometrics(); }, []);
   const verified = isVerified(data);
   const captured = data?.profile?.status === 'enrolled';
   const blocked = data?.profile && ['duplicate_blocked', 'revoked', 'expired'].includes(data.profile.status);
+  if (data?.mobileFaceCapture) return <IdentityScreen />;
   return <Page title={t('Face verification', 'Pag-verify sa nawong')}>
     <FaceGuide tone={verified ? 'green' : captured ? 'amber' : 'primary'} />
     <Txt variant="small" style={{ textAlign: 'center' }}>

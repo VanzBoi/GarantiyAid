@@ -6,9 +6,9 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 // Minimal hook runner: re-renders the component and runs effects whose dependencies changed.
-function mount(props, { reducedMotion = false, animationFinishes = true } = {}) {
+function mount(props, { reducedMotion = false, animationFinishes = true, expoGo = false } = {}) {
   const slots = [], effects = [], timers = [];
-  let cursor = 0, now = 0, hidden = 0, nativeHidden = 0, rendering = false, pending = false;
+  let cursor = 0, now = 0, hidden = 0, nativeHidden = 0, nativeOptions = 0, rendering = false, pending = false;
   const rerender = () => { if (rendering) { pending = true; return; } render(); };
   const react = {
     createElement: (type, p, ...children) => ({ type, props: p, children }),
@@ -45,7 +45,8 @@ function mount(props, { reducedMotion = false, animationFinishes = true } = {}) 
         Animated: { View: 'Animated.View', Value: function () { return animated(); }, timing, sequence: () => ({ start: () => {} }) },
       },
       'expo-status-bar': { StatusBar: 'StatusBar' },
-      'expo-splash-screen': { preventAutoHideAsync: async () => true, setOptions: () => {}, hide: () => { nativeHidden++; } },
+      'expo-constants': { __esModule: true, default: { executionEnvironment: expoGo ? 'storeClient' : 'standalone' }, ExecutionEnvironment: { StoreClient: 'storeClient' } },
+      'expo-splash-screen': { preventAutoHideAsync: async () => true, setOptions: () => { nativeOptions++; }, hide: () => { nativeHidden++; } },
       './components': { Logo: 'Logo', Txt: 'Txt', useReducedMotion: () => reducedMotion },
       './theme': { colors: {}, fonts: {} },
     };
@@ -84,8 +85,15 @@ function mount(props, { reducedMotion = false, animationFinishes = true } = {}) 
     },
     get hidden() { return hidden; },
     get nativeHidden() { return nativeHidden; },
+    get nativeOptions() { return nativeOptions; },
   };
 }
+
+test('Expo Go skips native splash animation configuration', () => {
+  const props = { fontsReady: true, appReady: true };
+  assert.equal(mount(props, { expoGo: true }).nativeOptions, 0);
+  assert.equal(mount(props).nativeOptions, 1);
+});
 
 test('the splash stays at least briefly, then hides once the app is ready', () => {
   const splash = mount({ fontsReady: false, appReady: false });
