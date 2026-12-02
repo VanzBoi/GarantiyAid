@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   ApiRequestError,
   getBeneficiaryOverview,
@@ -143,6 +143,9 @@ type DemoState = {
 const Context = createContext<DemoState | null>(null);
 export function DemoProvider({ children }: { children: React.ReactNode }) {
   const [language, setLanguage] = useState<Language>('en');
+  // One translate function per language: screens list it in hook dependencies, so a new one on every render would
+  // rerun their loads in a loop.
+  const t = useCallback((en: string, bs: string) => (language === 'en' ? en : bs), [language]);
   const [phone, setPhone] = useState('');
   const [accessToken, setAccessToken] = useState('');
   const [sessionExpiresAt, setSessionExpiresAt] = useState<string>();
@@ -609,7 +612,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
         refreshNotifications: () => loadNotifications(accessToken, renderedSessionVersion),
         markRead,
         reset: async () => { if (renderedSessionVersion === sessionVersion.current) await reset(); },
-        t: (en, bs) => (language === 'en' ? en : bs),
+        t,
       }}
     >
       {children}

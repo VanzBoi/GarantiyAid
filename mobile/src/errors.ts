@@ -9,7 +9,11 @@ type Translate = (en: string, bs: string) => string;
  */
 export function friendlyError(cause: unknown, t: Translate) {
   if (!(cause instanceof ApiRequestError)) return t('Something went wrong. Please try again.', 'Naay sayop. Palihug sulayi pag-usab.');
-  if (cause.code === 'NETWORK_ERROR' || cause.code === 'TIMEOUT') {
+  if (cause.code === 'TIMEOUT') {
+    return t('The GarantiyAid server took too long to answer. Wait a minute, then try again.',
+      'Dugay kaayo motubag ang GarantiyAid server. Paghulat og usa ka minuto, unya sulayi pag-usab.');
+  }
+  if (cause.code === 'NETWORK_ERROR') {
     return t('We could not reach the GarantiyAid server. Check your internet connection and try again.',
       'Wala makonektar sa GarantiyAid server. Susiha ang imong internet ug sulayi pag-usab.');
   }

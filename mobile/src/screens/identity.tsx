@@ -27,6 +27,7 @@ function errorText(cause: unknown, t: Translate) {
   if (!(cause instanceof ApiRequestError)) return t('Something went wrong. Try again.', 'Naay sayop. Sulayi pag-usab.');
   switch (cause.code) {
     case 'NETWORK_ERROR': return t('No connection. Check your internet and try again.', 'Walay koneksyon. Susiha ang internet ug sulayi pag-usab.');
+    case 'TIMEOUT': return t('The face check took too long. Wait a minute, then take the selfie again.', 'Dugay kaayo ang pagsusi sa nawong. Paghulat og usa ka minuto, unya kuhai pag-usab og selfie.');
     case 'CONSENT_REQUIRED': return t('Give your consent first, then take the selfie.', 'Hatagi una og consent, unya kuhai og selfie.');
     case 'ID_REQUIRED': case 'ID_IMAGE_REQUIRED': return t('Use a photo of the front of your ID (JPEG or PNG).', 'Gamita ang litrato sa atubangan sa imong ID (JPEG o PNG).');
     case 'SELFIE_REQUIRED': return t('Take a selfie first.', 'Kuhai una og selfie.');

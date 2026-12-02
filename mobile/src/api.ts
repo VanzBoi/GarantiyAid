@@ -95,6 +95,10 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 10_000):
   if (IS_SHARED_BACKEND && !isSharedBackendRoute(init?.method ?? 'GET', path)) {
     throw new ApiRequestError('NOT_FOUND', 'This feature is not available on the barangay office system yet.', 404);
   }
+  // While the server's request quota is used up it refuses uploads unread; do not send the photo again until then.
+  if (typeof FormData !== 'undefined' && init?.body instanceof FormData && rateLimitWait() > 0) {
+    throw new ApiRequestError('RATE_LIMIT_EXCEEDED', 'Too many requests.', 429, undefined, { retryAfterSeconds: Math.ceil(rateLimitWait() / 1000) });
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -127,6 +131,20 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 10_000):
     return body as T;
   } catch (error) {
     if (error instanceof ApiRequestError) throw error;
+    if (controller.signal.aborted) throw new ApiRequestError('TIMEOUT', 'The server took too long to answer. Try again.');
+    // A server that refuses an upload (for example over its request quota) answers before the photo has been sent
+    // and closes the connection, which the phone reports as a lost connection. Ask once what the server says.
+    const multipart = typeof FormData !== 'undefined' && init?.body instanceof FormData;
+    const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
+    if (multipart && authorization) {
+      const refused = await fetch(`${API_URL}/beneficiaries/me`, { headers: { Authorization: authorization } }).catch(() => null);
+      if (refused?.status === 429) {
+        const body = await refused.json().catch(() => null);
+        const seconds = Number(body?.error?.retryAfterSeconds) || 60;
+        rateLimitedUntil = Date.now() + Math.min(seconds, 15 * 60) * 1000;
+        throw new ApiRequestError('RATE_LIMIT_EXCEEDED', 'Too many requests.', 429, undefined, { retryAfterSeconds: Math.min(seconds, 15 * 60) });
+      }
+    }
     throw new ApiRequestError(
       'NETWORK_ERROR',
       'Cannot reach the GarantiyAid server. Check your internet connection and try again.',

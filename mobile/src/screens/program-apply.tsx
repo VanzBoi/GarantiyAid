@@ -81,7 +81,10 @@ export function ProgramApplyScreen({ asTab = false }: { asTab?: boolean } = {}) 
   const [notice, setNotice] = useState('');
   const active = useRef(true);
   const linked = isLinked(beneficiary) && canUseRecord(status);
+  const translate = useRef(t);
+  translate.current = t;
 
+  // Reads the programs once per sign-in (and on pull to refresh), never on every render.
   const load = useCallback(async () => {
     if (!accessToken) return;
     setLoadError('');
@@ -89,9 +92,9 @@ export function ProgramApplyScreen({ asTab = false }: { asTab?: boolean } = {}) 
       const open = await getOpenPrograms(accessToken);
       if (active.current) setPrograms(open);
     } catch (cause) {
-      if (active.current) setLoadError(errorText(cause, t));
+      if (active.current) setLoadError(errorText(cause, translate.current));
     }
-  }, [accessToken, t]);
+  }, [accessToken]);
   useEffect(() => {
     active.current = true;
     void load();
