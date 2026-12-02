@@ -1,7 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { AppState, Pressable, Share, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { Banknote, CalendarDays, ChevronRight, CircleCheck, Clock3, Hash, MapPin, Package, QrCode, ReceiptText, Share2 } from 'lucide-react-native';
+import { Banknote, CalendarDays, ChevronRight, CircleCheck, Clock3, Hash, MapPin, Package, QrCode, ReceiptText, ScanFace, Share2, ShieldCheck } from 'lucide-react-native';
 import {
   Badge,
   Button,
@@ -34,6 +34,7 @@ import {
 } from '../assistance';
 import { useAccountStatus, useDemo } from '../state';
 import { canUseQrPass } from '../account-state';
+import { faceProfileSaved, faceSetupGuide, pickupVerification } from '../status-guide';
 import { formatDate, formatDateTime, formatQueueNumber, formatTimeSlot } from '../format';
 import { colors as c } from '../theme';
 
@@ -102,6 +103,12 @@ export function PickupCard({ pickup, t, detailed = false }: { pickup: PickupAssi
   const account = useAccountStatus();
   const qrReady = canUseQrPass(account);
   const identity = account.kind === 'linked' ? account.identity : null;
+  const { overview, biometrics } = useDemo();
+  // How staff check this pickup; face setup comes up only for a pickup that checks the face and is not verified yet.
+  const method = pickupVerification(pickup, overview, t);
+  const faceStep = method.checksFace && pickup.status === 'scheduled';
+  const faceReady = faceProfileSaved(biometrics);
+  const face = faceStep && !faceReady ? faceSetupGuide(biometrics, t, true) : null;
   const header = (
     <View style={[styles.row, { alignItems: 'flex-start', gap: 12 }]}>
       <IconCircle icon={cash ? Banknote : Package} tone={cash ? 'green' : 'amber'} size={44} square />
@@ -130,6 +137,16 @@ export function PickupCard({ pickup, t, detailed = false }: { pickup: PickupAssi
       <DetailRow icon={CalendarDays} label={t('Date', 'Petsa')} value={formatDate(pickupDate(pickup.slotStart))} />
       <DetailRow icon={Clock3} label={t('Time', 'Oras')} value={formatTimeSlot(pickup.slotStart, pickup.slotEnd)} />
       <DetailRow icon={Hash} label={t('Queue number', 'Numero sa pila')} value={formatQueueNumber(pickup.queueNumber)} />
+      <DetailRow icon={ShieldCheck} label={t('Verification', 'Paagi sa pagsusi')} value={method.label} />
+      {faceStep && faceReady ? (
+        <Notice tone="success">{t('Face setup complete. Go to your scheduled pickup.', 'Kompleto na ang face setup. Adto sa imong naka-iskedyul nga pickup.')}</Notice>
+      ) : null}
+      {face ? (
+        <>
+          <Notice tone="warning">{t('This pickup checks your face.', 'Kini nga pickup mosusi sa imong nawong.')} {face.status}. {face.next}</Notice>
+          <Button variant="outline" icon={ScanFace} onPress={() => router.push({ pathname: '/flow/[step]', params: { step: 'capture' } })}>{t('Face setup for pickup', 'Face setup para sa pickup')}</Button>
+        </>
+      ) : null}
       {detailed && <Notice tone={pickup.status === 'under_review' ? 'warning' : 'info'}>{stateHelp(pickup, t)}</Notice>}
       {pickup.canShowQr && qrReady && (
         <Button icon={QrCode} onPress={() => openPickupQr(pickup)}>{t('Show Claim QR', 'Ipakita ang Claim QR')}</Button>

@@ -182,8 +182,11 @@ export function IdentityScreen() {
         <ScreenIntro icon={ScanFace} tone="primary" title={t('Register my face', 'Irehistro ang akong nawong')}
           subtitle={t('Your QR pass opens after your barangay office confirms you are the person on your photo ID.', 'Maablihan ang imong QR pass human makumpirma sa barangay office nga ikaw ang tawo sa imong photo ID.')} />
       ) : (
-        <StatusCard guide={identityGuide(status, t)} t={t} extra={status === 'CORRECTION' && beneficiary.identityNote
-          ? <Notice tone="warning">{t('Reason: ', 'Rason: ')}{beneficiary.identityNote}</Notice> : null} />
+        <StatusCard guide={identityGuide(status, t)} t={t} extra={status === 'CORRECTION' ? <>
+          {beneficiary.identityNote ? <Notice tone="warning">{t('Staff reason: ', 'Rason sa staff: ')}{beneficiary.identityNote}</Notice> : null}
+          <Notice>{t('Resubmit: a clear photo of the front of your photo ID and a new live selfie, in good light, without a mask, cap or sunglasses.',
+            'I-resubmit: klaro nga litrato sa atubangan sa imong photo ID ug bag-ong live selfie, sa hayag nga lugar, walay mask, kalo o sunglasses.')}</Notice>
+        </> : null} />
       )}
 
       {/* 1. Photo ID */}

@@ -82,7 +82,10 @@ function enrollmentSteps(data: BiometricOverview | null, t: Translate): Timeline
 export function BiometricSummary() {
   const { biometrics: data, biometricsLoading, biometricsError, refreshBiometrics, beneficiary, overview, wallet, t } = useDemo();
   const verified = isVerified(data);
-  const guide = !data?.selfCapture && !data?.mobileFaceCapture ? faceSetupGuide(data, t) : null;
+  const required = pickupNeedsFace(overview, wallet);
+  const guide = !data?.selfCapture && !data?.mobileFaceCapture ? faceSetupGuide(data, t, required) : null;
+  // Instructions only when a pickup checks the face or staff asked; otherwise the card just says where it stands.
+  const showInstructions = !guide || guide.tone !== 'neutral';
   // The office system keeps face records for linked accounts only; before the link there is no status to read.
   const waitingForLink = IS_SHARED_BACKEND && !isLinked(beneficiary);
   return <Card>
@@ -100,11 +103,11 @@ export function BiometricSummary() {
       <Notice tone="error">{t('Face verification status could not be loaded.', 'Wala makuha ang kahimtang sa face verification.')}</Notice>
       <Button variant="outline" onPress={() => void refreshBiometrics()}>{t('Try again', 'Sulayi pag-usab')}</Button>
     </> : null}
-    {!waitingForLink && guide && !verified && pickupNeedsFace(overview, wallet) ? <Notice tone="warning">{t('Your assigned pickup checks your face.', 'Ang imong gi-assign nga pickup mosusi sa imong nawong.')}</Notice> : null}
+    {!waitingForLink && guide && !verified && required ? <Notice tone="warning">{t('Your assigned pickup checks your face.', 'Ang imong gi-assign nga pickup mosusi sa imong nawong.')}</Notice> : null}
     <Txt variant="small">{data?.mobileFaceCapture ? t('Use your photo ID and a live selfie to register your face.', 'Gamita ang imong photo ID ug live selfie aron marehistro ang imong nawong.')
       : guide && !waitingForLink ? `${t('Next step', 'Sunod nga lakang')}: ${guide.yourTurn ? t('you', 'ikaw') : guide.actor}. ${guide.next}`
       : data?.selfCapture ? t('Review consent, then follow the automatic camera guidance.', 'Basaha ang pagtugot, dayon sunda ang automatic nga giya sa camera.') : t('Review consent here. Your barangay facilitator captures your face in person.', 'Basaha dinhi ang pagtugot. Ang barangay facilitator mokuha sa imong nawong sa personal.')}</Txt>
-    <Button variant="ghost" onPress={() => data?.mobileFaceCapture ? router.push('/identity') : flow('capture')}>{t('Open face setup', 'Ablihi ang face setup')}</Button>
+    {showInstructions || waitingForLink ? <Button variant="ghost" onPress={() => data?.mobileFaceCapture ? router.push('/identity') : flow('capture')}>{t('Open face setup', 'Ablihi ang face setup')}</Button> : null}
   </Card>;
 }
 
@@ -121,10 +124,7 @@ function SavedStatus({ refresh = true }: { refresh?: boolean } = {}) {
           </Row>
           <DetailRow label={t('Consent', 'Pagtugot')} value={data.consent?.status === 'active' ? t('Given', 'Gihatag')
             : data.consent?.status === 'revoked' ? t('Withdrawn', 'Nabawi') : data.consent?.status === 'expired' ? t('Expired', 'Na-expire') : t('Not given', 'Wala gihatag')} />
-          {data.consent && <>
-            <DetailRow label={t('Notice version', 'Bersyon sa pahibalo')} value={data.consent.version} />
-            <DetailRow label={t('Retention until', 'Tipigan hangtod')} value={formatDateTime(data.consent.retentionUntil)} />
-          </>}
+          {data.consent && <DetailRow label={t('Retention until', 'Tipigan hangtod')} value={formatDateTime(data.consent.retentionUntil)} />}
           {data.profile && <>
             <DetailRow label={t('Staff enrollment recorded', 'Narekord nga enrollment sa staff')} value={formatDateTime(data.profile.enrolledAt)} />
             {data.profile.lastVerifiedAt && <DetailRow label={t('Last verified', 'Kataposang pag-verify')} value={formatDateTime(data.profile.lastVerifiedAt)} />}
@@ -169,7 +169,6 @@ export function BiometricConsentScreen() {
         : <Txt>{t('Your barangay facilitator captures your face and checks that you are present. The service creates an encrypted face template for identity checks and duplicate enrollment review. This app does not capture your face.', 'Ang barangay facilitator mokuha sa imong nawong ug mosusi nga anaa ka. Ang serbisyo mohimo og encrypted face template alang sa identity check ug pagsusi sa dobleng enrollment. Kini nga app dili mokuha sa imong nawong.')}</Txt>}
       <Txt>{t('You can withdraw consent in Security & Privacy. This stops use of the linked face enrollment. Contact authorized staff about permanent deletion and any retained audit records.', 'Mabawi nimo ang pagtugot sa Seguridad ug Privacy. Mohunong ang paggamit sa nalambigit nga face enrollment. Kontaka ang awtorisadong staff bahin sa permanenteng pagtangtang ug mga audit record.')}</Txt>
       {data && <>
-        <DetailRow label={t('Notice version', 'Bersyon sa pahibalo')} value={data.policy.version} />
         <DetailRow label={t('Retention until', 'Tipigan hangtod')} value={formatDateTime(active ? data.consent!.retentionUntil : data.policy.retentionUntil)} />
         <Txt variant="small">{t('A new consent lasts up to one year. Staff must renew enrollment after consent expires.', 'Ang bag-ong pagtugot molungtad hangtod usa ka tuig. Kinahanglan i-renew sa staff ang enrollment human ma-expire ang pagtugot.')}</Txt>
       </>}
@@ -209,14 +208,15 @@ export function BiometricEnrollmentScreen() {
   const { biometrics: data, biometricsLoading, biometricsError, refreshBiometrics, overview, wallet, t } = useDemo();
   useEffect(() => { void refreshBiometrics(); }, []);
   // Staff capture (the team backend): the status, who acts and the one next step come first, above the illustration.
-  const guide = data && !data.selfCapture && !data.mobileFaceCapture ? faceSetupGuide(data, t) : null;
+  const required = pickupNeedsFace(overview, wallet);
+  const guide = data && !data.selfCapture && !data.mobileFaceCapture ? faceSetupGuide(data, t, required) : null;
   const verified = isVerified(data);
   const captured = data?.profile?.status === 'enrolled';
   const blocked = data?.profile && ['duplicate_blocked', 'revoked', 'expired'].includes(data.profile.status);
   if (data?.mobileFaceCapture) return <IdentityScreen />;
   return <Page title={guide ? t('Face setup for pickup', 'Face setup para sa pickup') : t('Face verification', 'Pag-verify sa nawong')}>
     {guide ? <StatusCard guide={guide} t={t} onRefresh={() => void refreshBiometrics()} refreshing={biometricsLoading}
-      extra={!isVerified(data) && pickupNeedsFace(overview, wallet) ? <Notice tone="warning">{t('Your assigned pickup checks your face, so finish this before the pickup.', 'Ang imong gi-assign nga pickup mosusi sa imong nawong, busa humana kini sa dili pa ang pickup.')}</Notice> : null} /> : null}
+      extra={!isVerified(data) && required ? <Notice tone="warning">{t('Your assigned pickup checks your face, so finish this before the pickup.', 'Ang imong gi-assign nga pickup mosusi sa imong nawong, busa humana kini sa dili pa ang pickup.')}</Notice> : null} /> : null}
     <FaceGuide tone={verified ? 'green' : captured ? 'amber' : 'primary'} />
     <Txt variant="small" style={{ textAlign: 'center' }}>
       {data?.selfCapture

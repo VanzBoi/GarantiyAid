@@ -100,6 +100,23 @@ export function pickupRequirement(pickup: Pick<PickupAssignment, 'scheduleId' | 
     ?? null;
 }
 
+/**
+ * How staff check the beneficiary at one pickup, in plain words. `checksFace` is null when neither the pickup nor its
+ * schedule says (older servers send the method only for the next schedule); the app then names only what it knows.
+ */
+export function pickupVerification(pickup: Pick<PickupAssignment, 'scheduleId' | 'verificationRequirement' | 'canShowQr'>, overview: ScheduleInfo, t: Translate) {
+  switch (pickupRequirement(pickup, overview)) {
+    case 'QR': return { label: t('QR code', 'QR code'), checksFace: false, usesQr: true };
+    case 'QR_AND_BIOMETRIC': return { label: t('QR code + face check', 'QR code + pagsusi sa nawong'), checksFace: true, usesQr: true };
+    case 'QR_OR_BIOMETRIC': return { label: t('QR code or face check', 'QR code o pagsusi sa nawong'), checksFace: false, usesQr: true };
+    case 'BIOMETRIC': return { label: t('Face check', 'Pagsusi sa nawong'), checksFace: true, usesQr: false };
+    case 'MANUAL': return { label: t('ID check by staff', 'Pagsusi sa ID sa staff'), checksFace: false, usesQr: false };
+    default: return pickup.canShowQr
+      ? { label: t('QR code', 'QR code'), checksFace: null, usesQr: true }
+      : { label: t('Checked by staff at the venue', 'Susihon sa staff sa lugar'), checksFace: null, usesQr: false };
+  }
+}
+
 /** True when any assigned pickup checks the face (with or without the QR pass). */
 export function pickupNeedsFace(overview: ScheduleInfo, wallet?: Pick<WalletOverview, 'pickups'> | null) {
   const pickups = wallet?.pickups ?? [];
@@ -209,20 +226,45 @@ export function faceProfileSaved(data: BiometricOverview | null | undefined) {
   return !!data && data.consent?.status === 'active' && data.profile?.status === 'enrolled' && !data.profile.simulated && data.profile.processorCompatible;
 }
 
-export function faceSetupGuide(data: BiometricOverview | null | undefined, t: Translate): StatusGuide | null {
+/**
+ * Face setup for pickup. `required` is true when an assigned pickup checks the face; face setup instructions appear only
+ * then, or when staff need the beneficiary (a duplicate review or a withdrawn consent). A ready profile says so either way.
+ */
+export function faceSetupGuide(data: BiometricOverview | null | undefined, t: Translate, required = true): StatusGuide | null {
   if (!data) return null;
   if (faceProfileSaved(data)) return {
-    status: t('Face profile saved', 'Natipig ang face profile'), tone: 'success', actor: t('Staff at your pickup', 'Staff sa imong pickup'), yourTurn: false,
-    next: t('Staff match your face at pickups that use a face check. There is nothing else to do.', 'Itugma sa staff ang imong nawong sa mga pickup nga naggamit og face check. Wala nay laing buhaton.'),
+    status: t('Face setup complete', 'Kompleto na ang face setup'), tone: 'success', actor: t('Staff at your pickup', 'Staff sa imong pickup'), yourTurn: false,
+    next: required ? t('Go to your scheduled pickup. Staff match your face there.', 'Adto sa imong naka-iskedyul nga pickup. Didto itugma sa staff ang imong nawong.')
+      : t('Your current pickups do not check your face. It is ready if one does.', 'Ang imong mga pickup karon dili mosusi sa nawong. Andam na kini kung naay mosusi.'),
     action: { label: t('Open My Assistance', 'Ablihi ang Akong Ayuda'), target: 'assistance' },
   };
   const profile = data.profile;
-  if (profile && ['duplicate_blocked', 'revoked', 'expired', 'pending_duplicate_review'].includes(profile.status)) return {
+  const notNeeded: StatusGuide = {
+    status: t('Not needed right now', 'Dili kinahanglan karon'), tone: 'neutral', actor: barangayStaff(t), yourTurn: false,
+    next: t('Your current pickups do not check your face. If a pickup needs it, or staff ask you, this screen tells you what to do.',
+      'Ang imong mga pickup karon dili mosusi sa nawong. Kung naay pickup nga manginahanglan, o mangayo ang staff, isulti niini nga screen ang buhaton.'),
+    action: { label: t('Open My Assistance', 'Ablihi ang Akong Ayuda'), target: 'assistance' },
+  };
+  // Staff are reviewing a possible duplicate: always say so, whatever the pickups need.
+  if (profile && ['duplicate_blocked', 'pending_duplicate_review'].includes(profile.status)) return {
     status: profile.status === 'pending_duplicate_review' ? t('Staff review pending', 'Nagpaabot sa pagsusi sa staff') : t('Face setup on hold', 'Gihunong ang face setup'),
     tone: 'warning', actor: facilitator(t), yourTurn: false,
-    next: t('Visit your barangay facilitator with a valid ID so they can review your face setup.', 'Bisitaha ang barangay facilitator uban ang valid ID aron masusi nila ang imong face setup.'),
+    next: t('Staff asked to review your face setup. Visit your barangay facilitator with a valid ID.', 'Gusto sa staff nga susihon ang imong face setup. Bisitaha ang barangay facilitator uban ang valid ID.'),
     action: { label: t('Check status', 'Susiha ang status'), target: 'refresh' },
   };
+  if (profile && ['expired', 'revoked'].includes(profile.status)) {
+    const expired = profile.status === 'expired';
+    const status = expired ? t('Face setup expired', 'Na-expire ang face setup') : t('Face consent withdrawn', 'Nabawi ang pagtugot sa nawong');
+    return required ? {
+      status, tone: 'warning', actor: facilitator(t), yourTurn: false,
+      next: t('Visit your barangay facilitator with a valid ID to renew your face setup before the pickup.',
+        'Bisitaha ang barangay facilitator uban ang valid ID aron ma-renew ang face setup sa dili pa ang pickup.'),
+      action: { label: t('Check status', 'Susiha ang status'), target: 'refresh' },
+    } : { ...notNeeded, status,
+      next: t('Your current pickups do not check your face, so there is nothing to do now. Renew it only if a pickup needs it or staff ask you.',
+        'Ang imong mga pickup karon dili mosusi sa nawong, busa wala kay buhaton karon. I-renew lang kung naay pickup nga manginahanglan o mangayo ang staff.') };
+  }
+  if (!required) return notNeeded;
   if (data.consent?.status !== 'active') return {
     status: t('Consent needed', 'Kinahanglan ang pagtugot'), tone: 'warning', actor: you(t), yourTurn: true,
     next: t('Read the face consent and agree. Then your barangay facilitator can capture your face.', 'Basaha ang pagtugot sa nawong ug uyoni. Unya makuha sa barangay facilitator ang imong nawong.'),
@@ -235,8 +277,8 @@ export function faceSetupGuide(data: BiometricOverview | null | undefined, t: Tr
   };
   return {
     status: t('Visit your barangay for face setup', 'Adto sa barangay para sa face setup'), tone: 'info', actor: facilitator(t), yourTurn: false,
-    next: t('Bring a valid ID. The facilitator captures your face in person, and this screen shows Face profile saved after.',
-      'Dad-a ang valid ID. Kuhaon sa facilitator ang imong nawong sa personal, ug makita dinhi ang Natipig ang face profile human niini.'),
+    next: t('Bring a valid ID. The facilitator captures your face in person, and this screen shows Face setup complete after.',
+      'Dad-a ang valid ID. Kuhaon sa facilitator ang imong nawong sa personal, ug makita dinhi ang Kompleto na ang face setup human niini.'),
     action: { label: t('Check status', 'Susiha ang status'), target: 'refresh' },
   };
 }

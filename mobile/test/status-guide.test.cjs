@@ -112,11 +112,27 @@ test('face setup for pickup: consent, then the barangay visit, then Face profile
   const visit = g.faceSetupGuide(biometrics('active', null), en);
   assert.deepEqual([visit.status, visit.actor, visit.yourTurn], ['Visit your barangay for face setup', 'Barangay facilitator', false]);
   const saved = g.faceSetupGuide(biometrics('active', 'enrolled'), en);
-  assert.deepEqual([saved.status, saved.actor], ['Face profile saved', 'Staff at your pickup']);
+  assert.deepEqual([saved.status, saved.actor], ['Face setup complete', 'Staff at your pickup']);
+  assert.match(saved.next, /Go to your scheduled pickup/);
   assert.equal(g.faceProfileSaved(biometrics('active', 'enrolled')), true);
   const simulated = biometrics('active', 'enrolled'); simulated.profile.simulated = true;
   assert.equal(g.faceSetupGuide(simulated, en).status, 'Face setup needs to be redone');
   assert.equal(g.faceSetupGuide(biometrics('active', 'duplicate_blocked'), en).status, 'Face setup on hold');
+  // Expired: renew before a pickup that checks the face; nothing to do for QR-only pickups.
+  const expired = g.faceSetupGuide(biometrics('expired', 'expired'), en, true);
+  assert.deepEqual([expired.status, expired.actor, expired.tone], ['Face setup expired', 'Barangay facilitator', 'warning']);
+  assert.match(expired.next, /renew your face setup before the pickup/);
+  const expiredNotNeeded = g.faceSetupGuide(biometrics('expired', 'expired'), en, false);
+  assert.deepEqual([expiredNotNeeded.status, expiredNotNeeded.tone], ['Face setup expired', 'neutral']);
+  assert.match(expiredNotNeeded.next, /nothing to do now/);
+  // No face pickup and no staff request: no instructions at all.
+  for (const data of [biometrics(null, null), biometrics('active', null)]) {
+    const idle = g.faceSetupGuide(data, en, false);
+    assert.deepEqual([idle.status, idle.tone], ['Not needed right now', 'neutral']);
+    assert.doesNotMatch(idle.next, /Visit your barangay|agree/i);
+  }
+  // A duplicate review is staff asking, so it shows even without a face pickup.
+  assert.equal(g.faceSetupGuide(biometrics('active', 'pending_duplicate_review'), en, false).status, 'Staff review pending');
   assert.equal(g.faceSetupGuide(biometrics('active', null), bs).status, 'Adto sa barangay para sa face setup');
   assert.equal(g.pickupNeedsFace({ nextSchedule: schedule('QR_OR_BIOMETRIC') }), false, 'face is optional there');
   assert.equal(g.pickupNeedsFace({ nextSchedule: schedule('QR'), nextQrSchedule: schedule('QR_AND_BIOMETRIC') }), true);
@@ -207,4 +223,19 @@ test('a 401 on a signed-in request marks the session as ended by the server; sig
   assert.equal(apiExports.sessionEndedByServer(), true);
   apiExports.clearSessionEnded();
   assert.equal(apiExports.sessionEndedByServer(), false);
+});
+
+
+test('each pickup names how staff check it: QR only, QR plus face, face, ID, or only what is known', () => {
+  const overview = (requirement) => ({ enrollments: [], nextSchedule: schedule(requirement), nextQrSchedule: null });
+  const method = (item, info) => { const m = g.pickupVerification(item, info, en); return [m.label, m.checksFace, m.usesQr]; };
+  assert.deepEqual(method(pickup(), overview('QR')), ['QR code', false, true]);
+  assert.deepEqual(method(pickup(), overview('QR_AND_BIOMETRIC')), ['QR code + face check', true, true]);
+  assert.deepEqual(method(pickup({ canShowQr: false }), overview('BIOMETRIC')), ['Face check', true, false]);
+  assert.deepEqual(method(pickup({ canShowQr: false }), overview('MANUAL')), ['ID check by staff', false, false]);
+  assert.deepEqual(method(pickup({ verificationRequirement: 'QR_OR_BIOMETRIC' }), null), ['QR code or face check', false, true]);
+  // Not the next schedule and no field: the QR is certain, a face check is not guessed either way.
+  assert.deepEqual(method(pickup({ scheduleId: 's9' }), overview('QR')), ['QR code', null, true]);
+  assert.deepEqual(method(pickup({ scheduleId: 's9', canShowQr: false }), overview('QR')), ['Checked by staff at the venue', null, false]);
+  assert.equal(g.pickupVerification(pickup(), overview('QR_AND_BIOMETRIC'), bs).label, 'QR code + pagsusi sa nawong');
 });
