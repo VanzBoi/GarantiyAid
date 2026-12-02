@@ -1630,12 +1630,17 @@ function ClaimStatus() {
       )}
       {(overviewError || walletError) && (
         <>
-          <Notice tone="error">
-            {t(
-              'Some records could not be loaded, so later steps may be missing. Try again.',
-              'Pipila ka rekord wala ma-load, busa basin kulang ang ubang lakang. Sulayi pag-usab.',
-            )}
+          <Notice tone={(overviewError && !overview) || (walletError && !wallet) ? 'error' : 'warning'}>
+            {(overviewError && !overview) || (walletError && !wallet)
+              ? t('Some records could not be loaded, so later steps may be missing. Try again.',
+                'Pipila ka rekord wala ma-load, busa basin kulang ang ubang lakang. Sulayi pag-usab.')
+              : t('Showing your last saved progress. The latest update could not be loaded.',
+                'Gipakita ang katapusang natipig nga pag-uswag. Wala ma-load ang pinakabag-ong update.')}
           </Notice>
+          <Button variant="outline" loading={overviewLoading || walletLoading}
+            onPress={() => { if (overviewError) void refreshOverview(); if (walletError) void refreshWallet(); }}>
+            {t('Try again', 'Sulayi pag-usab')}
+          </Button>
         </>
       )}
       {current ? (

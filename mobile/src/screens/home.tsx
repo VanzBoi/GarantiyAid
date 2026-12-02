@@ -181,7 +181,10 @@ export function HomeScreen() {
     const guide = identityGuide(beneficiary?.identityStatus, t);
     todos.push({ key: 'identity', icon: ScanFace, tone: guide.yourTurn ? 'amber' : 'primary', onPress: () => router.push('/identity'),
       title: guide.yourTurn ? t('Verify your identity', 'I-verify ang imong identity') : guide.status,
-      subtitle: `${t('Next step', 'Sunod nga lakang')}: ${guide.yourTurn ? t('you', 'ikaw') : guide.actor}. ${guide.yourTurn ? t('Photo ID and a live selfie unlock your QR pass.', 'Ang photo ID ug live selfie maoy moabli sa imong QR pass.') : t('Nothing to send.', 'Wala kay ipadala.')}` });
+      subtitle: `${t('Next step', 'Sunod nga lakang')}: ${guide.yourTurn ? t('you', 'ikaw') : guide.actor}. ${!guide.yourTurn ? t('Nothing to send.', 'Wala kay ipadala.')
+        : faceProfileSaved(biometrics) ? t('Your face setup for pickup is done; this is a separate check. A photo ID and a live selfie, approved by the Admin, unlock your QR pass.',
+          'Human na ang imong face setup para sa pickup; lahi kini nga pagsusi. Ang photo ID ug live selfie, nga aprobahan sa Admin, maoy moabli sa imong QR pass.')
+        : t('Photo ID and a live selfie unlock your QR pass.', 'Ang photo ID ug live selfie maoy moabli sa imong QR pass.')}` });
   }
   const face = faceSetupGuide(biometrics, t);
   if (linked && face && !faceProfileSaved(biometrics) && pickupNeedsFace(overview, wallet)) {

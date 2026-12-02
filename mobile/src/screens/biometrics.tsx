@@ -27,9 +27,9 @@ import { useDemo } from '../state';
 import { formatDateTime } from '../format';
 import type { Translate } from '../format';
 import { IdentityScreen, SelfieCamera } from './identity';
-import { registerFaceForPickup } from '../api';
+import { getBiometrics, registerFaceForPickup } from '../api';
 import { friendlyError } from '../errors';
-import { faceSetupGuide, pickupNeedsFace } from '../status-guide';
+import { faceProfileSaved, faceSetupGuide, pickupNeedsFace } from '../status-guide';
 import { StatusCard } from '../status-card';
 
 
@@ -100,14 +100,16 @@ export function BiometricSummary() {
       <Stack>
         <Txt variant="label">{t('Face setup for pickup', 'Face setup para sa pickup')}</Txt>
         {waitingForLink ? <Txt variant="small">{t('Available after your barangay office links your account', 'Magamit human i-link sa imong barangay office ang imong account')}</Txt>
-          : biometricsError ? null : biometricsLoading ? <Txt variant="small">{t('Loading saved status…', 'Gikuha ang natipig nga kahimtang…')}</Txt>
+          : biometricsError && !data ? null : biometricsLoading && !data ? <Txt variant="small">{t('Loading saved status…', 'Gikuha ang natipig nga kahimtang…')}</Txt>
           : guide ? <Badge tone={guide.tone}>{guide.status}</Badge>
           : data ? <Badge tone={verified ? 'success' : 'warning'}>{enrollmentLabel(data, t)}</Badge> : <Txt variant="small">{t('Status unavailable', 'Dili makuha ang kahimtang')}</Txt>}
       </Stack>
     </Row>
     {biometricsError && !waitingForLink ? <>
-      <Notice tone="error">{t('Face verification status could not be loaded.', 'Wala makuha ang kahimtang sa face verification.')}</Notice>
-      <Button variant="outline" onPress={() => void refreshBiometrics()}>{t('Try again', 'Sulayi pag-usab')}</Button>
+      <Notice tone={data ? 'warning' : 'error'}>{data
+        ? t('Showing your last saved face setup. The latest status could not be loaded.', 'Gipakita ang katapusang natipig nga face setup. Wala makuha ang pinakabag-ong kahimtang.')
+        : t('Face verification status could not be loaded.', 'Wala makuha ang kahimtang sa face verification.')}</Notice>
+      <Button variant="outline" loading={biometricsLoading} onPress={() => void refreshBiometrics()}>{t('Try again', 'Sulayi pag-usab')}</Button>
     </> : null}
     {!waitingForLink && guide && !verified && required ? <Notice tone="warning">{t('Your assigned pickup checks your face.', 'Ang imong gi-assign nga pickup mosusi sa imong nawong.')}</Notice> : null}
     <Txt variant="small">{data?.mobileFaceCapture ? t('Use your photo ID and a live selfie to register your face.', 'Gamita ang imong photo ID ug live selfie aron marehistro ang imong nawong.')
@@ -244,7 +246,7 @@ function SelfFaceRegistration({ data, required }: { data: BiometricOverview; req
   const reviewing = !!profile && ['pending_duplicate_review', 'duplicate_blocked'].includes(profile.status);
   const consentActive = data.consent?.status === 'active';
   if (!data.selfEnrollment?.available || reviewing) {
-    return data.selfEnrollment?.reason === 'IDENTITY_APPROVAL_REQUIRED' && required ? (
+    return data.selfEnrollment?.reason === 'IDENTITY_APPROVAL_REQUIRED' && required && !faceProfileSaved(data) ? (
       <Notice>{t('You can also register your face on this phone after the Admin approves your identity.', 'Makarehistro usab ka sa imong nawong niini nga phone human aprobahan sa Admin ang imong identity.')}</Notice>
     ) : null;
   }
@@ -266,7 +268,19 @@ function SelfFaceRegistration({ data, required }: { data: BiometricOverview; req
       setCamera(false);
       setResult(saved.duplicateReview.required ? 'review' : 'enrolled');
       await refreshBiometrics();
-    } catch (cause) { setError(registrationError(cause, t)); }
+    } catch (cause) {
+      // The office may have saved the face even though its answer did not reach the phone.
+      if (cause instanceof ApiRequestError && ['TIMEOUT', 'NETWORK_ERROR'].includes(cause.code)) {
+        const latest = await getBiometrics(accessToken).catch(() => null);
+        if (latest?.profile && latest.profile.id !== data.profile?.id && ['enrolled', 'pending_duplicate_review'].includes(latest.profile.status)) {
+          setCamera(false);
+          setResult(latest.profile.status === 'enrolled' ? 'enrolled' : 'review');
+          await refreshBiometrics();
+          return;
+        }
+      }
+      setError(registrationError(cause, t));
+    }
     finally { setSending(false); }
   };
   if (camera) {

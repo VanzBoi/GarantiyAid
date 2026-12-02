@@ -28,6 +28,8 @@ function errorText(cause: unknown, t: Translate) {
   switch (cause.code) {
     case 'NETWORK_ERROR': return t('No connection. Check your internet and try again.', 'Walay koneksyon. Susiha ang internet ug sulayi pag-usab.');
     case 'TIMEOUT': return t('The face check took too long. Wait a minute, then take the selfie again.', 'Dugay kaayo ang pagsusi sa nawong. Paghulat og usa ka minuto, unya kuhai pag-usab og selfie.');
+    case 'BIOMETRIC_SERVICE_UNAVAILABLE': case 'REAL_FACE_SERVICE_REQUIRED': return t('The face check service is unavailable right now. Try again later; your status has not changed.', 'Dili magamit karon ang face check service. Sulayi unya; wala nausab ang imong status.');
+    case 'ID_PORTRAIT_UNREADABLE': return t('The face on your photo ID could not be read. Send a clear photo of the front of your ID.', 'Wala mabasa ang nawong sa imong photo ID. Ipadala ang klaro nga litrato sa atubangan sa imong ID.');
     case 'CONSENT_REQUIRED': return t('Give your consent first, then take the selfie.', 'Hatagi una og consent, unya kuhai og selfie.');
     case 'ID_REQUIRED': case 'ID_IMAGE_REQUIRED': return t('Use a photo of the front of your ID (JPEG or PNG).', 'Gamita ang litrato sa atubangan sa imong ID (JPEG o PNG).');
     case 'SELFIE_REQUIRED': return t('Take a selfie first.', 'Kuhai una og selfie.');
@@ -174,6 +176,15 @@ export function IdentityScreen() {
       await refreshBiometrics();
       setRegisteringFace(false);
     } catch (cause) {
+      // The office may have saved the check even though its answer did not reach the phone: read the saved status.
+      if (cause instanceof ApiRequestError && ['TIMEOUT', 'NETWORK_ERROR'].includes(cause.code)) {
+        const saved = await getCurrentBeneficiary(accessToken).catch(() => null);
+        if (saved && saved.identityStatus && saved.identityStatus !== beneficiary.identityStatus) {
+          setSelfieOpen(false);
+          await refreshAccount(saved);
+          return;
+        }
+      }
       if (cause instanceof ApiRequestError && cause.code === 'CONSENT_REQUIRED' && consent) {
         setSelfieOpen(false);
         setOwnConsentNeeded(true);
@@ -193,11 +204,14 @@ export function IdentityScreen() {
         <ScreenIntro icon={ScanFace} tone="primary" title={t('Register my face', 'Irehistro ang akong nawong')}
           subtitle={t('Your QR pass opens after your barangay office confirms you are the person on your photo ID.', 'Maablihan ang imong QR pass human makumpirma sa barangay office nga ikaw ang tawo sa imong photo ID.')} />
       ) : (
-        <StatusCard guide={identityGuide(status, t)} t={t} extra={status === 'CORRECTION' ? <>
+        <StatusCard guide={identityGuide(status, t)} t={t} extra={status !== 'CORRECTION' ? (faceProfileSaved(biometrics) ? <Notice>
+          {t('Your face setup for pickup is complete. This identity check is separate: the Admin compares your live selfie with your photo ID before your QR claim pass opens.',
+            'Kompleto na ang imong face setup para sa pickup. Lahi kini nga identity check: ikumpara sa Admin ang imong live selfie sa imong photo ID sa dili pa maablihan ang imong QR claim pass.')}
+        </Notice> : null) : <>
           {beneficiary.identityNote ? <Notice tone="warning">{t('Staff reason: ', 'Rason sa staff: ')}{beneficiary.identityNote}</Notice> : null}
           <Notice>{t('Resubmit: a clear photo of the front of your photo ID and a new live selfie, in good light, without a mask, cap or sunglasses.',
             'I-resubmit: klaro nga litrato sa atubangan sa imong photo ID ug bag-ong live selfie, sa hayag nga lugar, walay mask, kalo o sunglasses.')}</Notice>
-        </> : null} />
+        </>} />
       )}
 
       {/* 1. Photo ID */}

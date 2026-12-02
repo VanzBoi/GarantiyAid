@@ -788,9 +788,10 @@ export async function submitIdentity(accessToken: string, input: { documentId: s
   body.append('consentVersion', 'id-selfie-v1');
   if (input.selfie.blob) body.append('faceCapture', input.selfie.blob, input.selfie.name);
   else body.append('faceCapture', { uri: input.selfie.uri, name: input.selfie.name, type: input.selfie.type } as unknown as Blob);
+  // The office calls its face service twice (ID portrait, selfie), each up to 90 s while the service starts.
   return (await request<{ data: { identityStatus: IdentityStatus; identityNote: string | null } }>('/beneficiaries/me/identity', {
     method: 'POST', body, headers: auth(accessToken),
-  }, 120_000)).data;
+  }, 240_000)).data;
 }
 
 /**
@@ -802,7 +803,7 @@ export async function registerFaceForPickup(accessToken: string, selfie: PhotoFi
   appendFile(body, 'faceCapture', selfie);
   if (options.consentId) body.append('consentId', options.consentId);
   return (await request<{ data: { biometrics: BiometricOverview; duplicateReview: { required: boolean; status?: string } } }>(
-    `/beneficiaries/me/biometrics/${options.reenroll ? 're-enroll' : 'enroll'}`, { method: 'POST', body, headers: auth(accessToken) }, 120_000)).data;
+    `/beneficiaries/me/biometrics/${options.reenroll ? 're-enroll' : 'enroll'}`, { method: 'POST', body, headers: auth(accessToken) }, 300_000)).data;
 }
 
 export async function verifyEnrolledFace(accessToken: string, selfie: PhotoFile) {
