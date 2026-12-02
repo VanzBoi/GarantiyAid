@@ -116,4 +116,32 @@ test('programs chosen in the app reach enrollment review at the link, or after t
   assert.equal((await api.submitProgramEnrollment(partial.token, cash.programId)).enrollmentId, applied.enrollmentId);
   assert.equal(await prisma.enrollment.count({ where: { programId: cash.programId } }), 1);
   await assert.rejects(api.submitProgramEnrollment(partial.token, draft.programId), (error) => error.code.startsWith('PROGRAM_'));
+
+  // DSWD staff review the applications on the web app's routes; the app shows each decision with one label.
+  const rules = {};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/account-state.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  }).outputText, { exports: rules, require: () => ({}) });
+  const reviewerUser = await prisma.user.create({ data: { role: 'DSWD_STAFF', employeeId: `D${suffix}`, fullName: 'Synthetic reviewer',
+    email: `dswd${suffix}@example.invalid`, passwordHash: 'fixture-only', barangayId } });
+  const reviewer = (await issueAccessToken(reviewerUser, { ipAddress: '127.0.0.1' })).accessToken;
+  const label = async (token, enrollmentId) => {
+    const saved = (await api.getBeneficiaryOverview(token)).enrollments.find((item) => item.id === enrollmentId);
+    return { saved, label: rules.applicationActionLabel(rules.applicationAction(saved, { open: true, submitting: false }), (en) => en).label };
+  };
+  await staffCall(`/enrollments/${applied.enrollmentId}/start-review`, reviewer, {});
+  assert.equal((await label(partial.token, applied.enrollmentId)).label, 'Under review');
+  // As on the web: DSWD accept the required documents, then approve.
+  const partialId = (await api.getCurrentBeneficiary(partial.token)).id;
+  for (const document of await prisma.beneficiaryDocument.findMany({ where: { beneficiaryId: partialId, reviewStatus: 'SUBMITTED' } })) {
+    await staffCall(`/beneficiaries/${partialId}/documents/${document.documentId}/review`, reviewer, { decision: 'ACCEPTED' });
+  }
+  await staffCall(`/enrollments/${applied.enrollmentId}/approve`, reviewer, { remarks: 'Synthetic approval.' });
+  assert.equal((await label(partial.token, applied.enrollmentId)).label, 'Application approved');
+  const medicalEnrollment = (await api.getBeneficiaryOverview(complete.token)).enrollments[0];
+  await staffCall(`/enrollments/${medicalEnrollment.id}/start-review`, reviewer, {});
+  await staffCall(`/enrollments/${medicalEnrollment.id}/reject`, reviewer, { reason: 'Synthetic: income above the program limit.' });
+  const rejected = await label(complete.token, medicalEnrollment.id);
+  assert.equal(rejected.label, 'Application not approved');
+  assert.equal(rejected.saved.reviewNotes, 'Synthetic: income above the program limit.', 'the staff reason reaches the app');
 });

@@ -202,4 +202,18 @@ test('one beneficiary with two cash and two goods pickups: the right QR per even
   const goodsReceipt = aid.findReceivedClaim(records, { claimId: verifiedC.claim.claimId });
   assert.equal(aid.formatPackage(goodsReceipt.package), '1 food pack');
   assert.ok(goodsReceipt.receipt?.number);
+
+  // A pass that was already used is refused the second time (the backend also flags the attempt for review).
+  const reused = await staffRequest(`/distributions/${cashA.distributionId}/claims/verify-qr`, facilitator.token, { body: { token: passA.claimCode }, key: randomUUID() });
+  assert.equal(reused.ok, false, 'a used pass is refused');
+
+  // Staff cancel pickup D: its pass is revoked, the app offers no new one, and D leaves My Assistance.
+  const passD = await api.issueClaimPass(token, kitD.distributionId);
+  await staffCall(`/distributions/${kitD.distributionId}/schedules/${kitD.scheduleId}/cancel`, admin.token, { body: {} });
+  const revoked = await staffRequest(`/distributions/${kitD.distributionId}/claims/verify-qr`, facilitator.token, { body: { token: passD.claimCode }, key: randomUUID() });
+  assert.equal(revoked.ok, false, 'a revoked pass is refused');
+  await assert.rejects(api.issueClaimPass(token, kitD.distributionId), (error) => error.status >= 400);
+  records = await api.getWalletOverview(token);
+  assert.equal(aid.findPickup(records, { scheduleId: kitD.scheduleId }), null);
+  assert.equal(aid.assistanceSummary(records).cashRemaining, 1500, 'cancelling goods does not touch cash');
 });
