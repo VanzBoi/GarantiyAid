@@ -14,6 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Bot, CircleHelp, History, Send, Sparkles, UserRound, Headset } from 'lucide-react-native';
 import { FadeIn, go, IconCircle, LanguageToggle, Notice, openRoute, styles, Txt } from '../components';
 import { peso, useDemo } from '../state';
+import { answerAppQuestion } from '../app-help';
 import { ApiRequestError, rateLimitWait, askAssistant, currentOfficeChat, escalateOfficeChat, isUnavailableOnServer, IS_SHARED_BACKEND } from '../api';
 import {
   formatDate,
@@ -26,12 +27,13 @@ import { colors as c } from '../theme';
 
 type Message = { id: number | string; role: 'user' | 'assistant' | 'staff'; en: string; bs: string; failed?: boolean };
 // While the conversation waits for staff, their reply is read again this often (only with the app in front).
-const STAFF_REPLY_CHECK_MS = 20_000;
+// Staff replies are checked slowly: the office allows few chatbot requests per phone connection.
+const STAFF_REPLY_CHECK_MS = 90_000;
 const greeting: Message = {
   id: 0,
   role: 'assistant',
-  en: 'Hi! I’m the GarantiyAid assistant. Ask me anything in English or Bisaya: your schedule, claim status, DSWD programs, requirements, or how to use the app.',
-  bs: 'Kumusta! Ako ang assistant sa GarantiyAid. Pangutana bisan unsa sa Bisaya o English: imong iskedyul, kahimtang sa claim, mga programa sa DSWD, requirements, o unsaon paggamit sa app.',
+  en: 'Hi! I’m the GarantiyAid assistant. Ask me in English, Bisaya or Tagalog: your schedule, claim status, DSWD programs, requirements, or how to use the app.',
+  bs: 'Kumusta! Ako ang assistant sa GarantiyAid. Pangutana sa Bisaya, English o Tagalog: imong iskedyul, kahimtang sa claim, mga programa sa DSWD, requirements, o unsaon paggamit sa app.',
 };
 export function HelpScreen() {
   const { t, language, accessToken, overview, overviewLoading, overviewError, wallet, walletError, saveChat } = useDemo();
@@ -230,6 +232,16 @@ export function HelpScreen() {
     if (!shown || busy.current) return;
     const question: Message = { id: id(), role: 'user', en: en.trim(), bs: bs.trim() };
     setInput('');
+    // Questions about using the app are answered here at once, in the language they were asked (English, Bisaya or
+    // Tagalog). Questions about the person's own records keep their record-based answers; the rest go to the office.
+    const recordKinds = ['schedule', 'status', 'bring', 'program'];
+    const local = kind && recordKinds.includes(kind) ? null : answerAppQuestion(shown, language === 'bs' ? 'bs' : 'en');
+    if (local) {
+      const answer = local.topic === 'schedule' ? scriptedAnswer(en, 'schedule') : { en: local.text, bs: local.text };
+      saveChat?.([{ role: 'user', text: shown }, { role: 'assistant', text: local.topic === 'schedule' ? t(answer.en, answer.bs) : local.text }]);
+      setMessages((previous) => [...previous, question, { id: id(), role: 'assistant', ...answer }]);
+      return;
+    }
     if (!accessToken || (aiOff && !IS_SHARED_BACKEND)) {
       const answer = scriptedAnswer(en, kind);
       // Saved in the language shown, so chat history reads the way the person saw it.
@@ -295,8 +307,8 @@ export function HelpScreen() {
                   : withStaff
                     ? t('Waiting for a staff reply', 'Naghulat sa tubag sa staff')
                     : officeChat
-                      ? t('Barangay office help · English or Bisaya', 'Tabang sa barangay office · Bisaya o English')
-                      : t('AI assistant · English or Bisaya', 'AI assistant · Bisaya o English')}
+                      ? t('Barangay office help · English, Bisaya, Tagalog', 'Tabang sa barangay office · Bisaya, English, Tagalog')
+                      : t('AI assistant · English, Bisaya, Tagalog', 'AI assistant · Bisaya, English, Tagalog')}
               </Txt>
             </View>
           </View>

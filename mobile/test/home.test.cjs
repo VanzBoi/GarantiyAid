@@ -12,7 +12,7 @@ function loadSource(file, mocks) {
   }).outputText;
   const exports = {};
   vm.runInNewContext(output, { exports, Intl, require: (name) => {
-    if (name === '../records-notice' && !(name in mocks)) return { RecordsNotice: () => null }; if (name === './records-cache' && !(name in mocks)) return { loadConfirmedRecords: async () => null, saveConfirmedRecords: async () => {}, clearConfirmedRecords: async () => {} }; assert.ok(name in mocks, `Unexpected import: ${name}`);
+    if (name === '../records-notice' && !(name in mocks)) return { RecordsNotice: () => null }; if (name === '../idle-logout' && !(name in mocks)) return { useIdleHold: () => {} }; if (name === './records-cache' && !(name in mocks)) return { loadConfirmedRecords: async () => null, saveConfirmedRecords: async () => {}, clearConfirmedRecords: async () => {} }; assert.ok(name in mocks, `Unexpected import: ${name}`);
     return mocks[name];
   } });
   return exports;

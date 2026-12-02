@@ -28,7 +28,7 @@ import {
   Package,
   Plus,
   QrCode,
-  Receipt as ReceiptIcon,
+  ReceiptText as ReceiptIcon,
   ScanFace,
   Send,
   Share2,

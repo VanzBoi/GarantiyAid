@@ -25,7 +25,7 @@ import {
   ListChecks,
   MapPin,
   QrCode,
-  Receipt as ReceiptIcon,
+  ReceiptText as ReceiptIcon,
   ScanFace,
   Search,
   ShieldCheck,
@@ -80,6 +80,7 @@ import { claimProgress, ReceiptBody } from './main';
 import { openPickupReceipt } from './pickup';
 import { findPickup, pickupNotice, pickupWhat, type NoticeTarget } from '../assistance';
 import { RecordsNotice } from '../records-notice';
+import { useIdleHold } from '../idle-logout';
 import { applicationGuide, faceSetupGuide, pickupNeedsFace } from '../status-guide';
 
 export function DetailScreen() {
@@ -343,6 +344,8 @@ const SCAN_CHECK_MS = 15_000;
 
 function ClaimPass() {
   const { accessToken, reset, t, wallet, refreshWallet, refreshOverview, overview, beneficiary, refreshAccount, liveUpdates } = useDemo();
+  // Shown to staff at the venue without touching the screen: no inactivity logout while it is open.
+  useIdleHold();
   // Opened from a pickup card: the pass for that event only, so each program's pickup gets its own QR.
   const { distributionId: requested } = useLocalSearchParams<{ distributionId?: string }>();
   const distributionId = typeof requested === 'string' && requested ? requested : undefined;

@@ -19,6 +19,7 @@ import {
 import { ApiRequestError, clearAssistantMessages, getAssistantMessages, isUnavailableOnServer, type AssistantMessage } from '../api';
 import { useDemo } from '../state';
 import { formatDateTime } from '../format';
+import { recordsFailureText } from '../errors';
 import { colors as c } from '../theme';
 
 /** Groups saved messages into conversations separated by at least 30 minutes of inactivity. */
@@ -40,6 +41,7 @@ export function ChatHistoryScreen() {
   const [open, setOpen] = useState<number | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [failure, setFailure] = useState<ApiRequestError | null>(null);
   const request = useRef(0);
   const load = async () => {
     if (!accessToken) return;
@@ -53,6 +55,7 @@ export function ChatHistoryScreen() {
     } catch (cause) {
       if (id !== request.current) return;
       if (cause instanceof ApiRequestError && cause.status === 401) { await reset(); router.replace('/'); return; }
+      setFailure(cause instanceof ApiRequestError ? cause : null);
       setState(isUnavailableOnServer(cause) ? 'unavailable' : 'error');
     }
   };
@@ -66,7 +69,7 @@ export function ChatHistoryScreen() {
       {state === 'loading' && <LoadingSkeleton label={t('Loading your conversations…', 'Nag-load sa imong mga panag-istorya…')} />}
       {state === 'error' && (
         <>
-          <Notice tone="error">{t('Your chat history could not be loaded.', 'Wala ma-load ang kasaysayan sa chat.')}</Notice>
+          <Notice tone="error">{`${t('Your chat history could not be loaded.', 'Wala ma-load ang kasaysayan sa chat.')} ${recordsFailureText(failure, t)}`}</Notice>
           <Button onPress={() => void load()}>{t('Try again', 'Sulayi pag-usab')}</Button>
         </>
       )}

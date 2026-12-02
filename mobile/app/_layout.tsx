@@ -13,6 +13,7 @@ import { colors } from '../src/theme';
 import { Button, Notice, Page, ScreenIntro, useReducedMotion } from '../src/components';
 import { PushBridge } from '../src/push-bridge';
 import { RealtimeBridge } from '../src/realtime';
+import { IdleLogout, noteActivity } from '../src/idle-logout';
 import { BrandSplash } from '../src/brand-splash';
 import { UpdateBanner } from '../src/updates';
 import { useState } from 'react';
@@ -41,6 +42,7 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
       <PushBridge navigationReady={fontsReady && !authLoading && !authError} />
       <RealtimeBridge />
       <RootContent fontsReady={fontsReady} />
+      <IdleLogout />
     </>
   );
 }
@@ -55,7 +57,8 @@ function RootContent({ fontsReady }: { fontsReady: boolean }) {
   );
   // One tree for both states, so the splash keeps its animation while the app mounts underneath it.
   return (
-    <View style={[s.outer, !ready && s.loading]}>
+    // Every touch counts as use for the inactivity logout; the touch itself still goes to the screen.
+    <View style={[s.outer, !ready && s.loading]} onStartShouldSetResponderCapture={() => { noteActivity(); return false; }}>
       {ready && <View style={s.app}>
         <StatusBar style="dark" />
         {authError ? (

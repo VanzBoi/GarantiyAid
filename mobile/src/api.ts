@@ -92,6 +92,42 @@ export function markSessionEnded() {
 }
 export function clearSessionEnded() {
   sessionEnded = false;
+  idleSignOut = false;
+}
+// The app logged out after 2 minutes without use; the welcome and login screens say so once.
+let idleSignOut = false;
+export const signedOutForInactivity = () => idleSignOut;
+export function markIdleSignOut() {
+  idleSignOut = true;
+}
+// Uploads (a selfie the office's face service checks, a document) count as use while they run.
+let uploads = 0;
+export const uploadInProgress = () => uploads > 0;
+
+type UploadResponse = { status: number; ok: boolean; headers: { get: (name: string) => string | null }; json: () => Promise<any> };
+/**
+ * Sends a form with files through React Native's own networking (XMLHttpRequest). The global fetch on phones is
+ * Expo's, which cannot send a photo given as { uri, name, type } and fails before anything reaches the office; that
+ * is what showed "No connection" on the selfie screen. Registration requests already upload this way.
+ */
+export function uploadWithXhr(url: string, init: RequestInit, signal: AbortSignal): Promise<UploadResponse> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(init.method ?? 'POST', url);
+    for (const [name, value] of Object.entries((init.headers ?? {}) as Record<string, string>)) xhr.setRequestHeader(name, value);
+    const abort = () => xhr.abort();
+    signal.addEventListener('abort', abort);
+    const done = () => signal.removeEventListener('abort', abort);
+    xhr.onload = () => {
+      done();
+      const text = xhr.responseText ?? '';
+      resolve({ status: xhr.status, ok: xhr.status >= 200 && xhr.status < 300, headers: { get: (name) => xhr.getResponseHeader(name) },
+        json: async () => JSON.parse(text) });
+    };
+    xhr.onerror = () => { done(); reject(new TypeError('Network request failed')); };
+    xhr.onabort = () => { done(); reject(new Error('Aborted')); };
+    xhr.send(init.body as XMLHttpRequestBodyInit);
+  });
 }
 
 async function request<T>(path: string, init?: RequestInit, timeoutMs = 10_000): Promise<T> {
@@ -104,13 +140,15 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 10_000):
   }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const uploading = typeof FormData !== 'undefined' && init?.body instanceof FormData;
+  if (uploading) uploads += 1;
   try {
-    const multipart = typeof FormData !== 'undefined' && init?.body instanceof FormData;
-    const response = await fetch(`${API_URL}${path}`, {
-      ...init,
-      headers: { ...(!multipart ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
-      signal: controller.signal,
-    });
+    const multipart = uploading;
+    const options = { ...init, headers: { ...(!multipart ? { 'Content-Type': 'application/json' } : {}), ...init?.headers } };
+    // Files on a phone go through React Native's networking; everything else through fetch.
+    const response = multipart && Platform.OS !== 'web' && typeof XMLHttpRequest !== 'undefined'
+      ? await uploadWithXhr(`${API_URL}${path}`, options, controller.signal)
+      : await fetch(`${API_URL}${path}`, { ...options, signal: controller.signal });
     const body = response.status === 204 ? null : await response.json().catch((error) => {
       if (response.ok) throw new ApiRequestError('INVALID_RESPONSE', 'The server returned an unreadable response.', response.status);
       if (controller.signal.aborted) throw error;
@@ -158,6 +196,7 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 10_000):
     );
   } finally {
     clearTimeout(timeout);
+    if (uploading) uploads -= 1;
   }
 }
 
