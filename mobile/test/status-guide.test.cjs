@@ -132,7 +132,7 @@ test('face setup for pickup: consent, then the barangay visit, then Face profile
     assert.doesNotMatch(idle.next, /Visit your barangay|agree/i);
   }
   // A duplicate review is staff asking, so it shows even without a face pickup.
-  assert.equal(g.faceSetupGuide(biometrics('active', 'pending_duplicate_review'), en, false).status, 'Staff review pending');
+  assert.equal(g.faceSetupGuide(biometrics('active', 'pending_duplicate_review'), en, false).status, 'Pending review');
   assert.equal(g.faceSetupGuide(biometrics('active', null), bs).status, 'Adto sa barangay para sa face setup');
   assert.equal(g.pickupNeedsFace({ nextSchedule: schedule('QR_OR_BIOMETRIC') }), false, 'face is optional there');
   assert.equal(g.pickupNeedsFace({ nextSchedule: schedule('QR'), nextQrSchedule: schedule('QR_AND_BIOMETRIC') }), true);
@@ -238,4 +238,20 @@ test('each pickup names how staff check it: QR only, QR plus face, face, ID, or 
   assert.deepEqual(method(pickup({ scheduleId: 's9' }), overview('QR')), ['QR code', null, true]);
   assert.deepEqual(method(pickup({ scheduleId: 's9', canShowQr: false }), overview('QR')), ['Checked by staff at the venue', null, false]);
   assert.equal(g.pickupVerification(pickup(), overview('QR_AND_BIOMETRIC'), bs).label, 'QR code + pagsusi sa nawong');
+});
+
+
+test('with face registration on the phone: Not enrolled, Re-enroll required, Pending review and complete, each with who acts', () => {
+  const self = (consent, profile, available = true) => ({ ...biometrics(consent, profile), selfEnrollment: { available, reason: available ? null : 'IDENTITY_APPROVAL_REQUIRED' } });
+  const none = g.faceSetupGuide(self('active', null), en, true);
+  assert.deepEqual([none.status, none.actor, none.yourTurn], ['Not enrolled', 'You', true]);
+  assert.match(none.next, /Register it here with a live selfie, or visit your barangay facilitator/);
+  assert.equal(g.faceSetupGuide(self(null, null), en, false).status, 'Not enrolled', 'consent is given in the same step');
+  const renew = g.faceSetupGuide(self('expired', 'expired'), en, true);
+  assert.deepEqual([renew.status, renew.actor], ['Re-enroll required', 'You']);
+  assert.equal(g.faceSetupGuide(self('active', 'pending_duplicate_review'), en, true).status, 'Pending review');
+  assert.equal(g.faceSetupGuide(self('active', 'enrolled'), en, true).status, 'Face setup complete');
+  // Before the Admin approves the identity, the facilitator path stays.
+  assert.equal(g.faceSetupGuide(self('active', null, false), en, true).status, 'Visit your barangay for face setup');
+  assert.equal(g.faceSetupGuide(self('active', null), bs, true).status, 'Wala pa ma-enroll');
 });

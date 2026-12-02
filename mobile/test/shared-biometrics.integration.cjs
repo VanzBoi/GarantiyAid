@@ -82,7 +82,8 @@ test('mobile consent is owned, persistent, revocable, and used by facilitator en
     assert.equal(enrollment.status, 201, JSON.stringify((await enrollment.json()).error ?? {}));
     saved = await get();
     assert.equal(saved.profile.status, 'enrolled'); assert.equal(saved.profile.simulated, true); assert.equal(saved.profile.processorCompatible, true);
-    assert.deepEqual(Object.keys(saved.profile).sort(), ['consentId', 'enrolledAt', 'id', 'lastVerifiedAt', 'processorCompatible', 'simulated', 'status']);
+    // Servers with face registration on the phone also say whether the beneficiary enrolled it; never a template.
+    assert.deepEqual(Object.keys(saved.profile).filter((key) => key !== 'selfEnrolled').sort(), ['consentId', 'enrolledAt', 'id', 'lastVerifiedAt', 'processorCompatible', 'simulated', 'status']);
     assert.ok(!JSON.stringify(saved).match(/embedding|livenessScore|password|enrolledBy|matchScore|apiKey/i));
     const encrypted = await prisma.biometricData.findUnique({ where: { beneficiaryId: owner.id } });
     assert.ok(encrypted.faceEmbedding.length > 32); assert.equal(encrypted.enrolledById, facilitatorId);

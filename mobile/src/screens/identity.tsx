@@ -53,6 +53,9 @@ export function IdentityScreen() {
   const [error, setError] = useState('');
   const [registeringFace, setRegisteringFace] = useState(false);
   const [faceVerified, setFaceVerified] = useState(false);
+  // The office's identity check takes only a consent the beneficiary gave in this app. A consent the facilitator
+  // recorded on the web still shows as active here, so the check asks for the beneficiary's own agreement.
+  const [ownConsentNeeded, setOwnConsentNeeded] = useState(false);
   const title = t('Verify your identity', 'I-verify ang imong identity');
   const linked = isLinked(beneficiary);
   const status = beneficiary?.identityStatus ?? 'REQUIRED';
@@ -169,9 +172,16 @@ export function IdentityScreen() {
       await refreshAccount({ ...beneficiary, identityStatus: result.identityStatus, identityNote: result.identityNote });
       await refreshBiometrics();
       setRegisteringFace(false);
-    } catch (cause) { setError(errorText(cause, t)); }
+    } catch (cause) {
+      if (cause instanceof ApiRequestError && cause.code === 'CONSENT_REQUIRED' && consent) {
+        setSelfieOpen(false);
+        setOwnConsentNeeded(true);
+        setError(t('Your consent was recorded by staff. Agree in step 2 yourself, then take the selfie again.', 'Ang imong pagtugot girekord sa staff. Ikaw mismo ang mouyon sa lakang 2, unya kuhai pag-usab og selfie.'));
+      } else setError(errorText(cause, t));
+    }
     finally { setSending(false); }
   };
+  const faceSaved = !!biometrics?.profile && ['enrolled', 'pending_duplicate_review'].includes(biometrics.profile.status);
 
   if (selfieOpen) return <SelfieCamera t={t} busy={sending} error={error} onCancel={() => setSelfieOpen(false)} onPhoto={(uri) => void sendSelfie(uri)} />;
 
@@ -225,13 +235,15 @@ export function IdentityScreen() {
         <View style={s.stepRow}>
           <ShieldCheck size={20} color={c.primary} />
           <Txt variant="label" style={{ flex: 1 }}>{t('2. Your consent', '2. Imong pagtugot')}</Txt>
-          {consent ? <Badge tone="success">{t('Given', 'Gihatag')}</Badge> : null}
+          {consent && !ownConsentNeeded ? <Badge tone="success">{t('Given', 'Gihatag')}</Badge> : null}
         </View>
         <Txt variant="small">{t('Your selfie is compared with the photo on your ID to confirm it is you. You can withdraw consent later in Security & Privacy.', 'Ikumpara ang imong selfie sa litrato sa imong ID aron makumpirma nga ikaw kini. Mahimo nimong bawion ang pagtugot unya sa Seguridad ug Privacy.')}</Txt>
-        {!consent && biometrics ? (
+        {ownConsentNeeded && faceSaved ? <Notice tone="warning">{t('Your barangay facilitator already saved your face. On this office system, agreeing here replaces the consent they recorded, so the facilitator saves your face again at your next visit.',
+          'Natipig na sa barangay facilitator ang imong nawong. Niini nga sistema sa opisina, kung mouyon ka dinhi, mapulihan ang pagtugot nga ilang girekord, busa kuhaon pag-usab sa facilitator ang imong nawong sa sunod nimong bisita.')}</Notice> : null}
+        {(!consent || ownConsentNeeded) && biometrics ? (
           <Button variant="outline" loading={biometricsSaving} onPress={() => void giveConsent({
             consentVersion: biometrics.policy.version, retentionUntil: biometrics.policy.retentionUntil, expectedConsentId: biometrics.consent?.id ?? null,
-          }).catch((cause) => setError(errorText(cause, t)))}>{t('I agree', 'Mouyon ko')}</Button>
+          }).then((saved) => { if (saved) { setOwnConsentNeeded(false); setError(''); } }).catch((cause) => setError(errorText(cause, t)))}>{t('I agree', 'Mouyon ko')}</Button>
         ) : null}
       </Card>
 
@@ -242,7 +254,7 @@ export function IdentityScreen() {
           <Txt variant="label" style={{ flex: 1 }}>{t('3. Take a selfie', '3. Kuhai og selfie')}</Txt>
         </View>
         <Txt variant="small">{t('Face the camera in good light, without a mask, cap or sunglasses.', 'Atubangi ang camera sa hayag nga lugar, walay mask, kalo o sunglasses.')}</Txt>
-        <Button icon={Camera} disabled={!selectedId || !consent} onPress={() => { setError(''); setSelfieOpen(true); }}>
+        <Button icon={Camera} disabled={!selectedId || !consent || ownConsentNeeded} onPress={() => { setError(''); setSelfieOpen(true); }}>
           {t('Take selfie and send', 'Kuhai og selfie ug ipadala')}
         </Button>
       </Card>

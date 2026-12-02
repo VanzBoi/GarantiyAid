@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
+import { Modal } from 'react-native';
+import { ScanFace } from 'lucide-react-native';
 import {
   Badge,
   Button,
@@ -24,13 +26,15 @@ import { ApiRequestError, IS_SHARED_BACKEND, isLinked, type BiometricOverview } 
 import { useDemo } from '../state';
 import { formatDateTime } from '../format';
 import type { Translate } from '../format';
-import { IdentityScreen } from './identity';
+import { IdentityScreen, SelfieCamera } from './identity';
+import { registerFaceForPickup } from '../api';
+import { friendlyError } from '../errors';
 import { faceSetupGuide, pickupNeedsFace } from '../status-guide';
 import { StatusCard } from '../status-card';
 
 
 function enrollmentLabel(data: BiometricOverview, t: Translate) {
-  if (!data.profile) return data.selfCapture ? t('Not captured yet', 'Wala pa makuha') : t('Awaiting staff capture', 'Nagpaabot sa pagkuha sa staff');
+  if (!data.profile) return data.selfCapture || data.selfEnrollment?.available ? t('Not captured yet', 'Wala pa makuha') : t('Awaiting staff capture', 'Nagpaabot sa pagkuha sa staff');
   const labels: Record<string, string> = {
     enrolled: data.profile.simulated ? t('Enrolled · simulation', 'Naenroll · simulation') : t('Enrolled', 'Naenroll'),
     revoked: t('Consent withdrawn', 'Nabawi ang pagtugot'),
@@ -62,10 +66,12 @@ function enrollmentSteps(data: BiometricOverview | null, t: Translate): Timeline
       state: consent ? 'done' : 'current',
     },
     {
-      label: data?.selfCapture ? t('Automatic face capture', 'Automatic nga pagkuha sa nawong') : t('Face captured by facilitator', 'Gikuha sa facilitator ang nawong'),
+      label: data?.selfCapture ? t('Automatic face capture', 'Automatic nga pagkuha sa nawong')
+        : data?.selfEnrollment?.available ? t('Face captured', 'Nakuha ang nawong') : t('Face captured by facilitator', 'Gikuha sa facilitator ang nawong'),
       caption: captured ? formatDateTime(profile!.enrolledAt)
         : blocked ? enrollmentLabel(data!, t)
           : data?.selfCapture ? t('Capture your face in this app', 'Kuhaa ang imong nawong niini nga app')
+            : data?.selfEnrollment?.available ? t('A live selfie on this phone, or your facilitator in person', 'Live selfie niini nga phone, o ang facilitator sa personal')
             : t('Visit your barangay facilitator in person', 'Bisitaha ang barangay facilitator sa personal'),
       state: captured ? 'done' : blocked ? 'blocked' : consent ? 'current' : 'todo',
     },
@@ -203,6 +209,95 @@ export function BiometricConsentScreen() {
   </Page>;
 }
 
+/** Plain words for a refused face registration, by what went wrong. */
+function registrationError(cause: unknown, t: Translate) {
+  const code = cause instanceof ApiRequestError ? cause.code : '';
+  switch (code) {
+    case 'FACE_ID_MISMATCH': return t('Your face did not match the photo on your approved ID. Retake the selfie in good light, or ask your barangay facilitator to register your face.',
+      'Wala motugma ang imong nawong sa litrato sa imong approved ID. Kuhai pag-usab ang selfie sa hayag nga lugar, o pangayo sa barangay facilitator nga irehistro ang imong nawong.');
+    case 'BIOMETRIC_LIVENESS_FAILED': return t('We could not confirm a live face. Face the camera yourself in good light; a photo of a photo or a screen does not work.',
+      'Wala makumpirma nga buhi nga nawong. Atubangi mismo ang camera sa hayag nga lugar; dili modawat og litrato sa litrato o screen.');
+    case 'BIOMETRIC_CAPTURE_REJECTED': case 'BIOMETRIC_FACE_COUNT_INVALID': return t('Show exactly one face, centered and uncovered, then try again.',
+      'Usa ra ka nawong ang ipakita, sa tunga ug walay tabon, unya sulayi pag-usab.');
+    case 'IDENTITY_APPROVAL_REQUIRED': return t('You can register your face after the Admin approves your identity.', 'Makarehistro ka sa imong nawong human aprobahan sa Admin ang imong identity.');
+    case 'ACCEPTED_PHOTO_ID_REQUIRED': return t('Your accepted photo ID is needed. Contact your barangay office.', 'Kinahanglan ang imong accepted nga photo ID. Kontaka ang imong barangay office.');
+    case 'BIOMETRIC_DUPLICATE_REVIEW_UNRESOLVED': return t('Staff are reviewing your face setup. Wait for their decision.', 'Gisusi sa staff ang imong face setup. Hulata ang ilang desisyon.');
+    case 'REAL_FACE_SERVICE_REQUIRED': case 'BIOMETRIC_SERVICE_UNAVAILABLE': return t('The face service is unavailable right now. Try again later, or visit your barangay facilitator.',
+      'Dili magamit karon ang face service. Sulayi unya, o adto sa barangay facilitator.');
+    default: return friendlyError(cause, t);
+  }
+}
+
+/**
+ * Face registration on the phone (staff backends with face_enrollment): consent, a guided live selfie, then the saved
+ * result. The server checks for a live face, matches it with the photo ID the Admin approved, and looks for duplicates;
+ * the facilitator's face check at a pickup then reads this profile.
+ */
+function SelfFaceRegistration({ data, required }: { data: BiometricOverview; required: boolean }) {
+  const { accessToken, giveConsent, biometricsSaving, refreshBiometrics, t } = useDemo();
+  const [camera, setCamera] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<'enrolled' | 'review' | null>(null);
+  const profile = data.profile;
+  const renew = !!profile && ['expired', 'revoked', 'consent_required', 'enrolled'].includes(profile.status);
+  const reviewing = !!profile && ['pending_duplicate_review', 'duplicate_blocked'].includes(profile.status);
+  const consentActive = data.consent?.status === 'active';
+  if (!data.selfEnrollment?.available || reviewing) {
+    return data.selfEnrollment?.reason === 'IDENTITY_APPROVAL_REQUIRED' && required ? (
+      <Notice>{t('You can also register your face on this phone after the Admin approves your identity.', 'Makarehistro usab ka sa imong nawong niini nga phone human aprobahan sa Admin ang imong identity.')}</Notice>
+    ) : null;
+  }
+  const start = async () => {
+    setError(''); setResult(null);
+    // The consent text and retention date are shown above; agreeing saves the consent before the camera opens.
+    if (!consentActive) {
+      try {
+        const saved = await giveConsent({ consentVersion: data.policy.version, retentionUntil: data.policy.retentionUntil, expectedConsentId: data.consent?.id ?? null });
+        if (!saved) return;
+      } catch (cause) { setError(registrationError(cause, t)); return; }
+    }
+    setCamera(true);
+  };
+  const upload = async (uri: string) => {
+    setSending(true); setError('');
+    try {
+      const saved = await registerFaceForPickup(accessToken, { uri, name: 'face.jpg', type: 'image/jpeg' }, { reenroll: renew });
+      setCamera(false);
+      setResult(saved.duplicateReview.required ? 'review' : 'enrolled');
+      await refreshBiometrics();
+    } catch (cause) { setError(registrationError(cause, t)); }
+    finally { setSending(false); }
+  };
+  if (camera) {
+    return <Modal visible animationType="slide" onRequestClose={() => !sending && setCamera(false)}>
+      <SelfieCamera t={t} busy={sending} error={error} onCancel={() => setCamera(false)} onPhoto={(uri) => void upload(uri)} />
+    </Modal>;
+  }
+  if (result) {
+    return <Notice tone={result === 'enrolled' ? 'success' : 'warning'}>{result === 'enrolled'
+      ? t('Face setup complete. Go to your scheduled pickup; staff match your face there.', 'Kompleto na ang face setup. Adto sa imong naka-iskedyul nga pickup; didto itugma sa staff ang imong nawong.')
+      : t('Pending review: your face looks like another saved profile, so staff will check it. You get a notice when they decide.', 'Naghulat sa pagsusi: susama ang imong nawong sa laing natipig nga profile, busa susihon kini sa staff. Makadawat ka og pahibalo inig desisyon nila.')}</Notice>;
+  }
+  if (profile?.status === 'enrolled' && isVerified(data)) return null;
+  return <Card style={{ gap: 12 }}>
+    <Txt variant="label">{renew ? t('Renew your face setup', 'I-renew ang imong face setup') : t('Register your face on this phone', 'Irehistro ang imong nawong niini nga phone')}</Txt>
+    <Checklist items={[
+      { icon: 'light', text: t('Stand in a well-lit area', 'Barog sa hayag nga lugar') },
+      { icon: 'glasses', text: t('Remove eyeglasses, hat or mask', 'Tanggala ang antipara, kalo o mask') },
+      { icon: 'face', text: t('Center your face and look straight at the camera', 'Isentro ang imong nawong ug tan-aw diretso sa camera') },
+    ]} />
+    <Txt variant="small">{t('Liveness check: the face service confirms the selfie is a live person, then matches it with the photo ID the Admin approved. Only an encrypted face template is kept; the photo is not stored.',
+      'Liveness check: kumpirmahon sa face service nga buhi nga tawo ang selfie, dayon itugma kini sa photo ID nga giaprobahan sa Admin. Encrypted nga face template ra ang itipig; dili itipig ang litrato.')}</Txt>
+    {!consentActive ? <Txt variant="small">{t(`By continuing you agree to the face consent above. It is kept until ${formatDateTime(data.policy.retentionUntil)}, and you can withdraw it in Security & Privacy.`,
+      `Kung mopadayon ka, mouyon ka sa pagtugot sa nawong sa ibabaw. Itipig kini hangtod ${formatDateTime(data.policy.retentionUntil)}, ug mabawi nimo kini sa Seguridad ug Privacy.`)}</Txt> : null}
+    {error ? <Notice tone="error">{error}</Notice> : null}
+    <Button icon={ScanFace} loading={biometricsSaving} onPress={() => void start()}>
+      {renew ? t('Take a new live selfie', 'Pagkuha og bag-ong live selfie') : consentActive ? t('Take a live selfie', 'Pagkuha og live selfie') : t('Agree and take a live selfie', 'Mouyon ug pagkuha og live selfie')}
+    </Button>
+  </Card>;
+}
+
 /** Shared InsightFace capture uses the same identity screen as the Profile entry point. */
 export function BiometricEnrollmentScreen() {
   const { biometrics: data, biometricsLoading, biometricsError, refreshBiometrics, overview, wallet, t } = useDemo();
@@ -217,9 +312,11 @@ export function BiometricEnrollmentScreen() {
   return <Page title={guide ? t('Face setup for pickup', 'Face setup para sa pickup') : t('Face verification', 'Pag-verify sa nawong')}>
     {guide ? <StatusCard guide={guide} t={t} onRefresh={() => void refreshBiometrics()} refreshing={biometricsLoading}
       extra={!isVerified(data) && required ? <Notice tone="warning">{t('Your assigned pickup checks your face, so finish this before the pickup.', 'Ang imong gi-assign nga pickup mosusi sa imong nawong, busa humana kini sa dili pa ang pickup.')}</Notice> : null} /> : null}
+    {data && data.selfEnrollment && !data.selfCapture ? <SelfFaceRegistration data={data} required={required} /> : null}
     <FaceGuide tone={verified ? 'green' : captured ? 'amber' : 'primary'} />
     <Txt variant="small" style={{ textAlign: 'center' }}>
-      {data?.selfCapture
+      {data?.selfEnrollment?.available ? t('Illustration only. Your selfie is checked for a live face and matched with your approved ID.', 'Ilustrasyon lamang. Susihon ang imong selfie kung buhi nga nawong ug itugma sa imong approved ID.')
+        : data?.selfCapture
         ? t('Illustration only. Tap “Capture my face” to open the camera.', 'Ilustrasyon lamang. I-tap ang “Kuhaa akong nawong” aron maablihan ang camera.')
         : t('Illustration only. Capture and liveness checks happen on your facilitator’s device.', 'Ilustrasyon lamang. Ang pagkuha ug liveness check mahitabo sa device sa facilitator.')}
     </Txt>

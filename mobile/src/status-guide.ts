@@ -232,6 +232,8 @@ export function faceProfileSaved(data: BiometricOverview | null | undefined) {
  */
 export function faceSetupGuide(data: BiometricOverview | null | undefined, t: Translate, required = true): StatusGuide | null {
   if (!data) return null;
+  // Staff backends with face_enrollment: after the Admin approved the identity, the beneficiary can register here.
+  const selfEnroll = data.selfEnrollment?.available === true;
   if (faceProfileSaved(data)) return {
     status: t('Face setup complete', 'Kompleto na ang face setup'), tone: 'success', actor: t('Staff at your pickup', 'Staff sa imong pickup'), yourTurn: false,
     next: required ? t('Go to your scheduled pickup. Staff match your face there.', 'Adto sa imong naka-iskedyul nga pickup. Didto itugma sa staff ang imong nawong.')
@@ -247,10 +249,20 @@ export function faceSetupGuide(data: BiometricOverview | null | undefined, t: Tr
   };
   // Staff are reviewing a possible duplicate: always say so, whatever the pickups need.
   if (profile && ['duplicate_blocked', 'pending_duplicate_review'].includes(profile.status)) return {
-    status: profile.status === 'pending_duplicate_review' ? t('Staff review pending', 'Nagpaabot sa pagsusi sa staff') : t('Face setup on hold', 'Gihunong ang face setup'),
+    status: profile.status === 'pending_duplicate_review' ? t('Pending review', 'Naghulat sa pagsusi') : t('Face setup on hold', 'Gihunong ang face setup'),
     tone: 'warning', actor: facilitator(t), yourTurn: false,
     next: t('Staff asked to review your face setup. Visit your barangay facilitator with a valid ID.', 'Gusto sa staff nga susihon ang imong face setup. Bisitaha ang barangay facilitator uban ang valid ID.'),
     action: { label: t('Check status', 'Susiha ang status'), target: 'refresh' },
+  };
+  if (selfEnroll && profile && ['expired', 'revoked', 'consent_required'].includes(profile.status)) return {
+    status: t('Re-enroll required', 'Kinahanglan i-enroll pag-usab'), tone: required ? 'warning' : 'neutral', actor: you(t), yourTurn: true,
+    next: required ? t('Take a new live selfie here, or visit your barangay facilitator.', 'Pagkuha og bag-ong live selfie dinhi, o adto sa barangay facilitator.')
+      : t('Renew it here with a live selfie when you need it, or visit your barangay facilitator.', 'I-renew kini dinhi gamit ang live selfie kung kinahanglan, o adto sa barangay facilitator.'),
+  };
+  if (selfEnroll && !profile) return {
+    status: t('Not enrolled', 'Wala pa ma-enroll'), tone: required ? 'warning' : 'neutral', actor: you(t), yourTurn: true,
+    next: required ? t('Register it here with a live selfie, or visit your barangay facilitator.', 'Irehistro kini dinhi gamit ang live selfie, o adto sa barangay facilitator.')
+      : t('Your current pickups do not check your face. You can register it here anytime with a live selfie.', 'Ang imong mga pickup karon dili mosusi sa nawong. Mahimo nimo kining irehistro dinhi bisan kanus-a gamit ang live selfie.'),
   };
   if (profile && ['expired', 'revoked'].includes(profile.status)) {
     const expired = profile.status === 'expired';
@@ -277,8 +289,8 @@ export function faceSetupGuide(data: BiometricOverview | null | undefined, t: Tr
   };
   return {
     status: t('Visit your barangay for face setup', 'Adto sa barangay para sa face setup'), tone: 'info', actor: facilitator(t), yourTurn: false,
-    next: t('Bring a valid ID. The facilitator captures your face in person, and this screen shows Face setup complete after.',
-      'Dad-a ang valid ID. Kuhaon sa facilitator ang imong nawong sa personal, ug makita dinhi ang Kompleto na ang face setup human niini.'),
+    next: t('Your identity selfie was only compared with your ID; it is not saved as your pickup face. Bring a valid ID: the facilitator captures your face in person, and this screen shows Face setup complete after.',
+      'Ang imong identity selfie gikumpara lang sa imong ID; dili kini natipig isip nawong para sa pickup. Dad-a ang valid ID: kuhaon sa facilitator ang imong nawong sa personal, ug makita dinhi ang Kompleto na ang face setup human niini.'),
     action: { label: t('Check status', 'Susiha ang status'), target: 'refresh' },
   };
 }

@@ -16,7 +16,7 @@ let serverFeatures = new Set<string>();
 export function setServerFeatures(features: readonly string[] | undefined) {
   serverFeatures = new Set(features ?? []);
 }
-export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history' | 'pickup_updates') {
+export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history' | 'pickup_updates' | 'face_enrollment') {
   return !IS_SHARED_BACKEND || serverFeatures.has(feature);
 }
 
@@ -56,13 +56,14 @@ const SHARED_BACKEND_ROUTES: [method: string, path: RegExp][] = [
   ['POST', /^\/beneficiaries\/me\/wallet(\/simulated-transfers)?$/],
   ['GET', /^\/beneficiaries\/me\/wallet\/recipients\/[^/]+$/],
 ];
-const FEATURE_ROUTES: [feature: 'push_device' | 'chat_history', method: string, path: RegExp][] = [
+const FEATURE_ROUTES: [feature: 'push_device' | 'chat_history' | 'face_enrollment', method: string, path: RegExp][] = [
   ['push_device', 'GET', /^\/beneficiaries\/me\/push-device$/],
   ['push_device', 'PUT', /^\/beneficiaries\/me\/push-device$/],
   ['push_device', 'DELETE', /^\/beneficiaries\/me\/push-device$/],
   ['chat_history', 'GET', /^\/beneficiaries\/me\/chat\/sessions(\/[^/]+(\/messages)?)?$/],
   ['chat_history', 'POST', /^\/beneficiaries\/me\/chat\/sessions(\/[^/]+\/(messages|escalate))?$/],
   ['chat_history', 'DELETE', /^\/beneficiaries\/me\/chat\/sessions$/],
+  ['face_enrollment', 'POST', /^\/beneficiaries\/me\/biometrics\/(enroll|re-enroll)$/],
 ];
 
 export function isSharedBackendRoute(method: string, path: string) {
@@ -193,7 +194,11 @@ export type BiometricOverview = {
   selfCapture?: boolean;
   policy: { version: string; retentionUntil: string };
   consent: null | { id: string; version: string; status: string; consentedAt: string; revokedAt: string | null; retentionUntil: string };
-  profile: null | { id: string; consentId: string; status: string; simulated: boolean; processorCompatible: boolean; livenessPassed?: boolean; enrolledAt: string; lastVerifiedAt: string | null };
+  profile: null | { id: string; consentId: string; status: string; simulated: boolean; processorCompatible: boolean; livenessPassed?: boolean; enrolledAt: string; lastVerifiedAt: string | null;
+    /** True when the beneficiary registered this face from the app (staff backends with face_enrollment). */
+    selfEnrolled?: boolean };
+  /** Staff backends with face_enrollment: whether this person may register their own face now, and why not. */
+  selfEnrollment?: { available: boolean; reason: string | null };
 };
 export type BiometricConsentInput = { consentVersion: string; retentionUntil: string; expectedConsentId: string | null };
 
@@ -634,8 +639,8 @@ export type DocumentRequirements = { programs: { id: string; code: string; name:
   /** Staff backend since ef75d45: false while the program is paused or outside its application dates. */
   acceptingApplications?: boolean; requirements: DocumentRequirement[] }[];
   pagination: { page: number; pageSize: number; total: number; totalPages: number } };
-export async function getDocumentRequirements(accessToken: string, page = 1) {
-  return (await request<{ data: DocumentRequirements }>(`/beneficiaries/me/document-requirements?page=${page}`, {
+export async function getDocumentRequirements(accessToken: string, page = 1, pageSize?: number) {
+  return (await request<{ data: DocumentRequirements }>(`/beneficiaries/me/document-requirements?page=${page}${pageSize ? `&pageSize=${pageSize}` : ''}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   })).data;
 }
@@ -770,6 +775,18 @@ export async function submitIdentity(accessToken: string, input: { documentId: s
   }, 120_000)).data;
 }
 
+/**
+ * The beneficiary registers (or renews) their own face: the same profile the facilitator's face check reads at the
+ * pickup. The server checks liveness, matches the face with the photo ID the Admin accepted, and looks for duplicates.
+ */
+export async function registerFaceForPickup(accessToken: string, selfie: PhotoFile, options: { consentId?: string; reenroll?: boolean } = {}) {
+  const body = new FormData();
+  appendFile(body, 'faceCapture', selfie);
+  if (options.consentId) body.append('consentId', options.consentId);
+  return (await request<{ data: { biometrics: BiometricOverview; duplicateReview: { required: boolean; status?: string } } }>(
+    `/beneficiaries/me/biometrics/${options.reenroll ? 're-enroll' : 'enroll'}`, { method: 'POST', body, headers: auth(accessToken) }, 120_000)).data;
+}
+
 export async function verifyEnrolledFace(accessToken: string, selfie: PhotoFile) {
   const body = new FormData();
   appendFile(body, 'faceCapture', selfie);
@@ -822,8 +839,9 @@ export type OpenProgram = { id: string; code: string; name: string; requirements
  */
 export async function getOpenPrograms(accessToken: string) {
   const programs: OpenProgram[] = [];
-  for (let page = 1; page <= 20; page++) {
-    const result = await getDocumentRequirements(accessToken, page);
+  // Read every page (20 programs each, the most the server sends), so no open program is left out of the list.
+  for (let page = 1; page <= 100; page++) {
+    const result = await getDocumentRequirements(accessToken, page, 20);
     for (const program of result.programs) {
       if (program.acceptingApplications ?? program.status === 'active') programs.push({ id: program.id, code: program.code, name: program.name, requirements: program.requirements });
     }

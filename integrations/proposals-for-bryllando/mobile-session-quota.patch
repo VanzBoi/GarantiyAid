@@ -57,20 +57,6 @@ index 111213d..36130e2 100644
  });
  
  export const authenticationRateLimiter = rateLimit({
-diff --git a/src/modules/mobile/mobileWallet.service.js b/src/modules/mobile/mobileWallet.service.js
-index 2d2e699..fb99fcf 100644
---- a/src/modules/mobile/mobileWallet.service.js
-+++ b/src/modules/mobile/mobileWallet.service.js
-@@ -107,6 +107,9 @@ export async function getMobileWallet(session) {
-         package: cash ? null : { name: distribution.packageName, unit: distribution.packageUnit, quantity: distribution.packageQuantity },
-         ...distributionSlotToResponse(schedule.slot), queueNumber: schedule.queueNumber,
-         canShowQr: status === "scheduled" && QR_VERIFICATION_REQUIREMENTS.includes(distribution.verificationRequirement),
-+        // How staff verify the beneficiary at this event (QR, QR_AND_BIOMETRIC, QR_OR_BIOMETRIC, BIOMETRIC or MANUAL),
-+        // so the app can ask for face setup before a pickup that checks the face.
-+        verificationRequirement: distribution.verificationRequirement,
-       }];
-     })).sort((a, b) => a.slotStart.localeCompare(b.slotStart) || a.scheduleId.localeCompare(b.scheduleId));
-     const history = claims.map(mobileClaim);
 diff --git a/test/mobileRateLimit.test.js b/test/mobileRateLimit.test.js
 new file mode 100644
 index 0000000..0a55135

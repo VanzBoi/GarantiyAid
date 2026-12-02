@@ -58,7 +58,7 @@ test('the app lists open programs from every page of requirements and applies th
     fetch: async (url, init) => {
       const route = url.replace('https://office.example/api/v1/mobile', '');
       requests.push(`${init.method ?? 'GET'} ${route} ${init.body ?? ''}`.trim());
-      if (route.startsWith('/beneficiaries/me/document-requirements')) return { status: 200, ok: true, json: async () => ({ data: pages[route.split('=')[1]] }) };
+      if (route.startsWith('/beneficiaries/me/document-requirements')) return { status: 200, ok: true, json: async () => ({ data: pages[/page=(\d+)/.exec(route)[1]] }) };
       return { status: 409, ok: false, json: async () => ({ error: { code: 'MISSING_REQUIRED_DOCUMENTS', message: 'Upload documents',
         details: { missingDocumentTypes: ['BARANGAY_CERTIFICATE'] } } }) };
     },
@@ -66,7 +66,7 @@ test('the app lists open programs from every page of requirements and applies th
   assert.deepEqual(plain(await api.getOpenPrograms('s')).map((program) => program.id), ['p1', 'p3']);
   await assert.rejects(api.submitProgramEnrollment('s', 'p1'), (error) => error.code === 'MISSING_REQUIRED_DOCUMENTS'
     && error.details.missingDocumentTypes[0] === 'BARANGAY_CERTIFICATE');
-  assert.deepEqual(requests, ['GET /beneficiaries/me/document-requirements?page=1', 'GET /beneficiaries/me/document-requirements?page=2',
+  assert.deepEqual(requests, ['GET /beneficiaries/me/document-requirements?page=1&pageSize=20', 'GET /beneficiaries/me/document-requirements?page=2&pageSize=20',
     'POST /beneficiaries/me/enrollments {"programId":"p1"}']);
   // The program a registration request was sent with, and what the link did with it.
   assert.equal(api.intakeProgram({ details: { program: { programId: 'p1', programCode: 'A', programName: 'Cash', application: { status: 'MISSING_REQUIRED_DOCUMENTS', message: '' } } } }).programName, 'Cash');

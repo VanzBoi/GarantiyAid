@@ -7,7 +7,12 @@
   - The mobile integration suite (11 pass) and the transfer test pass against `07a1495`.
   - Android emulator runs of the ₱1,000 pickup and of the move to a new number pass.
   - Still open from proposal 1: the `pickup_updates` server feature. Without it the app keeps its 10-second check until the first live pickup update arrives.
-- **Waiting for review:** proposal 5. Proposals 3 and 4 are designs only.
+- **Merged:** the `verificationRequirement` field on each pickup (proposal 5a), in `26c273e`.
+- **Waiting for review:**
+  - proposal 5b: one API quota per signed-in phone, `mobile-session-quota.patch`;
+  - proposal 6: face registration on the phone and chat history per account, `mobile-face-enrollment-and-chat-history.patch`;
+  - proposal 7: the app's identity check and the facilitator's face setup no longer undo each other, `mobile-identity-consent.patch`.
+- **Designs only:** proposals 3 and 4.
 
 **Checked against:**
 - backend `main` at `ef75d45` ("Add program funding and archive controls and expose identity review evidence");
@@ -19,7 +24,9 @@
 | 2 | Move a beneficiary record to a new mobile number | Backend and web | Patches and tests |
 | 3 | Program details for the app | Backend, 1 file | Design only |
 | 4 | Raw notice type on mobile notices | Backend, 1 file | Design only |
-| 5 | How each pickup checks the beneficiary, and one API quota per signed-in phone | Backend, 2 files and 1 test | Patch and tests |
+| 5 | How each pickup checks the beneficiary (5a, merged), and one API quota per signed-in phone (5b) | Backend, 1 file and 1 test | Patch and tests |
+| 6 | Face registration on the phone, and chatbot history per account | Backend, 2 migrations, 11 files | Patch and tests |
+| 7 | One biometric consent for the app's identity check and the facilitator's face setup | Backend, 2 files | Patch and tests |
 
 The app works today without any of these. Each one, once deployed, makes a screen more accurate or removes a workaround, as described below.
 
@@ -191,7 +198,7 @@ All three backend patches (1, 2 and 5) apply together on `ef75d45`:
 
 ## 5. How each pickup checks the beneficiary, and one API quota per signed-in phone
 
-**Patch:** `mobile-pickup-checks-and-session-quota.patch`. It applies cleanly on `ef75d45`, and Proposal 1 still applies after it.
+**Patch:** `mobile-session-quota.patch` (5b only). It applies cleanly on `26c273e`. Part 5a is already in `main`.
 
 ### 5a. `verificationRequirement` on each pickup
 
@@ -242,3 +249,124 @@ At the defense, or in a barangay hall, every phone on the same Wi-Fi shares one 
 **Deploy.** Apply the patch and redeploy the API. No migration and no new variables.
 
 **Rollback.** Revert the commit. Phones return to the shared address quota, and the app falls back to the next schedule.
+
+---
+
+## 6. Face registration on the phone, and chatbot history per account
+
+**Patch:** `mobile-face-enrollment-and-chat-history.patch`. It applies cleanly on `26c273e`, and proposal 5b still applies after it.
+
+### 6a. The beneficiary registers their face on the phone
+
+**Problem.** Only a Barangay Facilitator can create the face profile (`POST /beneficiaries/:id/biometrics/enroll`), so a beneficiary must visit the barangay before any pickup that checks the face (`BIOMETRIC` or `QR_AND_BIOMETRIC`).
+
+**Proposed change.**
+- **One shared enrollment service:** the staff enrollment logic moves, unchanged, into `src/modules/biometrics/biometricEnrollment.service.js`. Staff (`enroll`, `re-enroll`) and the phone use the same code, so the web face check (`claims/verify-biometric`) matches the same profile. The staff responses and checks are the same as before.
+- **New routes:**
+  - `POST /api/v1/mobile/beneficiaries/me/biometrics/enroll`
+  - `POST /api/v1/mobile/beneficiaries/me/biometrics/re-enroll`
+  - Both take multipart `faceCapture` and an optional `consentId`, and use `biometricRateLimiter`.
+- **When the phone may register a face.** All of these must hold:
+  - the account is linked and the record is active;
+  - the **Admin has approved the identity** (`identityStatus = APPROVED`);
+  - the face service runs in `REMOTE` mode, never simulated;
+  - there is an active biometric consent;
+  - the capture passes the liveness (anti-spoofing) check.
+- **Anti-impersonation.** The selfie must match the **accepted photo ID the Admin approved** (`compareIdentityPortrait`, the same check as `/me/identity`). Otherwise it is refused with `FACE_ID_MISMATCH` and nothing is stored.
+- **Duplicates.** The existing duplicate-face scan runs. A match sets `PENDING_DUPLICATE_REVIEW` and opens a duplicate case, exactly as for staff.
+- **Audit.** Every outcome is recorded: `BIOMETRIC_PROFILE_ENROLLED`, `BIOMETRIC_PROFILE_REENROLLED`, `BIOMETRIC_POSSIBLE_DUPLICATE_FLAGGED` and `BIOMETRIC_ENROLLMENT_REJECTED`. The `actorType` is `BENEFICIARY`, and the details include `selfEnrolled: true`.
+- **What the app is told.**
+  - `GET /me/biometrics` returns `selfEnrollment: { available, reason }`, and `profile.selfEnrolled`.
+  - The profile lists the `face_enrollment` server feature.
+
+### 6b. Chatbot history per account
+
+**Problem.** Mobile chatbot sessions are anonymous and use a device token. The history is lost when the beneficiary changes phones, and `/chatbot/history` is for System Administrators only.
+
+**Proposed change.**
+- `chatbot_sessions` gets `mobile_account_id` and `mobile_hidden_at`.
+- New routes under `/api/v1/mobile/beneficiaries/me/chat/sessions`: list, create, read, messages, escalate, end, and hide all. They reuse the chatbot controller, use the account's session instead of a device token, and are rate limited.
+- An account can read only its own conversations; another account gets 404. A hand-off to staff uses the existing escalation queue.
+- The profile lists the `chat_history` server feature.
+
+### Database
+
+Two additive migrations; no old migration is changed:
+- `20261203010000_mobile_chat_history`: `chatbot_sessions.mobile_account_id` (a foreign key, `ON DELETE SET NULL`) and `mobile_hidden_at`, plus an index.
+- `20261203011000_mobile_self_biometric_enrollment`: `biometric_data.enrolled_by` becomes nullable, and the patch adds `self_enrolled BOOLEAN NOT NULL DEFAULT false`. Staff enrollments keep recording the staff member.
+
+### API contract
+
+- New routes only. The existing routes and responses are unchanged.
+- The responses gain additive fields: `selfEnrollment`, `profile.selfEnrolled`, the `face_enrollment` and `chat_history` server features, and `biometricProfile.selfEnrolled` on the staff side.
+
+### Web
+
+No change is needed. The web app does not read `enrolledBy`, and face verification reads the profile by beneficiary.
+
+### Security
+
+- Face registration is allowed only after the Admin's identity approval, and only for a face that matches the approved photo ID and passes liveness.
+- The duplicate scan, encryption of the template, the raw capture (never stored) and the rate limits are the same as for staff.
+
+### Tests
+
+| Run | Result |
+|---|---|
+| Backend `npm test` on `26c273e` + patch | 540 pass, 0 fail, 13 skipped |
+| Mobile integration `shared-face-pickup.integration.cjs` (new, patched backend) | Pass. The test checks: no registration before the Admin's approval; a spoof and another person's face are refused and nothing is stored; the beneficiary's own face is self-enrolled and audited; the facilitator's face check refuses another person's face and matches the beneficiary's; then QR scan, release, the live `ASSISTANCE_RELEASED` update and one phone alert for the release notice; the released QR is refused; re-enrollment after expiry; chatbot history and the hand-off to staff on a second phone of the same account, and refused for another account |
+| Whole mobile integration suite, patched backend | 12 pass, 1 skipped |
+| Whole mobile integration suite, current backend `26c273e` (without the patch) | 11 pass, 2 skipped. The app falls back to the facilitator path and to chats kept on the phone. |
+
+**Android emulator, against the patched backend:** the beneficiary was shown "Not enrolled" with **Take a live selfie**, and the camera opened. After the selfie, "Face setup complete". On the facilitator's face check, another person's face gave `BIOMETRIC_NO_MATCH` and the beneficiary's own face matched. The QR scan and the release followed, and the open QR pass changed by itself to "Assistance received". Scanning the same QR again gave `QR_TOKEN_ALREADY_USED`.
+
+### Deploy
+
+1. Apply the patch.
+2. Run `npx prisma migrate deploy`.
+3. Redeploy the API.
+
+There are no new environment variables. The face service must run in `REMOTE` mode, as it does in production.
+
+### Rollback
+
+Revert the commit.
+- The two columns can stay; they are nullable or defaulted.
+- Self-enrolled profiles stay valid for face verification.
+- The app goes back to the facilitator path when `face_enrollment` is not listed.
+
+---
+
+## 7. One biometric consent for the app's identity check and the facilitator's face setup
+
+**Patch:** `mobile-identity-consent.patch`. It applies cleanly on `7cc46bc`. Proposals 5b and 6 still apply after it.
+
+**Problem.** The app and the web app each record a biometric consent, and each one revokes the other. Found by running both orders against `7cc46bc`:
+
+| Order | What happens today |
+|---|---|
+| The facilitator records consent and saves the face on the web, then the beneficiary verifies identity in the app | The app's selfie is refused with `CONSENT_REQUIRED`, because `submitIdentity` accepts only a consent with `recordedByBeneficiaryId`. The app shows the consent as active, so the beneficiary cannot continue. If they agree in the app, `giveMobileBiometricConsent` revokes the facilitator's consent **and the face profile saved with it**. |
+| The beneficiary's selfie matched, then the facilitator records a consent on the web | The web revokes the app's consent. The Admin's approval then fails with `IDENTITY_REVIEW_CHANGED`, and the app stays at "Waiting for Admin approval". |
+
+**Proposed change** (`mobileIdentity.service.js`, `mobileBiometrics.service.js`):
+- The identity check accepts the beneficiary's active consent, whether they agreed in the app or the facilitator recorded it in person.
+- The Admin's approval needs an active consent for the beneficiary, not the exact consent used for the selfie. A withdrawn consent still blocks the approval.
+- When the beneficiary agrees in the app while a consent the facilitator recorded is active, that consent and the saved face profile stay.
+
+**Not changed:** routes, responses, the schema, the web app, and the staff consent form.
+
+### Tests
+
+| Run | Result |
+|---|---|
+| Backend `npm test` on `7cc46bc` + patch | 541 pass, 0 fail, 13 skipped |
+| Mobile `shared-face-consent.integration.cjs`, patched backend | Pass. Web first: the identity selfie matches with the facilitator's consent, the face profile stays enrolled, and the Admin approves. A consent renewed on the web after the selfie: the Admin approves. A consent withdrawn in the app: the approval is refused. |
+| The same test on `7cc46bc` without the patch | Shows `CONSENT_REQUIRED` for the web-first order |
+
+### Deploy
+
+Apply the patch and redeploy the API. No migration or environment variable.
+
+### Rollback
+
+Revert the commit.
