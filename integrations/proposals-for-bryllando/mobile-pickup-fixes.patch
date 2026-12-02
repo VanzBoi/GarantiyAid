@@ -20,13 +20,13 @@ index 325672d..5c900e1 100644
        const responseBody = releaseResponse(releasedClaim, receipt);
        await saveIdempotencyRecord({
 diff --git a/src/realtime/socket.js b/src/realtime/socket.js
-index f39d100..690d893 100644
+index 629e962..6529632 100644
 --- a/src/realtime/socket.js
 +++ b/src/realtime/socket.js
-@@ -15,6 +15,8 @@ const MOBILE_UPDATE_TYPES = new Set([
-   "SCHEDULE_PUBLISHED", "SCHEDULE_CHANGED", "SCHEDULE_CANCELLED",
+@@ -16,6 +16,8 @@ const MOBILE_UPDATE_TYPES = new Set([
    "CLAIM_VERIFIED", "ASSISTANCE_RELEASED", "BENEFIT_CREDITED_SIMULATED", "BENEFIT_REVERSED_SIMULATED",
    "TRANSFER_RECEIVED_SIMULATED", "SIMULATED_PAYOUT_COMPLETED",
+   "BENEFICIARY_ACCESS_REMOVED",
 +  // Physical pickups: the cash authorized for the counter, the cash handover, and a moved or cancelled pickup.
 +  "CASH_PICKUP_CREDITED", "CASH_PICKUP_COMPLETED", "PICKUP_RESCHEDULED", "PICKUP_CANCELLED",
  ]);

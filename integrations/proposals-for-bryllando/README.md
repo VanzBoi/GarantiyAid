@@ -1,0 +1,158 @@
+# Backend and web proposals for the beneficiary app
+
+**For:** Bryllando, owner of `garantiyaid-backend` and `garantiyaid-frontend`.
+
+**Status:** proposals only. Nothing here was committed, pushed or deployed to your repositories. Each one waits for your review and approval.
+
+**Checked against:**
+- backend `main` at `0437366` ("Archive beneficiaries and revoke mobile claim access");
+- web `main` at `e0308a9`.
+
+| # | Proposal | What changes | Ready |
+|---|---|---|---|
+| 1 | Pickup live updates and handover notice | Backend, 3 files | Patch and tests |
+| 2 | Move a beneficiary record to a new mobile number | Backend and web | Patches and tests |
+| 3 | Program details for the app | Backend, 1 file | Design only |
+| 4 | Raw notice type on mobile notices | Backend, 1 file | Design only |
+
+The app works today without any of these. Each one, once deployed, makes a screen more accurate or removes a workaround, as described below.
+
+---
+
+## 1. Pickup live updates and the handover notice
+
+**Patch:** `mobile-pickup-fixes.patch`. It applies cleanly on `0437366`.
+
+**Problem.** Two things go wrong with pickups:
+- The open app is not told when DSWD authorizes a cash credit, when staff record a cash handover, or when a pickup is moved or cancelled. The beneficiary sees the change only after a refresh.
+- The handover notice reads "₱1000.00 handed over for **undefined**. Receipt …".
+
+**Root cause.**
+- `src/realtime/socket.js` `MOBILE_UPDATE_TYPES` does not list `CASH_PICKUP_CREDITED`, `CASH_PICKUP_COMPLETED`, `PICKUP_RESCHEDULED` or `PICKUP_CANCELLED`. `publishBeneficiaryEvent` therefore drops them, even though `notifyBeneficiaries` and `announceStoredPickupNotices` send them.
+- `distributionClaimRelease.controller.js` builds the notice text from `currentDistribution.title`. `getDistributionClaimParentOrThrow` does not select `title`.
+
+**Proposed change.**
+- Add the four types to `MOBILE_UPDATE_TYPES`.
+- Build the notice text from `claim.distribution.title`, which `claimPublicSelect` already selects.
+
+**Affected files:**
+- `src/realtime/socket.js`
+- `src/modules/distributions/distributionClaimRelease.controller.js`
+- `test/mobileUpdates.test.js`
+
+**API contract.** No route, request or response changes. The `beneficiary.updated` Socket.IO event now also carries these four types, with the same payload shape (`type`, `notificationId`, `claimId`, `distributionId`, `scheduleId`).
+
+**Security.** None new. The events still go only to the beneficiary's own room, and they carry no names or amounts.
+
+**Tests.** Backend `npm test`: 537 pass, 0 fail, 13 skipped. `test/mobileUpdates.test.js` now checks that the four types reach the open app.
+
+**Deploy.** Apply the patch and redeploy the API. No migration and no new variables.
+
+**Rollback.** Revert the commit and redeploy. The app already handles both cases: without the live update it re-reads every 10 seconds while a pickup is under way, and it writes its own notice text.
+
+---
+
+## 2. Move a beneficiary record to a new mobile number (assisted recovery)
+
+**Patches:**
+- `backend-account-transfer.patch`, which applies on `0437366`;
+- `web-account-transfer.patch`, for `MobileAccountRequestsDialog.jsx`.
+
+**Mobile test (written, waiting for the backend):** `shared-transfer.integration.cjs`.
+
+**Problem.** A beneficiary who lost the SIM linked to their record registers from a new number. Staff can only choose **Refer to account recovery**. The app then tells the person to log in with the old number, which they no longer have, so they cannot get back in.
+
+**Root cause.** `POST /mobile-account-requests/:accountId/decision` accepts LINK, REGISTER_AND_LINK, RECOVERY and REJECT. Nothing moves an existing link to a new phone login.
+
+**Proposed change.** A new decision, `TRANSFER` (web label: **Move record to this number**).
+
+**Who can do it:**
+- **System Administrators only.** Any other role gets `403 MOBILE_TRANSFER_FORBIDDEN`.
+
+**What must already be true:**
+- **Identity check:** the request must have a submitted photo ID and live selfie, and a face check that matches this record (the same `assertIntakeMatch` rule as LINK).
+- **Staff confirmation:** `confirmedIdentity: true` and a note of at least 5 characters, like LINK.
+- **Same barangay:** the target must be the record's active, linked mobile account in the same barangay and within the staff member's scope.
+
+**What happens:**
+- **The link stays with the record:** the identity approval, consent, documents, applications and claims do not change.
+- **Only the phone login moves:** the new number's login is attached to the record's link.
+- **Duplicate links are prevented:** `linkId` is unique, so the change frees the new login's pointer first, moves the old login onto the request, and then points the new login at the record. One phone login per link at all times.
+- **The old number is shut out:**
+  - its sessions are revoked in the same transaction;
+  - its live sockets close after commit;
+  - its push registrations are deleted;
+  - after logging in again it opens nothing and sees: "This record now opens with another mobile number. Contact the barangay office if this was not you."
+- **Audit:** the change is logged as `MOBILE_ACCOUNT_TRANSFERRED`, with the record, the request, whether a session was revoked, and the staff note.
+- **Concurrency:** the whole change runs as one Serializable transaction with revision checks, the same as the other decisions.
+
+**Web.** When the selected record already has a mobile account, a System Administrator sees **Move record to this number**. It is enabled only after a matching face check. The confirmation dialog explains that the old number will be signed out, and asks for the "I verified …" checkbox and a reason.
+
+**API contract.** One additive branch in the decision body: `{ decision: "TRANSFER", beneficiaryId, confirmedIdentity: true, revision, intakeRevision, note }`. The existing decisions are unchanged.
+
+**Security.**
+- Admin-only, with a face match required.
+- The old sessions are revoked in the same transaction, so there is no window in which both numbers work.
+- The note "This record now opens with another number" warns the old number's holder if the move was not requested.
+
+**Tests:**
+- **Backend:** `npm test`, 537 pass, 0 fail.
+- **Web:** `npm test`, 328 pass; `vite build` succeeds.
+- **Mobile integration test against the patched backend** (pass), which covers the whole flow:
+  1. The old number is linked.
+  2. The new number registers and is referred to recovery.
+  3. It registers again.
+  4. A facilitator gets 403.
+  5. An admin moves the record.
+  6. The new number opens the record with the same identity status.
+  7. The old number gets 401, and after logging in again sees the "moved" note.
+  8. The move is audited.
+
+**Deploy.** Apply both patches and redeploy the API and the web app. No migration. After that, the app can offer "Use this number instead" again. That button is currently removed, because the deployed backend cannot move a record.
+
+**Rollback.** Revert both commits. Records already moved stay valid, because they use ordinary LINKED rows. Recovery referrals keep working as before.
+
+---
+
+## 3. Program details for the app (design only)
+
+**Problem.** The app's program list shows only the name and required documents. It cannot show a description, eligibility or deadline, although the backend enforces application dates.
+
+**Root cause.** `GET /beneficiaries/me/document-requirements` (`mobileDocuments.controller.js`) selects only `programId`, `programCode`, `programName`, `status` and the document fields.
+
+**Proposed change.** Also return:
+- `description`;
+- the active eligibility criteria as plain text (`criterionName`; no hidden thresholds);
+- `applicationStartDate` and `applicationEndDate`.
+
+**Affected file:** `src/modules/mobile/mobileDocuments.controller.js`.
+
+**API contract.** Additive fields in each program object. Older apps ignore them.
+
+**Security.** Public program information only.
+
+**Tests.** None yet: this is a design. Extend the controller test to check the new fields.
+
+**Deploy.** No migration. **Rollback:** revert the commit. The app keeps working without the fields.
+
+---
+
+## 4. Raw notice type on mobile notices (design only)
+
+**Problem.** The app matches pickup notices to their records by their English title. That works, but it breaks if a title is reworded.
+
+**Root cause.** `getMobileNotifications` maps `notificationType` to a broad group (`claim`, `schedule`, `account`) and drops the original type.
+
+**Proposed change:**
+- Add `event: row.notificationType` (for example `CASH_PICKUP_COMPLETED`) to each item.
+- Optionally, change "Open Wallet" to "Open My Assistance" in the notice texts.
+
+**Affected file:** `src/modules/mobile/mobileNotifications.service.js`.
+
+**API contract.** One additive field.
+
+**Security.** None: these are the beneficiary's own notices.
+
+**Tests.** None yet: this is a design.
+
+**Deploy and rollback.** No migration. Revert to roll back; the app falls back to matching by title.

@@ -1,0 +1,104 @@
+diff --git a/src/modules/beneficiaries/mobileAccount.routes.js b/src/modules/beneficiaries/mobileAccount.routes.js
+index cb3a3c5..b96c6e5 100644
+--- a/src/modules/beneficiaries/mobileAccount.routes.js
++++ b/src/modules/beneficiaries/mobileAccount.routes.js
+@@ -14,6 +14,7 @@ import { authenticateMobile } from "./mobileAccount.auth.js";
+ import { beneficiaryAccessScope, BENEFICIARY_CREATE_ROLES } from "./beneficiary.policy.js";
+ import { assertNoPotentialDuplicateBeneficiary, beneficiarySelect, createBeneficiaryRecord } from "./beneficiary.service.js";
+ import { createBeneficiarySchema } from "./beneficiary.schemas.js";
++import { closeMobileSessionSockets } from "../../realtime/socket.js";
+ import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
+ import { assertIntakeMatch, burialIntakeDecisionSchema, compareIntakeFace, completeRegistrationIntake, finishIntake, getStaffIntake, intakeCorrectionSchema, intakeDetailsSelect, intakeStaffScope, intakeToResponse, readIntakeSelfie, reviewBurialIntake } from "../mobile/mobileIntake.service.js";
+ 
+@@ -32,6 +33,8 @@ const decisionSchema = z.discriminatedUnion("decision", [
+   z.object({ decision: z.literal("LINK"), beneficiaryId: z.uuid(), confirmedIdentity: z.literal(true), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000) }).strict(),
+   z.object({ decision: z.literal("REGISTER_AND_LINK"), beneficiary: createBeneficiarySchema, confirmedIdentity: z.literal(true), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000), verificationMethod: z.literal("IN_PERSON").optional() }).strict(),
+   z.object({ decision: z.literal("RECOVERY"), beneficiaryId: z.uuid(), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(500) }).strict(),
++  // Assisted recovery: the record's linked mobile account moves to this request's phone number (the old number signs out).
++  z.object({ decision: z.literal("TRANSFER"), beneficiaryId: z.uuid(), confirmedIdentity: z.literal(true), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000) }).strict(),
+   z.object({ decision: z.literal("REJECT"), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000), targets: intakeCorrectionSchema.shape.targets }).strict(),
+ ]);
+ const accountSelect = {
+@@ -190,6 +193,49 @@ staffMobileAccountRoutes.get("/:accountId", validateParams(paramsSchema), asyncH
+   res.json({ success: true, data: { account: staffAccountResponse(account) } });
+ }));
+ 
++export const MOBILE_TRANSFER_NOTE = "This record now opens with another mobile number. Contact the barangay office if this was not you.";
++
++/**
++ * Moves a beneficiary's linked mobile account to the phone number of a new, face-matched request. The link (identity
++ * approval, consent, notices) stays with the record; only the phone login changes. The old number is signed out and
++ * left with this request, marked as moved, so it opens nothing.
++ */
++async function transferLinkedAccount(tx, { existing, intake, beneficiaryId, revision, note, scope, userId, ipAddress, signedOut }) {
++  const newPhone = await tx.beneficiaryMobileAccount.findUnique({ where: { linkId: existing.accountId }, select: { accountId: true } });
++  if (!newPhone || !intake) {
++    throw new AppError(409, "MOBILE_REGISTRATION_EVIDENCE_REQUIRED", "The beneficiary must submit their photo ID and live selfie from the new number first.");
++  }
++  await assertIntakeMatch(tx, intake, beneficiaryId);
++  const target = await tx.mobileBeneficiaryAccount.findFirst({
++    where: { beneficiaryId, status: "LINKED", barangayId: existing.barangayId, beneficiary: { is: { ...scope, status: "ACTIVE" } } },
++    select: { accountId: true, phoneLogin: { select: { accountId: true } } },
++  });
++  if (!target) throw new AppError(409, "MOBILE_TRANSFER_TARGET_NOT_FOUND", "This record has no linked mobile account to move. Link the request instead.");
++  const now = new Date();
++  // linkId is unique: free the new number's pointer, give the old number this request, then point the new number at the record.
++  await tx.beneficiaryMobileAccount.update({ where: { accountId: newPhone.accountId }, data: { linkId: null } });
++  const oldPhone = target.phoneLogin;
++  if (oldPhone) {
++    await tx.beneficiaryMobileAccount.update({ where: { accountId: oldPhone.accountId }, data: { linkId: existing.accountId } });
++    const sessions = await tx.beneficiaryMobileSession.findMany({ where: { accountId: oldPhone.accountId, revokedAt: null }, select: { sessionId: true } });
++    signedOut.push(...sessions.map((session) => session.sessionId));
++    await tx.beneficiaryMobileSession.updateMany({ where: { accountId: oldPhone.accountId, revokedAt: null }, data: { revokedAt: now } });
++    await tx.beneficiaryMobilePushDevice.deleteMany({ where: { accountId: oldPhone.accountId } });
++  }
++  await tx.beneficiaryMobileAccount.update({ where: { accountId: newPhone.accountId }, data: { linkId: target.accountId } });
++  const moved = await tx.mobileBeneficiaryAccount.updateMany({
++    where: { accountId: existing.accountId, status: "PENDING", revision, ...scope },
++    data: { status: "REJECTED", beneficiaryId: null, revision: { increment: 1 }, reviewNote: MOBILE_TRANSFER_NOTE, reviewedAt: now, reviewedById: userId },
++  });
++  if (moved.count !== 1) throw conflict();
++  await completeRegistrationIntake(tx, intake, beneficiaryId);
++  await tx.auditLog.create({ data: {
++    userId, action: "MOBILE_ACCOUNT_TRANSFERRED", entityAffected: "MOBILE_ACCOUNT", recordId: target.accountId, ipAddress,
++    details: { beneficiaryId, requestId: existing.accountId, previousNumberSignedOut: Boolean(oldPhone), note },
++  } });
++  return tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: target.accountId }, select: accountSelect });
++}
++
+ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchema), validateBody(decisionSchema), asyncHandler(async (req, res) => {
+   const { accountId } = req.validatedParams;
+   const { decision, revision, note, targets, intakeRevision: evidenceRevision, beneficiary: registration, verificationMethod } = req.validatedBody;
+@@ -199,8 +245,13 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
+   if (inPerson && req.staffUser.role !== "SYSTEM_ADMIN") {
+     throw new AppError(403, "IN_PERSON_REVIEW_FORBIDDEN", "A System Administrator must complete the in-person identity review.");
+   }
++  if (decision === "TRANSFER" && req.staffUser.role !== "SYSTEM_ADMIN") {
++    throw new AppError(403, "MOBILE_TRANSFER_FORBIDDEN", "A System Administrator must move a record to a new mobile number.");
++  }
+   const scope = beneficiaryAccessScope(req.staffUser);
+   const ipAddress = clientIpAddress(req);
++  // Sessions of the old number that a transfer signs out; their live connections close after the commit.
++  let signedOut = [];
+   try {
+     const account = await prisma.$transaction(async tx => {
+       let { beneficiaryId } = req.validatedBody;
+@@ -215,6 +266,10 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
+         throw new AppError(409, "MOBILE_REGISTRATION_EVIDENCE_REQUIRED", "The beneficiary must submit their photo ID and live selfie from the mobile app before you can link this request.");
+       }
+       if (intake && (intake.status !== "SUBMITTED" || intake.revision !== evidenceRevision)) throw conflict();
++      if (decision === "TRANSFER") {
++        signedOut = [];
++        return transferLinkedAccount(tx, { existing, intake, beneficiaryId, revision, note, scope, userId: req.auth.userId, ipAddress, signedOut });
++      }
+       if (decision === "RECOVERY") {
+         const occupied = await tx.beneficiary.findFirst({ where: { beneficiaryId, ...scope, barangayId: existing.barangayId,
+           mobileAccount: { is: { status: "LINKED" } } }, select: { beneficiaryId: true } });
+@@ -261,6 +316,7 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
+       } });
+       return tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId }, select: accountSelect });
+     }, { isolationLevel: "Serializable" });
++    for (const sessionId of signedOut) closeMobileSessionSockets(sessionId);
+     res.json({ success: true, data: { account } });
+   } catch (error) {
+     if (error.code === "P2034") throw conflict();

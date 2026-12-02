@@ -1,0 +1,51 @@
+diff --git a/src/components/beneficiaries/MobileAccountRequestsDialog.jsx b/src/components/beneficiaries/MobileAccountRequestsDialog.jsx
+index 846237d..9bea626 100644
+--- a/src/components/beneficiaries/MobileAccountRequestsDialog.jsx
++++ b/src/components/beneficiaries/MobileAccountRequestsDialog.jsx
+@@ -116,10 +116,10 @@ function LinkReview({ isAdmin, account, token, onSessionExpired, onReviewed, onO
+         decision: decision.type, revision: account.revision, note,
+         ...(intake ? { intakeRevision: intake.revision } : {}),
+         ...(decision.type === 'REJECT' && correctionTargets.length ? { targets: correctionTargets } : {}),
+-        ...(decision.type === 'LINK' ? { beneficiaryId: decision.person.beneficiaryId, confirmedIdentity: true } : decision.type === 'RECOVERY' ? { beneficiaryId: decision.person.beneficiaryId } : {}),
++        ...(['LINK', 'TRANSFER'].includes(decision.type) ? { beneficiaryId: decision.person.beneficiaryId, confirmedIdentity: true } : decision.type === 'RECOVERY' ? { beneficiaryId: decision.person.beneficiaryId } : {}),
+       })
+       setDecision(null)
+-      onReviewed(decision.type === 'LINK' ? 'Mobile account linked to the existing beneficiary.' : decision.type === 'RECOVERY' ? 'Applicant referred to account recovery.' : 'Request returned for correction.', updated.status)
++      onReviewed(decision.type === 'LINK' ? 'Mobile account linked to the existing beneficiary.' : decision.type === 'TRANSFER' ? 'Record moved to the new mobile number. The old number was signed out.' : decision.type === 'RECOVERY' ? 'Applicant referred to account recovery.' : 'Request returned for correction.', updated.status)
+     } catch (failure) {
+       if (isSessionExpiredError(failure)) onSessionExpired()
+       else setDecisionError(`${getAuthErrorMessage(failure)} Close this confirmation and refresh the requests if the record changed.`)
+@@ -169,7 +169,7 @@ function LinkReview({ isAdmin, account, token, onSessionExpired, onReviewed, onO
+       {(nameDiffers || birthDateDiffers) && <p className="mt-4 rounded-lg border border-line bg-slate-50 p-3 text-sm text-copy">
+         {nameDiffers && birthDateDiffers ? 'The name and birth date differ from the mobile request.' : nameDiffers ? 'The name differs from the mobile request.' : 'The birth date differs from the mobile request.'} Check the official evidence or request a correction.
+       </p>}
+-      {(selectedIsLinked || exactLinkedMatch) && <p className="mt-4 text-sm text-copy">{selectedIsLinked ? 'This record belongs to an existing mobile account. Use account recovery if the applicant needs access.' : 'A record with the same name and birth date already has a mobile account. Select the record to compare face evidence, or use account recovery.'}</p>}
++      {(selectedIsLinked || exactLinkedMatch) && <p className="mt-4 text-sm text-copy">{selectedIsLinked ? `This record belongs to an existing mobile account. If the applicant can no longer use that number, check the face for this record${isAdmin ? ' and move the record to this number' : '; a System Administrator can then move the record to this number'}. Otherwise use account recovery.` : 'A record with the same name and birth date already has a mobile account. Select the record to compare face evidence, or use account recovery.'}</p>}
+       {intake && !exactLinkedMatch && <div className="mt-4 space-y-2">
+         {(!needsPhotoId && !needsSelfie && targetCheck?.result !== 'MISMATCH') && (
+           <button type="button" className="ga-btn-secondary" disabled={checkingFace || !searchReady} onClick={checkFace}>{checkingFace ? 'Checking face…' : targetCheck?.result === 'UNAVAILABLE' ? 'Retry face check' : selected ? 'Check face for selected record' : 'Check face against photo ID'}</button>
+@@ -187,17 +187,18 @@ function LinkReview({ isAdmin, account, token, onSessionExpired, onReviewed, onO
+       </section>
+       <div className="flex flex-col gap-2 border-t border-line pt-4 sm:flex-row sm:flex-wrap sm:justify-end">
+         <button type="button" className="ga-btn-secondary" disabled={Boolean(intakeId && !intake) || checkingFace} onClick={requestCorrection}>{needsSelfie ? 'Request new selfie' : needsPhotoId ? 'Request clearer photo ID' : 'Request correction'}</button>
++        {isAdmin && selected && selectedIsLinked && <button type="button" className="ga-btn-primary" aria-describedby={intake ? 'mobile-face-check-help' : undefined} disabled={!intake || !faceReady || checkingFace || !searchReady} onClick={() => { setIdentityChecked(false); setDecisionError(''); setDecision({ type: 'TRANSFER', person: selected }) }}><Icon name="mobile" className="size-4" />Move record to this number</button>}
+         {selected && !selectedIsLinked && <button type="button" className="ga-btn-primary" aria-describedby={intake ? 'mobile-face-check-help' : undefined} disabled={!faceReady || checkingFace || !searchReady} onClick={() => { setIdentityChecked(false); setDecisionError(''); setDecision({ type: 'LINK', person: selected }) }}><Icon name="mobile" className="size-4" />Review account link</button>}
+         {!selected && !exactLinkedMatch && <button type="button" className="ga-btn-primary" aria-describedby={inPerson && !checkingFace ? 'mobile-in-person-help' : intake ? 'mobile-face-check-help' : undefined} disabled={(!faceReady && !inPerson) || checkingFace || !searchReady} onClick={beginRegistration}>Register and link beneficiary</button>}
+       </div>
+     </>}
+     <ConfirmationDialog open={Boolean(decision)} onCancel={() => setDecision(null)} onConfirm={confirm} error={decisionError}
+-      title={decision?.type === 'RECOVERY' ? 'Refer this person for assisted recovery?' : decision?.type === 'APPROVE' ? 'Approve this account identity?' : decision?.type === 'LINK' ? 'Link this mobile account?' : 'Request an identity correction'}
+-      description={decision?.type === 'RECOVERY' ? 'The applicant will be directed to the barangay office to recover the existing account. Record why this referral is needed.' : decision?.type === 'APPROVE' ? 'Confirm that the accepted photo ID belongs to the linked beneficiary. The beneficiary will see Verified in the mobile app.' : decision?.type === 'LINK' ? `Link ${fullName(account)} to ${fullName(decision.person)}, born ${date(decision.person.birthDate)}. This uses the existing record and keeps its documents and applications.` : 'Explain which identity details or evidence the account owner must correct. They can resubmit from the mobile app.'}
+-      reasonLabel={decision?.type === 'APPROVE' ? 'Identity evidence reviewed' : decision?.type === 'LINK' ? 'Evidence checked and account ownership confirmed' : 'Correction needed'}
+-      actionLabel={decision?.type === 'RECOVERY' ? 'Refer for recovery' : decision?.type === 'APPROVE' ? 'Approve identity' : decision?.type === 'LINK' ? 'Confirm account link' : 'Send correction request'}
+-      confirmDisabled={decision?.type === 'LINK' && !identityChecked}>
+-      {decision?.type === 'LINK' && <label className="mt-4 flex items-start gap-3 text-sm leading-6"><input type="checkbox" className="mt-1 size-4 shrink-0 accent-brand-blue" checked={identityChecked} onChange={event => setIdentityChecked(event.target.checked)} /><span>I verified that this mobile account belongs to the person in this beneficiary record.</span></label>}
++      title={decision?.type === 'TRANSFER' ? 'Move this record to the new mobile number?' : decision?.type === 'RECOVERY' ? 'Refer this person for assisted recovery?' : decision?.type === 'APPROVE' ? 'Approve this account identity?' : decision?.type === 'LINK' ? 'Link this mobile account?' : 'Request an identity correction'}
++      description={decision?.type === 'TRANSFER' ? `${fullName(decision.person)}'s record will open with this request's mobile number. The old number is signed out and can no longer open the record. Identity approval, documents and assistance stay with the record. Record how you confirmed the person's identity.` : decision?.type === 'RECOVERY' ? 'The applicant will be directed to the barangay office to recover the existing account. Record why this referral is needed.' : decision?.type === 'APPROVE' ? 'Confirm that the accepted photo ID belongs to the linked beneficiary. The beneficiary will see Verified in the mobile app.' : decision?.type === 'LINK' ? `Link ${fullName(account)} to ${fullName(decision.person)}, born ${date(decision.person.birthDate)}. This uses the existing record and keeps its documents and applications.` : 'Explain which identity details or evidence the account owner must correct. They can resubmit from the mobile app.'}
++      reasonLabel={decision?.type === 'APPROVE' ? 'Identity evidence reviewed' : ['LINK', 'TRANSFER'].includes(decision?.type) ? 'Evidence checked and account ownership confirmed' : 'Correction needed'}
++      actionLabel={decision?.type === 'TRANSFER' ? 'Move record' : decision?.type === 'RECOVERY' ? 'Refer for recovery' : decision?.type === 'APPROVE' ? 'Approve identity' : decision?.type === 'LINK' ? 'Confirm account link' : 'Send correction request'}
++      confirmDisabled={['LINK', 'TRANSFER'].includes(decision?.type) && !identityChecked}>
++      {['LINK', 'TRANSFER'].includes(decision?.type) && <label className="mt-4 flex items-start gap-3 text-sm leading-6"><input type="checkbox" className="mt-1 size-4 shrink-0 accent-brand-blue" checked={identityChecked} onChange={event => setIdentityChecked(event.target.checked)} /><span>I verified that this mobile account belongs to the person in this beneficiary record.</span></label>}
+       {decision?.type === 'REJECT' && intake && <IntakeCorrectionTargets intake={intake} selected={correctionTargets} onChange={setCorrectionTargets} />}
+     </ConfirmationDialog>
+   </section>
