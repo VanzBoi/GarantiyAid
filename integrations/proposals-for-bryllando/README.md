@@ -5,8 +5,8 @@
 **Status:** proposals only. Nothing here was committed, pushed or deployed to your repositories. Each one waits for your review and approval.
 
 **Checked against:**
-- backend `main` at `0437366` ("Archive beneficiaries and revoke mobile claim access");
-- web `main` at `e0308a9`.
+- backend `main` at `ef75d45` ("Add program funding and archive controls and expose identity review evidence");
+- web `main` at `6a43e34` ("Refine identity review and add program funding, intake, and recovery controls").
 
 | # | Proposal | What changes | Ready |
 |---|---|---|---|
@@ -21,7 +21,7 @@ The app works today without any of these. Each one, once deployed, makes a scree
 
 ## 1. Pickup live updates and the handover notice
 
-**Patch:** `mobile-pickup-fixes.patch`. It applies cleanly on `0437366`.
+**Patch:** `mobile-pickup-fixes.patch`. It applies cleanly on `ef75d45`.
 
 **Problem.** Two things go wrong with pickups:
 - The open app is not told when DSWD authorizes a cash credit, when staff record a cash handover, or when a pickup is moved or cancelled. The beneficiary sees the change only after a refresh.
@@ -44,7 +44,7 @@ The app works today without any of these. Each one, once deployed, makes a scree
 
 **Security.** None new. The events still go only to the beneficiary's own room, and they carry no names or amounts.
 
-**Tests.** Backend `npm test`: 537 pass, 0 fail, 13 skipped. `test/mobileUpdates.test.js` now checks that the four types reach the open app.
+**Tests.** Backend `npm test` on `ef75d45`: 540 pass, 0 fail, 13 skipped. `test/mobileUpdates.test.js` now checks that the four types reach the open app.
 
 **Deploy.** Apply the patch and redeploy the API. No migration and no new variables.
 
@@ -55,8 +55,8 @@ The app works today without any of these. Each one, once deployed, makes a scree
 ## 2. Move a beneficiary record to a new mobile number (assisted recovery)
 
 **Patches:**
-- `backend-account-transfer.patch`, which applies on `0437366`;
-- `web-account-transfer.patch`, for `MobileAccountRequestsDialog.jsx`.
+- `backend-account-transfer.patch`, rebased on `ef75d45` (the decision result now also carries the registration program and staff notices that `ef75d45` added);
+- `web-account-transfer.patch`, for `MobileAccountRequestsDialog.jsx`, rebased on `6a43e34`.
 
 **Mobile test (written, waiting for the backend):** `shared-transfer.integration.cjs`.
 
@@ -96,8 +96,8 @@ The app works today without any of these. Each one, once deployed, makes a scree
 - The note "This record now opens with another number" warns the old number's holder if the move was not requested.
 
 **Tests:**
-- **Backend:** `npm test`, 537 pass, 0 fail.
-- **Web:** `npm test`, 328 pass; `vite build` succeeds.
+- **Backend** (`ef75d45` + patch): `npm test`, 540 pass, 0 fail.
+- **Web** (`6a43e34` + patch): `npm test`, 328 pass; `vite build` succeeds.
 - **Mobile integration test against the patched backend** (pass), which covers the whole flow:
   1. The old number is linked.
   2. The new number registers and is referred to recovery.

@@ -1,0 +1,849 @@
+diff --git a/.env.example b/.env.example
+index 9990a33..71991c6 100644
+--- a/.env.example
++++ b/.env.example
+@@ -64,6 +64,8 @@ IDEMPOTENCY_TTL_HOURS=24
+ # Local AI runs DeepFace ArcFace with anti-spoofing through docker-compose.biometric.yml.
+ # Production validation requires the same API behind authenticated HTTPS.
+ BIOMETRIC_PROCESSOR_MODE=REMOTE
++# Set INSIGHTFACE when BIOMETRIC_SERVICE_URL points to the FastAPI face service.
++BIOMETRIC_REMOTE_ENGINE=DEEPFACE
+ BIOMETRIC_SERVICE_URL=http://127.0.0.1:5005
+ BIOMETRIC_SERVICE_API_KEY=replace-with-at-least-32-random-characters
+ # CPU inference can exceed 30 seconds while the face models warm up.
+diff --git a/prisma/schema.prisma b/prisma/schema.prisma
+index e7ed601..07b4ead 100644
+--- a/prisma/schema.prisma
++++ b/prisma/schema.prisma
+@@ -527,6 +527,8 @@ model BeneficiaryMobileAccount {
+   registration Json
+   contactNumber String    @unique @map("contact_number") @db.VarChar(20)
+   verifiedAt    DateTime? @map("verified_at") @db.Timestamptz(6)
++  email         String?   @map("email") @db.VarChar(254)
++  emailVerifiedAt DateTime? @map("email_verified_at") @db.Timestamptz(6)
+   /// bcrypt hash of the optional sign-in password; codes texted to the number still work without one.
+   passwordHash           String?   @map("password_hash") @db.VarChar(100)
+   failedPasswordAttempts Int       @default(0) @map("failed_password_attempts")
+@@ -538,6 +540,7 @@ model BeneficiaryMobileAccount {
+   challenges  BeneficiaryMobileOtp[]
+   sessions    BeneficiaryMobileSession[]
+   pushDevices BeneficiaryMobilePushDevice[]
++  chats       ChatbotSession[]
+ 
+   @@map("beneficiary_mobile_accounts")
+ }
+@@ -546,6 +549,7 @@ model BeneficiaryMobileOtp {
+   challengeId       String    @id @default(uuid()) @map("challenge_id") @db.Uuid
+   accountId         String    @map("account_id") @db.Uuid
+   purpose           String    @db.VarChar(10)
++  destination       String?   @db.VarChar(254)
+   codeHash          String    @map("code_hash") @db.Char(64)
+   deliveryMode      String    @default("DEVELOPMENT") @map("delivery_mode") @db.VarChar(20)
+   deliveryAcceptedAt DateTime? @map("delivery_accepted_at") @db.Timestamptz(6)
+@@ -816,7 +820,7 @@ model BiometricConsent {
+ model BiometricData {
+   biometricId       String              @id @default(uuid()) @map("biometric_id") @db.Uuid
+   beneficiaryId     String              @unique @map("beneficiary_id") @db.Uuid
+-  enrolledById      String              @map("enrolled_by") @db.Uuid
++  enrolledById      String?             @map("enrolled_by") @db.Uuid
+   consentId         String              @unique @map("consent_id") @db.Uuid
+   faceEmbedding     Bytes               @map("face_embedding") @db.ByteA
+   insightfaceModel  String              @map("insightface_model") @db.VarChar(50)
+@@ -829,7 +833,7 @@ model BiometricData {
+   updatedAt         DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+ 
+   beneficiary             Beneficiary                    @relation(fields: [beneficiaryId], references: [beneficiaryId])
+-  enrolledBy              User                           @relation("BiometricEnroller", fields: [enrolledById], references: [userId])
++  enrolledBy              User?                          @relation("BiometricEnroller", fields: [enrolledById], references: [userId], onDelete: Restrict)
+   consent                 BiometricConsent               @relation(fields: [consentId], references: [consentId])
+   attempts                BiometricVerificationAttempt[]
+   candidateDuplicateCases BiometricDuplicateCase[]       @relation("BiometricDuplicateCandidateProfile")
+@@ -1296,6 +1300,8 @@ model StaffNotification {
+ 
+ model ChatbotSession {
+   sessionId        String               @id @default(uuid()) @map("session_id") @db.Uuid
++  mobileAccountId  String?              @map("mobile_account_id") @db.Uuid
++  mobileHiddenAt   DateTime?            @map("mobile_hidden_at") @db.Timestamptz(6)
+   beneficiaryId    String?              @map("beneficiary_id") @db.Uuid
+   accessTokenHash  String?              @unique @map("access_token_hash") @db.VarChar(64)
+   language         String?              @db.VarChar(10)
+@@ -1319,11 +1325,13 @@ model ChatbotSession {
+   assignedStaff User?            @relation("ChatbotAssignedStaff", fields: [assignedStaffId], references: [userId], onDelete: Restrict)
+   resolvedBy    User?            @relation("ChatbotResolvedBy", fields: [resolvedById], references: [userId], onDelete: Restrict)
+   messages      ChatbotMessage[]
++  mobileAccount BeneficiaryMobileAccount? @relation(fields: [mobileAccountId], references: [accountId], onDelete: SetNull)
+ 
+   @@index([status, lastActivityAt])
+   @@index([beneficiaryId, status, lastActivityAt])
+   @@index([assignedStaffId, status, lastActivityAt])
+   @@index([retentionUntil])
++  @@index([mobileAccountId, startedAt])
+   @@map("chatbot_sessions")
+ }
+ 
+diff --git a/src/config/env.js b/src/config/env.js
+index 9f785da..54d48a3 100644
+--- a/src/config/env.js
++++ b/src/config/env.js
+@@ -65,6 +65,7 @@ const environmentSchema = z.object({
+   NVIDIA_API_KEY: optionalTrimmedString.refine(value => !value || /^\S+$/.test(value), "The NVIDIA API key must not contain whitespace."),
+   IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
+   BIOMETRIC_PROCESSOR_MODE: z.enum(["SIMULATED", "REMOTE"]).default("SIMULATED"),
++  BIOMETRIC_REMOTE_ENGINE: z.enum(["DEEPFACE", "INSIGHTFACE"]).default("DEEPFACE"),
+   BIOMETRIC_SERVICE_URL: z.url().optional(),
+   BIOMETRIC_SERVICE_API_KEY: z.string().min(32).optional(),
+   BIOMETRIC_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(90_000),
+@@ -308,6 +309,7 @@ export const env = {
+   nvidiaApiKey: parsedEnvironment.data.NVIDIA_API_KEY,
+   idempotencyTtlHours: parsedEnvironment.data.IDEMPOTENCY_TTL_HOURS,
+   biometricProcessorMode: parsedEnvironment.data.BIOMETRIC_PROCESSOR_MODE,
++  biometricRemoteEngine: parsedEnvironment.data.BIOMETRIC_REMOTE_ENGINE,
+   biometricServiceUrl: parsedEnvironment.data.BIOMETRIC_SERVICE_URL,
+   biometricServiceApiKey: parsedEnvironment.data.BIOMETRIC_SERVICE_API_KEY,
+   biometricRequestTimeoutMs: parsedEnvironment.data.BIOMETRIC_REQUEST_TIMEOUT_MS,
+diff --git a/src/modules/biometrics/biometric.service.js b/src/modules/biometrics/biometric.service.js
+index 144eea5..2103867 100644
+--- a/src/modules/biometrics/biometric.service.js
++++ b/src/modules/biometrics/biometric.service.js
+@@ -356,13 +356,17 @@ export async function acquireBiometricEnrollmentLock(database) {
+   await database.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('garantiyaid-biometric-enrollment'))`;
+ }
+ 
++export const biometricModel = () => env.biometricProcessorMode === "SIMULATED" ? SIMULATED_MODEL
++  : env.biometricRemoteEngine === "INSIGHTFACE" ? "InsightFace-buffalo_l-v1" : DEEPFACE_MODEL;
++const remoteProcessor = () => env.biometricRemoteEngine === "INSIGHTFACE" ? "INSIGHTFACE_REMOTE" : DEEPFACE_PROCESSOR;
++
+ async function remoteRepresentation(file, requireLiveFace = true) {
+   if (!env.biometricServiceUrl) {
+     throw new AppError(503, "BIOMETRIC_SERVICE_UNAVAILABLE", "Remote biometric service URL is not configured.");
+   }
+   const form = new FormData();
+   form.append("img", new Blob([file.buffer], { type: file.detectedType }), "capture.jpg");
+-  form.append("model_name", DEEPFACE_MODEL);
++  form.append("model_name", biometricModel());
+   form.append("detector_backend", "opencv");
+   form.append("enforce_detection", "true");
+   form.append("align", "true");
+@@ -375,7 +379,7 @@ async function remoteRepresentation(file, requireLiveFace = true) {
+       headers: env.biometricServiceApiKey
+         ? { authorization: `Bearer ${env.biometricServiceApiKey}` }
+         : {},
+-      body: form,
++      body: form, redirect: "error",
+       signal,
+     });
+     const body = await response.json().catch(() => null);
+@@ -394,6 +398,9 @@ async function remoteRepresentation(file, requireLiveFace = true) {
+       }
+       throw new AppError(503, "BIOMETRIC_SERVICE_UNAVAILABLE", "The biometric processor rejected or could not process the capture.");
+     }
++    if (env.biometricRemoteEngine === "INSIGHTFACE" && body?.model !== biometricModel()) {
++      throw new AppError(502, "INVALID_BIOMETRIC_PROCESSOR_RESPONSE", "The face service returned a different model.");
++    }
+     return parseDeepFaceRepresentation(body);
+   } catch (error) {
+     if (error instanceof AppError) throw error;
+@@ -404,7 +411,7 @@ async function remoteRepresentation(file, requireLiveFace = true) {
+   }
+ }
+ 
+-export async function compareIdentityPortrait(document, selfie) {
++export async function compareIdentityPortrait(document, selfie, includeTemplate = false) {
+   if (env.biometricProcessorMode !== "REMOTE") {
+     throw new AppError(503, "REAL_FACE_SERVICE_REQUIRED", "Live identity matching is unavailable. Contact staff or try again later.");
+   }
+@@ -417,7 +424,7 @@ export async function compareIdentityPortrait(document, selfie) {
+   }
+   if (!reference) throw new AppError(422, "ID_PORTRAIT_UNREADABLE", "Upload a clear ID with one visible portrait.");
+   try {
+-    return await processBiometricVerification(selfie, reference);
++    return await processBiometricVerification(selfie, reference, includeTemplate);
+   } finally { reference.fill(0); }
+ }
+ 
+@@ -440,13 +447,13 @@ export async function processBiometricEnrollment(file) {
+     embedding,
+     livenessScore,
+     livenessPassed: Boolean(embedding) && livenessScore >= env.biometricLivenessThreshold,
+-    model: DEEPFACE_MODEL,
+-    processor: DEEPFACE_PROCESSOR,
++    model: biometricModel(),
++    processor: remoteProcessor(),
+     simulated: false,
+   };
+ }
+ 
+-export async function processBiometricVerification(file, referenceEmbedding) {
++export async function processBiometricVerification(file, referenceEmbedding, includeTemplate = false) {
+   const detectedType = assertValidBiometricCapture(file);
+   if (env.biometricProcessorMode === "SIMULATED") {
+     const livenessScore = simulatedLiveness(file.buffer);
+@@ -463,12 +470,16 @@ export async function processBiometricVerification(file, referenceEmbedding) {
+   const embedding = await remoteRepresentation({ ...file, detectedType });
+   const livenessScore = embedding ? 1 : 0;
+   const matchScore = embedding ? validateScore(cosineSimilarity(embedding, referenceEmbedding), "matchScore") : 0;
++  const matchPassed = Boolean(embedding) && matchScore >= env.biometricMatchThreshold;
++  const template = includeTemplate && matchPassed ? embedding : undefined;
++  if (!template) embedding?.fill(0);
+   return {
+     livenessScore,
+     livenessPassed: Boolean(embedding) && livenessScore >= env.biometricLivenessThreshold,
+     matchScore,
+-    matchPassed: Boolean(embedding) && matchScore >= env.biometricMatchThreshold,
+-    processor: DEEPFACE_PROCESSOR,
++    matchPassed,
++    ...(template && { template }),
++    processor: remoteProcessor(),
+     simulated: false,
+   };
+ }
+@@ -478,6 +489,6 @@ export const biometricProcessingDisclosure = Object.freeze({
+   templateReturned: false,
+   processorMode: env.biometricProcessorMode,
+   simulatedProcessor: env.biometricProcessorMode === "SIMULATED",
+-  model: env.biometricProcessorMode === "REMOTE" ? DEEPFACE_MODEL : SIMULATED_MODEL,
++  model: biometricModel(),
+   antiSpoofingEnabled: env.biometricProcessorMode === "REMOTE",
+ });
+diff --git a/src/modules/biometrics/biometricClaim.controller.js b/src/modules/biometrics/biometricClaim.controller.js
+index dd7b05f..c6f28ce 100644
+--- a/src/modules/biometrics/biometricClaim.controller.js
++++ b/src/modules/biometrics/biometricClaim.controller.js
+@@ -23,6 +23,7 @@ import {
+   assertValidBiometricCapture,
+   biometricAttemptPublicSelect,
+   biometricAttemptToResponse,
++  biometricModel,
+   biometricProcessingDisclosure,
+   biometricProfileInternalSelect,
+   biometricProfileStatus,
+@@ -330,6 +331,10 @@ export const verifyBiometricClaim = asyncHandler(async (req, res) => {
+     return sendBiometricResult(res, distributionId, beneficiaryId, result);
+   }
+ 
++  if (profile.insightfaceModel !== biometricModel()) {
++    req.file.buffer.fill(0);
++    throw new AppError(409, "BIOMETRIC_REENROLLMENT_REQUIRED", "The stored face uses a different model. Register the face again before verifying this claim.");
++  }
+   const reference = decryptBiometricTemplate(profile.faceEmbedding, beneficiaryId, profile.consentId);
+   let processing;
+   try {
+diff --git a/src/modules/chatbot/chatbot.controller.js b/src/modules/chatbot/chatbot.controller.js
+index 466fe51..91a088f 100644
+--- a/src/modules/chatbot/chatbot.controller.js
++++ b/src/modules/chatbot/chatbot.controller.js
+@@ -28,6 +28,7 @@ import {
+ } from "./chatbot.service.js";
+ 
+ function chatbotSessionToken(req) {
++  if (req.mobileSession) return { mobileAccountId: req.mobileSession.accountId };
+   const token = req.get(CHATBOT_SESSION_TOKEN_HEADER);
+   if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+     throw new AppError(
+@@ -48,14 +49,15 @@ function eventSession(session) {
+ }
+ 
+ export const createChatbotSession = asyncHandler(async (req, res) => {
+-  const result = await createGenericChatbotSession(req.validatedBody);
++  const mobileAccountId = req.mobileSession?.accountId;
++  const result = await createGenericChatbotSession({ ...req.validatedBody, mobileAccountId });
+   res.status(201).json({
+     success: true,
+     data: {
+       ...result,
+       genericGuidanceOnly: true,
+-      beneficiaryAuthenticationAvailable: false,
+-      warning: "Save the session token securely. It is returned only once and does not authorize personal-record access.",
++      beneficiaryAuthenticationAvailable: Boolean(mobileAccountId),
++      ...(mobileAccountId ? {} : { warning: "Save the session token securely. It is returned only once and does not authorize personal-record access." }),
+     },
+   });
+ });
+diff --git a/src/modules/chatbot/chatbot.service.js b/src/modules/chatbot/chatbot.service.js
+index 8af06a4..73bf61a 100644
+--- a/src/modules/chatbot/chatbot.service.js
++++ b/src/modules/chatbot/chatbot.service.js
+@@ -53,6 +53,8 @@ const chatbotSessionCoreSelect = {
+   sessionId: true,
+   beneficiaryId: true,
+   accessTokenHash: true,
++  mobileAccountId: true,
++  mobileHiddenAt: true,
+   language: true,
+   status: true,
+   isEscalated: true,
+@@ -227,7 +229,10 @@ async function getOwnedSessionOrThrow(sessionId, token, database) {
+     where: { sessionId },
+     select: chatbotSessionCoreSelect,
+   });
+-  if (!session || !chatbotSessionTokenMatches(token, session.accessTokenHash)) {
++  const authorized = session && (typeof token === "string" ? chatbotSessionTokenMatches(token, session.accessTokenHash)
++    : Boolean(token?.mobileAccountId && session.mobileAccountId === token.mobileAccountId
++      && !session.mobileHiddenAt && session.retentionUntil > new Date()));
++  if (!authorized) {
+     throw new AppError(404, "CHATBOT_SESSION_NOT_FOUND", "Chatbot session was not found.");
+   }
+   return session;
+@@ -296,13 +301,14 @@ async function nextMessageSequence(transaction, sessionId, additionalMessages) {
+   return (maximum._max.sequence ?? 0) + 1;
+ }
+ 
+-export async function createGenericChatbotSession({ language }, database = prisma, now = new Date()) {
+-  const credential = createChatbotSessionCredential();
++export async function createGenericChatbotSession({ language, mobileAccountId }, database = prisma, now = new Date()) {
++  const credential = mobileAccountId ? null : createChatbotSessionCredential();
+   const retentionUntil = new Date(now.getTime() + env.chatbotRetentionDays * 86_400_000);
+   const session = await database.chatbotSession.create({
+     data: {
+       beneficiaryId: null,
+-      accessTokenHash: credential.tokenHash,
++      ...(mobileAccountId && { mobileAccountId }),
++      accessTokenHash: credential?.tokenHash ?? null,
+       language,
+       status: "ACTIVE",
+       isEscalated: false,
+@@ -314,8 +320,7 @@ export async function createGenericChatbotSession({ language }, database = prism
+   });
+   return {
+     session: chatbotSessionToResponse(session),
+-    sessionToken: credential.token,
+-    tokenHeader: "X-Chatbot-Session-Token",
++    ...(credential && { sessionToken: credential.token, tokenHeader: "X-Chatbot-Session-Token" }),
+   };
+ }
+ 
+diff --git a/src/modules/mobile/mobile.routes.js b/src/modules/mobile/mobile.routes.js
+index cc77c64..50e2930 100644
+--- a/src/modules/mobile/mobile.routes.js
++++ b/src/modules/mobile/mobile.routes.js
+@@ -27,9 +27,11 @@ import { mobileOtpRequestSchema, mobileOtpVerificationSchema, mobileProfileSchem
+ import { assertMobileBeneficiaryAccess, authenticateMobile, logoutMobile, mobileProfile, registerMobile, requestMobileOtp, updateMobileProfile, verifyMobileOtp } from "./mobile.service.js";
+ 
+ import { z } from "zod";
++import { requestMobileEmailCode, verifyMobileEmail } from "./mobileEmail.service.js";
++import mobileChatRoutes from "../chatbot/mobileChat.routes.js";
+ import { biometricRateLimiter } from "../../middleware/rateLimit.js";
+ import { uploadBiometricCapture } from "../biometrics/biometric.upload.js";
+-import { submitIdentity } from "./mobileIdentity.service.js";
++import { submitIdentity, verifyMobileFace } from "./mobileIdentity.service.js";
+ import { uploadMobileIntakeFiles } from "../documents/beneficiaryDocument.upload.js";
+ import { listOwnedIntakes, submitMobileIntake } from "./mobileIntake.service.js";
+ import { submitMobileEnrollment } from "./mobileEnrollment.service.js";
+@@ -73,12 +75,21 @@ mobileRoutes.use(["/beneficiaries/me", "/auth/logout", "/intakes"], asyncHandler
+ mobileRoutes.get("/intakes", asyncHandler(async (req, res) => {
+   res.json({ success: true, data: { intakes: await listOwnedIntakes(req.mobileSession) } });
+ }));
++mobileRoutes.use("/beneficiaries/me/chat", mobileChatRoutes);
+ mobileRoutes.post("/intakes", (req, _res, next) => { assertMobileBeneficiaryAccess(req.mobileSession.account); next(); }, biometricRateLimiter, uploadMobileIntakeFiles, asyncHandler(async (req, res) => {
+   res.json({ success: true, data: { intake: await submitMobileIntake(req.mobileSession, req.body?.submission, req.files) } });
+ }));
+ mobileRoutes.get("/beneficiaries/me", (req, res) => {
+-  res.json({ success: true, data: mobileProfile(req.mobileSession.account) });
++  res.json({ success: true, data: { ...mobileProfile(req.mobileSession.account), sessionExpiresAt: req.mobileSession.expiresAt.toISOString() } });
+ });
++const mobileEmailSchema = z.object({ email: z.string().trim().max(254).pipe(z.email()).transform(email => email.toLowerCase()) }).strict();
++mobileRoutes.post("/beneficiaries/me/email", mobileAuthenticationRateLimiter, validateBody(mobileEmailSchema), asyncHandler(async (req, res) => {
++  res.status(202).json({ success: true, data: await requestMobileEmailCode(req.mobileSession, req.validatedBody.email) });
++}));
++mobileRoutes.post("/beneficiaries/me/email/verify", mobileAuthenticationRateLimiter, validateBody(mobileEmailSchema.extend({ code: z.string().regex(/^\d{6}$/) })), asyncHandler(async (req, res) => {
++  const { email, code } = req.validatedBody;
++  res.json({ success: true, data: await verifyMobileEmail(req.mobileSession, email, code) });
++}));
+ mobileRoutes.get("/beneficiaries/me/document-requirements", validateQuery(mobileDocumentRequirementQuerySchema), listMobileDocumentRequirements);
+ // A password can be set before the office links the account.
+ mobileRoutes.put("/beneficiaries/me/password", mobileAuthenticationRateLimiter, validateBody(mobilePasswordChangeSchema), asyncHandler(async (req, res) => {
+@@ -154,6 +165,9 @@ mobileRoutes.post("/beneficiaries/me/support/:requestId/messages", chatbotRateLi
+ mobileRoutes.get("/beneficiaries/me/biometrics", asyncHandler(async (req, res) => {
+   res.set("Cache-Control", "private, no-store").json({ success: true, data: await getMobileBiometrics(req.mobileSession) });
+ }));
++mobileRoutes.post("/beneficiaries/me/biometrics/verification", biometricRateLimiter, uploadBiometricCapture, asyncHandler(async (req, res) => {
++  res.json({ success: true, data: await verifyMobileFace(req.mobileSession, req.file) });
++}));
+ mobileRoutes.post("/beneficiaries/me/biometric-consents", validateBody(mobileBiometricConsentSchema), asyncHandler(async (req, res) => {
+   res.set("Cache-Control", "private, no-store").json({ success: true, data: await giveMobileBiometricConsent(req.mobileSession, req.validatedBody) });
+ }));
+diff --git a/src/modules/mobile/mobile.service.js b/src/modules/mobile/mobile.service.js
+index b8f29bc..50b8075 100644
+--- a/src/modules/mobile/mobile.service.js
++++ b/src/modules/mobile/mobile.service.js
+@@ -1,4 +1,5 @@
+-import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
++import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
++import jwt from "jsonwebtoken";
+ import prisma from "../../lib/prisma.js";
+ import { env } from "../../config/env.js";
+ import { AppError } from "../../utils/AppError.js";
+@@ -7,6 +8,7 @@ import { mobileSmsConfigured, sendMobileOtpSms } from "./mobileSms.service.js";
+ const OTP_LIFETIME_MS = 5 * 60_000;
+ const RESEND_WAIT_MS = 60_000;
+ const SESSION_LIFETIME_MS = 7 * 24 * 60 * 60_000;
++const MOBILE_TOKEN_AUDIENCE = "garantiyaid-beneficiary-session";
+ 
+ function requireMobileAuth() {
+   if (!env.mobileAuthSecret || !["DEVELOPMENT", "SMS"].includes(env.mobileAuthMode)
+@@ -22,7 +24,7 @@ export function hashMobileSecret(value) {
+ }
+ 
+ // What this server offers the app beyond the basic routes, so older and newer servers both work with one app.
+-export const MOBILE_SERVER_FEATURES = Object.freeze(["notifications", "push_device", "realtime"]);
++export const MOBILE_SERVER_FEATURES = Object.freeze(["notifications", "push_device", "realtime", "chat_history"]);
+ 
+ export function mobileProfile(account) {
+   const person = account.link?.beneficiary ?? account.registration;
+@@ -40,7 +42,7 @@ export function mobileProfile(account) {
+     ...(archived && { archiveReason: person.archiveReason }),
+     identityStatus: archived ? "REQUIRED" : account.link?.identityStatus ?? "REQUIRED", identityNote: archived ? null : account.link?.identityNote ?? null,
+     isVerified: !archived && account.link?.identityStatus === "APPROVED", phoneVerified: Boolean(account.verifiedAt),
+-    hasPassword: Boolean(account.passwordHash),
++    hasPassword: Boolean(account.passwordHash), email: account.email ?? null, emailVerified: Boolean(account.emailVerifiedAt),
+     status: (person.status ?? "PENDING").toLowerCase(),
+   };
+ }
+@@ -84,10 +86,10 @@ function withBeneficiary(account) {
+ async function createChallenge(database, accountId, purpose) {
+   const now = new Date();
+   const recent = await database.beneficiaryMobileOtp.findFirst({
+-    where: { accountId, createdAt: { gt: new Date(now.getTime() - RESEND_WAIT_MS) } },
++    where: { accountId, purpose: { not: "email" }, createdAt: { gt: new Date(now.getTime() - RESEND_WAIT_MS) } },
+   });
+   if (recent) throw new AppError(429, "OTP_TOO_SOON", "Wait one minute before requesting another code.");
+-  await database.beneficiaryMobileOtp.updateMany({ where: { accountId, consumedAt: null }, data: { consumedAt: now } });
++  await database.beneficiaryMobileOtp.updateMany({ where: { accountId, purpose: { not: "email" }, consumedAt: null }, data: { consumedAt: now } });
+   const challengeId = randomUUID();
+   const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
+   await database.beneficiaryMobileOtp.create({ data: {
+@@ -166,8 +168,8 @@ export async function requestMobileOtp({ contactNumber, purpose }) {
+  * Checks and consumes the latest code for this purpose. Returns false for a wrong code; the caller must then return
+  * from its transaction and throw after commit, so the failed attempt is not rolled back.
+  */
+-export async function consumeMobileOtp(tx, accountId, purpose, code) {
+-  const challenge = await tx.beneficiaryMobileOtp.findFirst({ where: { accountId, purpose, consumedAt: null }, orderBy: { createdAt: "desc" } });
++export async function consumeMobileOtp(tx, accountId, purpose, code, destination) {
++  const challenge = await tx.beneficiaryMobileOtp.findFirst({ where: { accountId, purpose, destination, consumedAt: null }, orderBy: { createdAt: "desc" } });
+   if (!challenge || challenge.expiresAt <= new Date() || challenge.deliveryMode !== env.mobileAuthMode) throw new AppError(400, "OTP_EXPIRED", "This code has expired. Request a new one.");
+   if (!challenge.deliveryAcceptedAt) throw new AppError(409, "OTP_NOT_READY", "Your code is still being prepared. Wait a moment and try again.");
+   if (challenge.attemptsRemaining <= 0) throw new AppError(429, "OTP_ATTEMPTS_EXCEEDED", "Request a new code and try again.");
+@@ -183,11 +185,17 @@ export async function consumeMobileOtp(tx, accountId, purpose, code) {
+ 
+ /** Starts a seven-day session for a verified account, as a code or password sign-in does. */
+ export async function issueMobileSession(tx, account, action) {
+-  const token = `gya_mobile_${randomBytes(32).toString("base64url")}`;
+-  const expiresAt = new Date(Date.now() + SESSION_LIFETIME_MS);
+-  await tx.beneficiaryMobileSession.create({ data: { accountId: account.accountId, tokenHash: hashMobileSecret(`session:${token}`), authMode: env.mobileAuthMode, expiresAt } });
++  const sessionId = randomUUID();
++  const expiry = Math.floor((Date.now() + SESSION_LIFETIME_MS) / 1000);
++  const expiresAt = new Date(expiry * 1000);
++  const token = jwt.sign({ role: "BENEFICIARY", exp: expiry }, hashMobileSecret("mobile-jwt-signing:v1"), {
++    algorithm: "HS256", subject: account.accountId, jwtid: sessionId,
++    issuer: env.jwtIssuer, audience: MOBILE_TOKEN_AUDIENCE,
++  });
++  await tx.beneficiaryMobileSession.create({ data: { sessionId, accountId: account.accountId, tokenHash: hashMobileSecret(`session:${token}`), authMode: env.mobileAuthMode, expiresAt } });
+   await audit(tx, account, action);
+-  return { accessToken: token, tokenType: "Bearer", expiresAt: expiresAt.toISOString(), beneficiary: mobileProfile(account) };
++  return { accessToken: token, tokenType: "Bearer", expiresAt: expiresAt.toISOString(),
++    beneficiary: { ...mobileProfile(account), sessionExpiresAt: expiresAt.toISOString() } };
+ }
+ 
+ export { assertPurpose as assertMobileOtpPurpose, findAccount as findMobileAccount, lockedAccount as lockMobileAccount, requireMobileAuth };
+@@ -215,15 +223,28 @@ export async function verifyMobileOtp({ contactNumber, purpose, code }) {
+ }
+ 
+ export async function authenticateMobile(authorization) {
+-  const match = /^Bearer (gya_mobile_[A-Za-z0-9_-]{43})$/.exec(authorization ?? "");
++  const match = /^Bearer ([A-Za-z0-9_.-]{1,2048})$/.exec(authorization ?? "");
+   if (!match) throw new AppError(401, "AUTHENTICATION_REQUIRED", "A beneficiary access token is required.");
++  const token = match[1];
++  const expired = () => new AppError(401, "SESSION_EXPIRED", "Your beneficiary session has expired or the account is inactive. Sign in again.");
++  let claims;
++  // Let existing sessions expire on their original schedule during rollout.
++  if (!/^gya_mobile_[A-Za-z0-9_-]{43}$/.test(token)) {
++    const key = hashMobileSecret("mobile-jwt-signing:v1");
++    try {
++      claims = jwt.verify(token, key, { algorithms: ["HS256"], issuer: env.jwtIssuer, audience: MOBILE_TOKEN_AUDIENCE });
++    } catch { throw expired(); }
++    if (claims.role !== "BENEFICIARY" || typeof claims.sub !== "string" || typeof claims.jti !== "string"
++      || !Number.isInteger(claims.exp)) throw expired();
++  }
+   const session = await prisma.beneficiaryMobileSession.findUnique({
+-    where: { tokenHash: hashMobileSecret(`session:${match[1]}`) },
++    where: { tokenHash: hashMobileSecret(`session:${token}`) },
+     include: { account: { include: { link: { include: { beneficiary: true } } } } },
+   });
+   if (!session || session.authMode !== env.mobileAuthMode || session.revokedAt || session.expiresAt <= new Date() || !session.account.verifiedAt) {
+-    throw new AppError(401, "SESSION_EXPIRED", "Your beneficiary session has expired or the account is inactive. Sign in again.");
++    throw expired();
+   }
++  if (claims && (claims.sub !== session.accountId || claims.jti !== session.sessionId)) throw expired();
+   assertActive(session.account);
+   return { ...session, account: withBeneficiary(session.account) };
+ }
+diff --git a/src/modules/mobile/mobileBiometrics.service.js b/src/modules/mobile/mobileBiometrics.service.js
+index efc2c33..7e3c19a 100644
+--- a/src/modules/mobile/mobileBiometrics.service.js
++++ b/src/modules/mobile/mobileBiometrics.service.js
+@@ -1,7 +1,7 @@
+ import prisma from "../../lib/prisma.js";
+ import { env } from "../../config/env.js";
+ import { AppError } from "../../utils/AppError.js";
+-import { acquireBiometricEnrollmentLock, biometricProfileStatus, consentEffectiveStatus } from "../biometrics/biometric.service.js";
++import { acquireBiometricEnrollmentLock, biometricModel, biometricProfileStatus, consentEffectiveStatus } from "../biometrics/biometric.service.js";
+ import { lockMobileSession } from "./mobile.service.js";
+ 
+ const CONSENT_VERSION = "v1.0";
+@@ -26,7 +26,9 @@ async function readStatus(session, database) {
+   ]);
+   const active = consent && consentEffectiveStatus(consent) === "ACTIVE";
+   const profileStatus = biometricProfileStatus(profile);
+-  return { enrollmentMethod: "staff_assisted", processorMode: env.biometricProcessorMode.toLowerCase(), policy: policy(),
++  const mobileFaceCapture = env.biometricProcessorMode === "REMOTE" && env.biometricRemoteEngine === "INSIGHTFACE";
++  return { enrollmentMethod: mobileFaceCapture ? "self_capture" : "staff_assisted", mobileFaceCapture,
++    processorMode: env.biometricProcessorMode.toLowerCase(), policy: policy(),
+     consent: consent ? { id: consent.consentId, version: consent.consentVersion,
+       status: consentEffectiveStatus(consent).toLowerCase(), consentedAt: consent.consentedAt.toISOString(),
+       revokedAt: consent.revokedAt?.toISOString() ?? null, retentionUntil: consent.retentionUntil.toISOString() } : null,
+@@ -34,7 +36,7 @@ async function readStatus(session, database) {
+       status: (profileStatus === "ENROLLED" && (!active || profile.consentId !== consent.consentId)
+         ? "CONSENT_REQUIRED" : profileStatus).toLowerCase(),
+       simulated: profile.insightfaceModel === "gya-simulated-v1",
+-      processorCompatible: profile.insightfaceModel === (env.biometricProcessorMode === "REMOTE" ? "ArcFace" : "gya-simulated-v1"),
++      processorCompatible: profile.insightfaceModel === biometricModel(),
+       enrolledAt: profile.createdAt.toISOString(), lastVerifiedAt: profile.lastVerifiedAt?.toISOString() ?? null } : null,
+   };
+ }
+diff --git a/src/modules/mobile/mobileIdentity.service.js b/src/modules/mobile/mobileIdentity.service.js
+index e050d7a..6591862 100644
+--- a/src/modules/mobile/mobileIdentity.service.js
++++ b/src/modules/mobile/mobileIdentity.service.js
+@@ -1,7 +1,9 @@
+ import { readFile } from "node:fs/promises";
+ import prisma from "../../lib/prisma.js";
+ import { AppError } from "../../utils/AppError.js";
+-import { compareIdentityPortrait } from "../biometrics/biometric.service.js";
++import { env } from "../../config/env.js";
++import { acquireBiometricEnrollmentLock, biometricModel, compareIdentityPortrait, decryptBiometricTemplate,
++  duplicateScanWhere, encryptBiometricTemplate, findBiometricDuplicateMatch, processBiometricVerification } from "../biometrics/biometric.service.js";
+ import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
+ import { lockMobileSession } from "./mobile.service.js";
+ 
+@@ -18,8 +20,10 @@ const conflict = () => new AppError(409, "IDENTITY_REVIEW_CHANGED", "The identit
+ export async function submitIdentity(session, { documentId, consentId }, selfie) {
+   const { beneficiaryId, link } = session.account;
+   if (!selfie) throw new AppError(400, "SELFIE_REQUIRED", "Take a live selfie.");
+-  if (link.identityStatus === "APPROVED") throw conflict();
+-  const evidence = portraitWhere(beneficiaryId, documentId);
++  const enroll = env.biometricProcessorMode === "REMOTE" && env.biometricRemoteEngine === "INSIGHTFACE";
++  const approved = link.identityStatus === "APPROVED";
++  if (approved && !enroll) throw conflict();
++  const evidence = { ...portraitWhere(beneficiaryId, documentId), ...(approved && { reviewStatus: "ACCEPTED" }) };
+   const [document, consent] = await Promise.all([
+     prisma.beneficiaryDocument.findFirst({ where: evidence, select: { filePath: true, mimeType: true } }),
+     prisma.biometricConsent.findFirst({ where: activeConsent(beneficiaryId, consentId), select: { consentId: true } }),
+@@ -27,35 +31,87 @@ export async function submitIdentity(session, { documentId, consentId }, selfie)
+   if (!consent) throw new AppError(409,"CONSENT_REQUIRED","Review and give consent before taking a selfie.");
+   if (!document) throw new AppError(422,"ID_REQUIRED","Choose your current photo ID.");
+   let matched = false;
++  let template;
+   let note = "The selfie did not match a live face and the ID portrait. Retake the selfie or contact staff.";
+   let bytes;
+   try {
+     if (!["image/jpeg","image/png"].includes(document.mimeType)) throw new AppError(422,"ID_IMAGE_REQUIRED","Upload the portrait side of your ID as a JPEG or PNG.");
+     bytes = await readFile(resolveBeneficiaryDocumentPath(document.filePath));
+-    const result = await compareIdentityPortrait({ buffer: bytes }, selfie);
++    const result = await compareIdentityPortrait({ buffer: bytes }, selfie, enroll);
+     matched = result.livenessPassed && result.matchPassed && !result.simulated;
++    template = result.template;
+   } catch (error) {
+     if (error.code === "ENOENT") note = "The uploaded photo ID is unavailable. Contact staff.";
+     else if (error instanceof AppError) note = error.statusCode >= 500
+       ? "The face service is unavailable. Try again later or contact staff." : error.message;
+     else throw error;
+   } finally { bytes?.fill(0); }
+-  const identityStatus = matched ? "MATCHED" : "CORRECTION";
+-  await prisma.$transaction(async tx => {
+-    await lockMobileSession(tx, session);
++  const identityStatus = approved ? "APPROVED" : matched ? "MATCHED" : "CORRECTION";
++  try {
++    if (approved && !matched) throw new AppError(422, "FACE_NOT_VERIFIED", note);
++    await prisma.$transaction(async tx => {
++    const current = await lockMobileSession(tx, session);
++    if (current.beneficiaryId !== beneficiaryId) throw conflict();
+     if (!await tx.biometricConsent.findFirst({ where: activeConsent(beneficiaryId, consentId) })
+       || !await tx.beneficiaryDocument.findFirst({ where: evidence })) throw conflict();
+     const saved = await tx.mobileBeneficiaryAccount.updateMany({
+-      where: { accountId: link.accountId, beneficiaryId, status: "LINKED", revision: link.revision, identityStatus: { not: "APPROVED" } },
++      where: { accountId: link.accountId, beneficiaryId, status: "LINKED", revision: link.revision, identityStatus: link.identityStatus },
+       data: { identityStatus, identityDocumentId: documentId, identityConsentId: consentId, identityNote: matched ? null : note, revision: { increment: 1 } },
+     });
+     if (saved.count !== 1) throw conflict();
++    if (matched && template) {
++      await acquireBiometricEnrollmentLock(tx);
++      const model = biometricModel();
++      const profiles = await tx.biometricData.findMany({ where: duplicateScanWhere(beneficiaryId, model),
++        select: { faceEmbedding: true, beneficiaryId: true, consentId: true } });
++      if (findBiometricDuplicateMatch(template, profiles)) {
++        throw new AppError(409, "BIOMETRIC_DUPLICATE_REVIEW_REQUIRED", "Contact the barangay office to review your existing face enrollment.");
++      }
++      const data = { consentId, faceEmbedding: encryptBiometricTemplate(template, beneficiaryId, consentId),
++        insightfaceModel: model, enrolledById: null, dataStatus: "ACTIVE", livenessPassed: true,
++        livenessScore: 1, verificationCount: 1, lastVerifiedAt: new Date() };
++      await tx.biometricData.upsert({ where: { beneficiaryId }, create: { beneficiaryId, ...data }, update: data });
++    }
+     await tx.auditLog.create({ data: { actorType: "BENEFICIARY", action: "MOBILE_IDENTITY_COMPARED", entityAffected: "MOBILE_ACCOUNT",
+       recordId: link.accountId, details: { beneficiaryId, identityStatus, documentId, consentId, consentVersion: "id-selfie-v1" } } });
+-  }, { isolationLevel: "Serializable" });
++    }, { isolationLevel: "Serializable" });
++  } finally { template?.fill(0); selfie.buffer?.fill(0); }
+   return { identityStatus, identityNote: matched ? null : note };
+ }
+ 
++export async function verifyMobileFace(session, selfie) {
++  const { beneficiaryId, link } = session.account;
++  if (env.biometricProcessorMode !== "REMOTE" || env.biometricRemoteEngine !== "INSIGHTFACE") {
++    throw new AppError(503, "REAL_FACE_SERVICE_REQUIRED", "Face verification is temporarily unavailable.");
++  }
++  if (link.identityStatus !== "APPROVED") throw new AppError(403, "IDENTITY_APPROVAL_REQUIRED", "Wait for staff to approve your identity.");
++  const where = { beneficiaryId, insightfaceModel: biometricModel(), dataStatus: "ACTIVE",
++    consent: { beneficiaryId, consentGiven: true, revokedAt: null, retentionUntil: { gt: new Date() } } };
++  const profile = await prisma.biometricData.findFirst({ where });
++  if (!profile) throw new AppError(409, "FACE_ENROLLMENT_REQUIRED", "Register your face with your photo ID first.");
++  const reference = decryptBiometricTemplate(profile.faceEmbedding, beneficiaryId, profile.consentId);
++  let result;
++  try { result = await processBiometricVerification(selfie, reference); }
++  finally { reference.fill(0); selfie?.buffer?.fill(0); }
++  if (!result.livenessPassed || !result.matchPassed || result.simulated) {
++    throw new AppError(422, "FACE_NOT_VERIFIED", "The capture did not match your enrolled live face. Try again in good lighting.");
++  }
++  return prisma.$transaction(async tx => {
++    const current = await lockMobileSession(tx, session);
++    if (current.beneficiaryId !== beneficiaryId || current.link.identityStatus !== "APPROVED") throw conflict();
++    const verifiedAt = new Date();
++    const saved = await tx.biometricData.updateMany({
++      where: { ...where, biometricId: profile.biometricId, updatedAt: profile.updatedAt,
++        consent: { ...where.consent, retentionUntil: { gt: verifiedAt } } },
++      data: { lastVerifiedAt: verifiedAt, verificationCount: { increment: 1 } },
++    });
++    if (saved.count !== 1) throw conflict();
++    await tx.auditLog.create({ data: { actorType: "BENEFICIARY", action: "MOBILE_FACE_VERIFIED", entityAffected: "BIOMETRIC_DATA",
++      recordId: profile.biometricId, details: { beneficiaryId, simulated: false } } });
++    return { verifiedAt: verifiedAt.toISOString() };
++  }, { isolationLevel: "Serializable" });
++}
++
+ export async function decideIdentity(accountId, userId, { decision, revision, note }) {
+   return prisma.$transaction(async tx => {
+     const link = await tx.mobileBeneficiaryAccount.findUnique({ where: { accountId } });
+diff --git a/src/modules/wallets/wallet.controller.js b/src/modules/wallets/wallet.controller.js
+index 8128d6d..28ee4ab 100644
+--- a/src/modules/wallets/wallet.controller.js
++++ b/src/modules/wallets/wallet.controller.js
+@@ -2,6 +2,7 @@ import { distributionReconciliation } from "../distributions/distributionReconci
+ import { randomUUID } from "node:crypto";
+ import prisma from "../../lib/prisma.js";
+ import { env } from "../../config/env.js";
++import { biometricModel } from "../biometrics/biometric.service.js";
+ import { asyncHandler } from "../../utils/asyncHandler.js";
+ import { AppError } from "../../utils/AppError.js";
+ import { clientIpAddress } from "../../utils/clientIp.js";
+@@ -39,6 +40,21 @@ import {
+   walletToResponse,
+ } from "./wallet.service.js";
+ 
++async function hasLiveFaceForWalletCredit(tx, claim) {
++  if (claim.biometricVerified && await tx.biometricVerificationAttempt.findFirst({
++    where: { claimId: claim.claimId, beneficiaryId: claim.beneficiaryId, result: "MATCHED",
++      processor: { in: ["REMOTE_DEEPFACE_ARCFACE", "INSIGHTFACE_REMOTE"] } }, select: { attemptId: true },
++  })) return true;
++  if (env.biometricProcessorMode !== "REMOTE" || env.biometricRemoteEngine !== "INSIGHTFACE") return false;
++  return Boolean(await tx.biometricData.findFirst({
++    where: { beneficiaryId: claim.beneficiaryId, insightfaceModel: biometricModel(), dataStatus: "ACTIVE",
++      livenessPassed: true, lastVerifiedAt: { not: null },
++      consent: { consentGiven: true, revokedAt: null, retentionUntil: { gt: new Date() } },
++      beneficiary: { mobileAccount: { is: { status: "LINKED", identityStatus: "APPROVED" } } } },
++    select: { biometricId: true },
++  }));
++}
++
+ function jsonSafe(value) {
+   return JSON.parse(JSON.stringify(value));
+ }
+@@ -370,6 +386,9 @@ async function postClaimCredit(tx, req, distributionId, claimId, description, au
+     );
+   }
+   assertClaimCreditable(claim);
++  if (!cashPickup && !await hasLiveFaceForWalletCredit(tx, claim)) {
++    throw new AppError(409, "WALLET_FACE_VERIFICATION_REQUIRED", "The beneficiary must pass a live face check before wallet credit.");
++  }
+ 
+   const now = new Date();
+   const walletResult = await createWalletForBeneficiary(tx, claim.beneficiaryId, req, now);
+@@ -484,6 +503,10 @@ export async function settleAfterVerification(tx, req, distribution, data) {
+     authorizedById = null;
+   }
+   if (!data.verificationComplete || !authorizedById) return;
++  if (distribution.deliveryMode === "SIMULATED_WALLET" && !await hasLiveFaceForWalletCredit(tx, data.claim)) {
++    data.nextPhase = "FACE_VERIFICATION_REQUIRED";
++    return;
++  }
+   const posted = await postClaimCredit(tx, req, distribution.distributionId, claimId, null, authorizedById);
+   data.claim.claimStatus = posted.data.lifecycle.claimStatus;
+   data.walletTransactionCreated = true;
+diff --git a/src/realtime/socket.js b/src/realtime/socket.js
+index 629e962..2e550f8 100644
+--- a/src/realtime/socket.js
++++ b/src/realtime/socket.js
+@@ -15,6 +15,7 @@ const MOBILE_UPDATE_TYPES = new Set([
+   "SCHEDULE_PUBLISHED", "SCHEDULE_CHANGED", "SCHEDULE_CANCELLED",
+   "CLAIM_VERIFIED", "ASSISTANCE_RELEASED", "BENEFIT_CREDITED_SIMULATED", "BENEFIT_REVERSED_SIMULATED",
+   "TRANSFER_RECEIVED_SIMULATED", "SIMULATED_PAYOUT_COMPLETED",
++  "CASH_PICKUP_CREDITED", "CASH_PICKUP_COMPLETED", "PICKUP_RESCHEDULED", "PICKUP_CANCELLED",
+   "BENEFICIARY_ACCESS_REMOVED",
+ ]);
+ 
+diff --git a/prisma/migrations/20261202030000_mobile_email_verification/migration.sql b/prisma/migrations/20261202030000_mobile_email_verification/migration.sql
+new file mode 100644
+index 0000000..6aeac4c
+--- /dev/null
++++ b/prisma/migrations/20261202030000_mobile_email_verification/migration.sql
+@@ -0,0 +1,5 @@
++ALTER TABLE "beneficiary_mobile_accounts"
++  ADD COLUMN "email" VARCHAR(254),
++  ADD COLUMN "email_verified_at" TIMESTAMPTZ(6);
++
++ALTER TABLE "beneficiary_mobile_otps" ADD COLUMN "destination" VARCHAR(254);
+diff --git a/prisma/migrations/20261202031000_mobile_biometric_enrollment/migration.sql b/prisma/migrations/20261202031000_mobile_biometric_enrollment/migration.sql
+new file mode 100644
+index 0000000..988fc6f
+--- /dev/null
++++ b/prisma/migrations/20261202031000_mobile_biometric_enrollment/migration.sql
+@@ -0,0 +1 @@
++ALTER TABLE "biometric_data" ALTER COLUMN "enrolled_by" DROP NOT NULL;
+diff --git a/prisma/migrations/20261202032000_mobile_chat_history/migration.sql b/prisma/migrations/20261202032000_mobile_chat_history/migration.sql
+new file mode 100644
+index 0000000..24c2aef
+--- /dev/null
++++ b/prisma/migrations/20261202032000_mobile_chat_history/migration.sql
+@@ -0,0 +1,9 @@
++ALTER TABLE "chatbot_sessions"
++  ADD COLUMN "mobile_account_id" UUID,
++  ADD COLUMN "mobile_hidden_at" TIMESTAMPTZ(6),
++  ADD CONSTRAINT "chatbot_sessions_mobile_account_id_fkey"
++    FOREIGN KEY ("mobile_account_id") REFERENCES "beneficiary_mobile_accounts"("account_id")
++    ON DELETE SET NULL ON UPDATE CASCADE;
++
++CREATE INDEX "chatbot_sessions_mobile_account_id_started_at_idx"
++  ON "chatbot_sessions"("mobile_account_id", "started_at");
+diff --git a/src/modules/chatbot/mobileChat.routes.js b/src/modules/chatbot/mobileChat.routes.js
+new file mode 100644
+index 0000000..f4c1b8a
+--- /dev/null
++++ b/src/modules/chatbot/mobileChat.routes.js
+@@ -0,0 +1,41 @@
++import { Router } from "express";
++import prisma from "../../lib/prisma.js";
++import { asyncHandler } from "../../utils/asyncHandler.js";
++import { chatbotRateLimiter } from "../../middleware/rateLimit.js";
++import { validateBody, validateParams, validateQuery } from "../../middleware/validate.js";
++import {
++  createChatbotSession, endChatbotSession, escalateChatbotSession, getChatbotSession,
++  listChatbotMessages, submitChatbotMessage,
++} from "./chatbot.controller.js";
++import {
++  chatbotEscalateSchema, chatbotMessageListQuerySchema, chatbotMessageSchema, chatbotSessionParamsSchema,
++  createChatbotSessionSchema, endChatbotSessionSchema,
++} from "./chatbot.schemas.js";
++
++const routes = Router();
++const own = req => ({ mobileAccountId: req.mobileSession.accountId, mobileHiddenAt: null });
++
++routes.get("/sessions", asyncHandler(async (req, res) => {
++  const sessions = await prisma.chatbotSession.findMany({
++    where: { ...own(req), retentionUntil: { gt: new Date() } },
++    select: { sessionId: true, startedAt: true },
++    orderBy: [{ startedAt: "desc" }, { sessionId: "desc" }], take: 10,
++  });
++  res.json({ success: true, data: { sessions: sessions.reverse() } });
++}));
++routes.delete("/sessions", chatbotRateLimiter, asyncHandler(async (req, res) => {
++  await prisma.chatbotSession.updateMany({ where: own(req), data: { mobileHiddenAt: new Date() } });
++  res.status(204).end();
++}));
++routes.post("/sessions", chatbotRateLimiter, validateBody(createChatbotSessionSchema), createChatbotSession);
++routes.get("/sessions/:sessionId", chatbotRateLimiter, validateParams(chatbotSessionParamsSchema), getChatbotSession);
++routes.get("/sessions/:sessionId/messages", chatbotRateLimiter, validateParams(chatbotSessionParamsSchema),
++  validateQuery(chatbotMessageListQuerySchema), listChatbotMessages);
++routes.post("/sessions/:sessionId/messages", chatbotRateLimiter, validateParams(chatbotSessionParamsSchema),
++  validateBody(chatbotMessageSchema), submitChatbotMessage);
++routes.post("/sessions/:sessionId/escalate", chatbotRateLimiter, validateParams(chatbotSessionParamsSchema),
++  validateBody(chatbotEscalateSchema), escalateChatbotSession);
++routes.post("/sessions/:sessionId/end", chatbotRateLimiter, validateParams(chatbotSessionParamsSchema),
++  validateBody(endChatbotSessionSchema), endChatbotSession);
++
++export default routes;
+diff --git a/src/modules/mobile/mobileEmail.service.js b/src/modules/mobile/mobileEmail.service.js
+new file mode 100644
+index 0000000..5c65c04
+--- /dev/null
++++ b/src/modules/mobile/mobileEmail.service.js
+@@ -0,0 +1,62 @@
++import { randomInt, randomUUID } from "node:crypto";
++import prisma from "../../lib/prisma.js";
++import { env } from "../../config/env.js";
++import { AppError } from "../../utils/AppError.js";
++import { brevoApiProvider } from "../staffNotifications/brevoApi.provider.js";
++import { gmailApiProvider } from "../staffNotifications/gmailApi.provider.js";
++import { assertMobileBeneficiaryAccess, consumeMobileOtp, hashMobileSecret, lockMobileSession, mobileProfile } from "./mobile.service.js";
++
++const providers = { BREVO_API: brevoApiProvider, GMAIL_API: gmailApiProvider };
++const expiresInSeconds = 300;
++
++export async function requestMobileEmailCode(session, email, provider = providers[env.emailProviderMode]) {
++  if (!provider) throw new AppError(503, "EMAIL_NOT_CONFIGURED", "The office email service is not configured. Try again later.");
++  const { accountId } = session;
++  const challengeId = randomUUID();
++  const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
++  const now = new Date();
++  await prisma.$transaction(async tx => {
++    assertMobileBeneficiaryAccess(await lockMobileSession(tx, session));
++    const recent = await tx.beneficiaryMobileOtp.findFirst({
++      where: { accountId, purpose: "email", createdAt: { gt: new Date(now.getTime() - 60_000) } },
++    });
++    if (recent) throw new AppError(429, "OTP_TOO_SOON", "Wait one minute before requesting another code.");
++    await tx.beneficiaryMobileOtp.updateMany({ where: { accountId, purpose: "email", consumedAt: null }, data: { consumedAt: now } });
++    await tx.beneficiaryMobileOtp.create({ data: {
++      challengeId, accountId, purpose: "email", destination: email, deliveryMode: env.mobileAuthMode,
++      codeHash: hashMobileSecret(`otp:${challengeId}:${code}`), expiresAt: new Date(now.getTime() + expiresInSeconds * 1000),
++    } });
++  });
++  let sent;
++  try {
++    sent = await provider.send({
++      notificationId: challengeId, recipient: email, recipientName: "GarantiyAid beneficiary", targetPath: null,
++      subject: "GarantiyAid email verification",
++      message: `Your email verification code is ${code}. It expires in five minutes. Keep it private.`,
++    });
++  } catch { /* Keep provider errors and verification codes private. */ }
++  if (sent?.success) {
++    const accepted = await prisma.beneficiaryMobileOtp.updateMany({
++      where: { challengeId, consumedAt: null, expiresAt: { gt: new Date() } }, data: { deliveryAcceptedAt: new Date() },
++    });
++    if (accepted.count === 1) return { email, expiresInSeconds };
++  }
++  await prisma.beneficiaryMobileOtp.updateMany({ where: { challengeId, consumedAt: null }, data: { consumedAt: new Date() } });
++  throw new AppError(503, "EMAIL_DELIVERY_FAILED", "The verification email could not be sent. Try again in one minute.");
++}
++
++export async function verifyMobileEmail(session, email, code) {
++  const updated = await prisma.$transaction(async tx => {
++    const account = await lockMobileSession(tx, session);
++    assertMobileBeneficiaryAccess(account);
++    if (!await consumeMobileOtp(tx, account.accountId, "email", code, email)) return null;
++    const emailVerifiedAt = new Date();
++    await tx.beneficiaryMobileAccount.update({ where: { accountId: account.accountId }, data: { email, emailVerifiedAt } });
++    await tx.auditLog.create({ data: {
++      actorType: "BENEFICIARY", action: "MOBILE_EMAIL_VERIFIED", entityAffected: "MOBILE_ACCOUNT", recordId: account.accountId,
++    } });
++    return mobileProfile({ ...account, email, emailVerifiedAt });
++  });
++  if (!updated) throw new AppError(400, "OTP_INCORRECT", "The verification code is incorrect.");
++  return updated;
++}

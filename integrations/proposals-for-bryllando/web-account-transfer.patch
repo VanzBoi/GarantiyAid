@@ -1,8 +1,8 @@
 diff --git a/src/components/beneficiaries/MobileAccountRequestsDialog.jsx b/src/components/beneficiaries/MobileAccountRequestsDialog.jsx
-index 846237d..9bea626 100644
+index 56dc75d..4323e27 100644
 --- a/src/components/beneficiaries/MobileAccountRequestsDialog.jsx
 +++ b/src/components/beneficiaries/MobileAccountRequestsDialog.jsx
-@@ -116,10 +116,10 @@ function LinkReview({ isAdmin, account, token, onSessionExpired, onReviewed, onO
+@@ -120,11 +120,12 @@ function LinkReview({ isAdmin, account, token, onSessionExpired, onReviewed, onO
          decision: decision.type, revision: account.revision, note,
          ...(intake ? { intakeRevision: intake.revision } : {}),
          ...(decision.type === 'REJECT' && correctionTargets.length ? { targets: correctionTargets } : {}),
@@ -10,12 +10,14 @@ index 846237d..9bea626 100644
 +        ...(['LINK', 'TRANSFER'].includes(decision.type) ? { beneficiaryId: decision.person.beneficiaryId, confirmedIdentity: true } : decision.type === 'RECOVERY' ? { beneficiaryId: decision.person.beneficiaryId } : {}),
        })
        setDecision(null)
--      onReviewed(decision.type === 'LINK' ? 'Mobile account linked to the existing beneficiary.' : decision.type === 'RECOVERY' ? 'Applicant referred to account recovery.' : 'Request returned for correction.', updated.status)
-+      onReviewed(decision.type === 'LINK' ? 'Mobile account linked to the existing beneficiary.' : decision.type === 'TRANSFER' ? 'Record moved to the new mobile number. The old number was signed out.' : decision.type === 'RECOVERY' ? 'Applicant referred to account recovery.' : 'Request returned for correction.', updated.status)
+       const linkResult = ['Mobile account linked to the existing beneficiary.', registrationProgramSummary(updated.registrationProgram)].filter(Boolean).join(' ')
+-      onReviewed(decision.type === 'LINK' ? linkResult : decision.type === 'RECOVERY' ? 'Applicant referred to account recovery.' : 'Request returned for correction.', updated.status)
++      const transferResult = ['Record moved to the new mobile number. The old number was signed out.', registrationProgramSummary(updated.registrationProgram)].filter(Boolean).join(' ')
++      onReviewed(decision.type === 'LINK' ? linkResult : decision.type === 'TRANSFER' ? transferResult : decision.type === 'RECOVERY' ? 'Applicant referred to account recovery.' : 'Request returned for correction.', updated.status)
      } catch (failure) {
        if (isSessionExpiredError(failure)) onSessionExpired()
        else setDecisionError(`${getAuthErrorMessage(failure)} Close this confirmation and refresh the requests if the record changed.`)
-@@ -169,7 +169,7 @@ function LinkReview({ isAdmin, account, token, onSessionExpired, onReviewed, onO
+@@ -188,7 +189,7 @@ function LinkReview({ isAdmin, account, token, onSessionExpired, onReviewed, onO
        {(nameDiffers || birthDateDiffers) && <p className="mt-4 rounded-lg border border-line bg-slate-50 p-3 text-sm text-copy">
          {nameDiffers && birthDateDiffers ? 'The name and birth date differ from the mobile request.' : nameDiffers ? 'The name differs from the mobile request.' : 'The birth date differs from the mobile request.'} Check the official evidence or request a correction.
        </p>}
@@ -24,7 +26,7 @@ index 846237d..9bea626 100644
        {intake && !exactLinkedMatch && <div className="mt-4 space-y-2">
          {(!needsPhotoId && !needsSelfie && targetCheck?.result !== 'MISMATCH') && (
            <button type="button" className="ga-btn-secondary" disabled={checkingFace || !searchReady} onClick={checkFace}>{checkingFace ? 'Checking face…' : targetCheck?.result === 'UNAVAILABLE' ? 'Retry face check' : selected ? 'Check face for selected record' : 'Check face against photo ID'}</button>
-@@ -187,17 +187,18 @@ function LinkReview({ isAdmin, account, token, onSessionExpired, onReviewed, onO
+@@ -206,17 +207,18 @@ function LinkReview({ isAdmin, account, token, onSessionExpired, onReviewed, onO
        </section>
        <div className="flex flex-col gap-2 border-t border-line pt-4 sm:flex-row sm:flex-wrap sm:justify-end">
          <button type="button" className="ga-btn-secondary" disabled={Boolean(intakeId && !intake) || checkingFace} onClick={requestCorrection}>{needsSelfie ? 'Request new selfie' : needsPhotoId ? 'Request clearer photo ID' : 'Request correction'}</button>

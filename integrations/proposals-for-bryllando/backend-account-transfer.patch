@@ -1,8 +1,8 @@
 diff --git a/src/modules/beneficiaries/mobileAccount.routes.js b/src/modules/beneficiaries/mobileAccount.routes.js
-index cb3a3c5..b96c6e5 100644
+index df1ba57..81130f0 100644
 --- a/src/modules/beneficiaries/mobileAccount.routes.js
 +++ b/src/modules/beneficiaries/mobileAccount.routes.js
-@@ -14,6 +14,7 @@ import { authenticateMobile } from "./mobileAccount.auth.js";
+@@ -15,6 +15,7 @@ import { authenticateMobile } from "./mobileAccount.auth.js";
  import { beneficiaryAccessScope, BENEFICIARY_CREATE_ROLES } from "./beneficiary.policy.js";
  import { assertNoPotentialDuplicateBeneficiary, beneficiarySelect, createBeneficiaryRecord } from "./beneficiary.service.js";
  import { createBeneficiarySchema } from "./beneficiary.schemas.js";
@@ -10,7 +10,7 @@ index cb3a3c5..b96c6e5 100644
  import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
  import { assertIntakeMatch, burialIntakeDecisionSchema, compareIntakeFace, completeRegistrationIntake, finishIntake, getStaffIntake, intakeCorrectionSchema, intakeDetailsSelect, intakeStaffScope, intakeToResponse, readIntakeSelfie, reviewBurialIntake } from "../mobile/mobileIntake.service.js";
  
-@@ -32,6 +33,8 @@ const decisionSchema = z.discriminatedUnion("decision", [
+@@ -34,6 +35,8 @@ const decisionSchema = z.discriminatedUnion("decision", [
    z.object({ decision: z.literal("LINK"), beneficiaryId: z.uuid(), confirmedIdentity: z.literal(true), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000) }).strict(),
    z.object({ decision: z.literal("REGISTER_AND_LINK"), beneficiary: createBeneficiarySchema, confirmedIdentity: z.literal(true), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000), verificationMethod: z.literal("IN_PERSON").optional() }).strict(),
    z.object({ decision: z.literal("RECOVERY"), beneficiaryId: z.uuid(), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(500) }).strict(),
@@ -19,8 +19,8 @@ index cb3a3c5..b96c6e5 100644
    z.object({ decision: z.literal("REJECT"), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000), targets: intakeCorrectionSchema.shape.targets }).strict(),
  ]);
  const accountSelect = {
-@@ -190,6 +193,49 @@ staffMobileAccountRoutes.get("/:accountId", validateParams(paramsSchema), asyncH
-   res.json({ success: true, data: { account: staffAccountResponse(account) } });
+@@ -196,6 +199,50 @@ staffMobileAccountRoutes.get("/:accountId", validateParams(paramsSchema), asyncH
+   res.json({ success: true, data: { account: { ...staffAccountResponse(publicAccount), identityEvidence } } });
  }));
  
 +export const MOBILE_TRANSFER_NOTE = "This record now opens with another mobile number. Contact the barangay office if this was not you.";
@@ -58,18 +58,19 @@ index cb3a3c5..b96c6e5 100644
 +    data: { status: "REJECTED", beneficiaryId: null, revision: { increment: 1 }, reviewNote: MOBILE_TRANSFER_NOTE, reviewedAt: now, reviewedById: userId },
 +  });
 +  if (moved.count !== 1) throw conflict();
-+  await completeRegistrationIntake(tx, intake, beneficiaryId);
++  const completion = await completeRegistrationIntake(tx, intake, beneficiaryId);
 +  await tx.auditLog.create({ data: {
 +    userId, action: "MOBILE_ACCOUNT_TRANSFERRED", entityAffected: "MOBILE_ACCOUNT", recordId: target.accountId, ipAddress,
 +    details: { beneficiaryId, requestId: existing.accountId, previousNumberSignedOut: Boolean(oldPhone), note },
 +  } });
-+  return tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: target.accountId }, select: accountSelect });
++  const account = await tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: target.accountId }, select: accountSelect });
++  return { account, registrationProgram: completion?.registrationProgram, notifications: completion?.notifications ?? [] };
 +}
 +
  staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchema), validateBody(decisionSchema), asyncHandler(async (req, res) => {
    const { accountId } = req.validatedParams;
    const { decision, revision, note, targets, intakeRevision: evidenceRevision, beneficiary: registration, verificationMethod } = req.validatedBody;
-@@ -199,8 +245,13 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
+@@ -205,8 +252,13 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
    if (inPerson && req.staffUser.role !== "SYSTEM_ADMIN") {
      throw new AppError(403, "IN_PERSON_REVIEW_FORBIDDEN", "A System Administrator must complete the in-person identity review.");
    }
@@ -81,9 +82,9 @@ index cb3a3c5..b96c6e5 100644
 +  // Sessions of the old number that a transfer signs out; their live connections close after the commit.
 +  let signedOut = [];
    try {
-     const account = await prisma.$transaction(async tx => {
+     const { account, registrationProgram, notifications } = await prisma.$transaction(async tx => {
        let { beneficiaryId } = req.validatedBody;
-@@ -215,6 +266,10 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
+@@ -221,6 +273,10 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
          throw new AppError(409, "MOBILE_REGISTRATION_EVIDENCE_REQUIRED", "The beneficiary must submit their photo ID and live selfie from the mobile app before you can link this request.");
        }
        if (intake && (intake.status !== "SUBMITTED" || intake.revision !== evidenceRevision)) throw conflict();
@@ -94,11 +95,11 @@ index cb3a3c5..b96c6e5 100644
        if (decision === "RECOVERY") {
          const occupied = await tx.beneficiary.findFirst({ where: { beneficiaryId, ...scope, barangayId: existing.barangayId,
            mobileAccount: { is: { status: "LINKED" } } }, select: { beneficiaryId: true } });
-@@ -261,6 +316,7 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
-       } });
-       return tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId }, select: accountSelect });
+@@ -269,6 +325,7 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
+       return { account, registrationProgram: completion?.registrationProgram, notifications: completion?.notifications ?? [] };
      }, { isolationLevel: "Serializable" });
+     for (const notice of notifications) publishStaffNotificationCreated(notice);
 +    for (const sessionId of signedOut) closeMobileSessionSockets(sessionId);
-     res.json({ success: true, data: { account } });
+     res.json({ success: true, data: { account: { ...account, registrationProgram } } });
    } catch (error) {
      if (error.code === "P2034") throw conflict();

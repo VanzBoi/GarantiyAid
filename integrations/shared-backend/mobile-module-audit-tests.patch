@@ -1,0 +1,217 @@
+diff --git a/mobile/test/shared-claim-pass.integration.cjs b/mobile/test/shared-claim-pass.integration.cjs
+index 1dda949..4cda4fb 100644
+--- a/mobile/test/shared-claim-pass.integration.cjs
++++ b/mobile/test/shared-claim-pass.integration.cjs
+@@ -1,4 +1,5 @@
+ const test = require('node:test');
++const fixtureEmbedding = (id) => Array.from(require('node:crypto').createHash('sha512').update(id).digest(), (value) => (value - 127.5) / 127.5);
+ const assert = require('node:assert/strict');
+ const fs = require('node:fs');
+ const path = require('node:path');
+@@ -94,11 +95,11 @@ test('a phone sign-up becomes a linked, identity-approved beneficiary whose QR p
+   assert.equal(corrected.linkStatus, 'PENDING', 'A correction resends the same request.');
+   // The office links only after the registration request brings the photo ID and a live selfie, and the selfie
+   // matches. The face service is a local fixture that reports a live match.
+-  env.biometricProcessorMode = 'REMOTE'; env.biometricServiceUrl = 'https://face-fixture.invalid';
++  env.biometricProcessorMode = 'REMOTE'; env.biometricRemoteEngine = 'INSIGHTFACE'; env.biometricServiceUrl = 'https://face-fixture.invalid';
+   const transport = globalThis.fetch;
+   t.mock.method(globalThis, 'fetch', async (url, options) => {
+     if (url !== 'https://face-fixture.invalid/represent') return transport(url, options);
+-    return Response.json({ results: [{ embedding: [1, ...Array(511).fill(0)], is_real: true }] });
++    return Response.json({ model: 'InsightFace-buffalo_l-v1', liveness_passed: true, results: [{ embedding: fixtureEmbedding(beneficiaryId) }] });
+   });
+   const jpeg = Buffer.alloc(2048, 1); jpeg.set([0xff, 0xd8, 0xff]);
+   const photo = (name) => ({ uri: `blob:${name}`, name, type: 'image/jpeg', blob: new Blob([jpeg], { type: 'image/jpeg' }) });
+@@ -141,11 +142,17 @@ test('a phone sign-up becomes a linked, identity-approved beneficiary whose QR p
+   const claims = `/distributions/${distributionId}/claims/`;
+   const preview = await staffCall(`${claims}preview-qr`, dswd.token, { token: pass.claimCode });
+   assert.equal(Number(preview.amount), 1000);
++  await prisma.biometricData.update({ where: { beneficiaryId }, data: { lastVerifiedAt: null } });
+   const verified = await staffCall(`${claims}verify-qr`, dswd.token, { token: pass.claimCode }, randomUUID());
+-  assert.equal(verified.walletTransactionCreated, true);
++  assert.equal(verified.walletTransactionCreated, false, 'The QR check alone cannot post wallet credit');
++  assert.equal(verified.nextPhase, 'FACE_VERIFICATION_REQUIRED');
++  assert.equal((await api.getWalletOverview(token)).transactions.length, 0);
++  await api.verifyEnrolledFace(token, { uri: 'blob:selfie', name: 'selfie.jpg', type: 'image/jpeg',
++    blob: new Blob([jpeg], { type: 'image/jpeg' }) });
++  const credited = await staffCall(`${claims}${verified.claim.claimId}/credit`, dswd.token, {}, randomUUID());
+   const wallet = await api.getWalletOverview(token);
+   assert.equal(wallet.wallet.balance, 1000);
+-  assert.equal(wallet.transactions[0].reference, verified.ledgerReference);
++  assert.equal(wallet.transactions[0].reference, credited.transaction.referenceNo);
+ 
+   // The open pass screen learns of the scan from the claim record (format.scannedClaim), and the used pass is not
+   // offered again.
+diff --git a/mobile/test/shared-password.integration.cjs b/mobile/test/shared-password.integration.cjs
+index 5aa94d8..db0d0e0 100644
+--- a/mobile/test/shared-password.integration.cjs
++++ b/mobile/test/shared-password.integration.cjs
+@@ -47,7 +47,13 @@ test('a verified phone sets a password, logs in with it, is locked after wrong t
+   assert.equal(saved.hasPassword, true);
+   assert.equal(saved.linkStatus, 'PENDING');
+   const login = await api.passwordLogin(phone, 'Sample2026');
+-  assert.match(login.accessToken, /^gya_mobile_/);
++  const jwt = require(path.join(shared, 'node_modules/jsonwebtoken'));
++  const claims = jwt.decode(login.accessToken);
++  assert.equal(claims.role, 'BENEFICIARY');
++  assert.equal(claims.aud, 'garantiyaid-beneficiary-session');
++  assert.equal(new Date(claims.exp * 1000).toISOString(), login.expiresAt);
++  assert.ok(claims.jti);
++  await assert.rejects(api.getCurrentBeneficiary(login.accessToken + 'x'), (error) => error.status === 401);
+   assert.equal(login.beneficiary.contactNumber, `+63${phone}`);
+   assert.equal((await api.getCurrentBeneficiary(login.accessToken)).hasPassword, true);
+   // An unknown number gives the same answer as a wrong password.
+@@ -82,5 +88,34 @@ test('a verified phone sets a password, logs in with it, is locked after wrong t
+   // Code log in keeps working alongside the password.
+   await ageCodes();
+   const code = await api.requestOtp(phone, 'login');
+-  assert.match((await api.verifyOtp(phone, 'login', code.developmentOtp)).accessToken, /^gya_mobile_/);
++  assert.equal(jwt.decode((await api.verifyOtp(phone, 'login', code.developmentOtp)).accessToken).role, 'BENEFICIARY');
++
++  const { env } = await load('src/config/env.js');
++  const { brevoApiProvider } = await load('src/modules/staffNotifications/brevoApi.provider.js');
++  const originalProvider = env.emailProviderMode;
++  env.emailProviderMode = 'BREVO_API';
++  t.after(() => { env.emailProviderMode = originalProvider; });
++  let emailedCode;
++  t.mock.method(brevoApiProvider, 'send', async ({ recipient, message }) => {
++    assert.equal(recipient, 'beneficiary@example.test');
++    emailedCode = message.match(/\b\d{6}\b/)[0];
++    return { success: true, providerReference: 'test-mail-accepted' };
++  });
++  const email = await api.requestEmailCode(restored.accessToken, 'beneficiary@example.test');
++  assert.equal(email.developmentOtp, undefined);
++  await assert.rejects(api.verifyEmail(restored.accessToken, 'different@example.test', emailedCode), { code: 'OTP_EXPIRED' });
++  assert.equal((await api.verifyEmail(restored.accessToken, email.email, emailedCode)).emailVerified, true);
++  await assert.rejects(api.verifyEmail(restored.accessToken, email.email, emailedCode), { code: 'OTP_EXPIRED' });
++  const nextDevice = await api.passwordLogin(phone, 'Restored2026');
++  assert.equal((await api.getCurrentBeneficiary(nextDevice.accessToken)).email, email.email);
++
++  api.setServerFeatures(nextDevice.beneficiary.serverFeatures);
++  await api.askAssistant(restored.accessToken, [{ role: 'user', text: 'Hello' }], 'en');
++  const history = await api.getAssistantMessages(nextDevice.accessToken);
++  assert.equal(history[0].text, 'Hello');
++  assert.equal(history[1].role, 'assistant');
++  await api.escalateOfficeChat('en', nextDevice.accessToken);
++  assert.equal((await api.currentOfficeChat(restored.accessToken)).session.status, 'ESCALATED');
++  await api.clearAssistantMessages(nextDevice.accessToken);
++  assert.equal((await api.getAssistantMessages(restored.accessToken)).length, 0);
+ });
+diff --git a/mobile/test/shared-pickup.integration.cjs b/mobile/test/shared-pickup.integration.cjs
+index ad6280d..6380a2e 100644
+--- a/mobile/test/shared-pickup.integration.cjs
++++ b/mobile/test/shared-pickup.integration.cjs
+@@ -67,17 +67,16 @@ test('one beneficiary with two cash and two goods pickups: the right QR per even
+   const registered = await api.registerBeneficiary({ ...details, contactNumber });
+   const token = (await api.verifyOtp(contactNumber, 'register', registered.developmentOtp)).accessToken;
+   const beneficiaryId = await linkPhone({ t, base, api, token, contactNumber, person: details });
+-  env.biometricProcessorMode = 'REMOTE'; env.biometricServiceUrl = 'https://face-fixture.invalid';
++  env.biometricProcessorMode = 'REMOTE'; env.biometricRemoteEngine = 'INSIGHTFACE'; env.biometricServiceUrl = 'https://face-fixture.invalid';
+   const transport = globalThis.fetch;
+   const face = t.mock.method(globalThis, 'fetch', async (url, options) => url === 'https://face-fixture.invalid/represent'
+-    ? Response.json({ results: [{ embedding: [1, ...Array(511).fill(0)], is_real: true }] }) : transport(url, options));
++    ? Response.json({ model: 'InsightFace-buffalo_l-v1', liveness_passed: true, results: [{ embedding: Array.from(require('node:crypto').createHash('sha512').update(beneficiaryId).digest(), value => (value - 127.5) / 127.5) }] }) : transport(url, options));
+   const jpeg = Buffer.alloc(2048, 1); jpeg.set([0xff, 0xd8, 0xff]);
+   const document = await api.uploadDocument(token, { uri: 'blob:id', name: 'id.jpg', size: jpeg.length, file: new Blob([jpeg], { type: 'image/jpeg' }) }, 'valid_id');
+   const policy = (await api.getBiometrics(token)).policy;
+   const consent = await api.giveBiometricConsent(token, { consentVersion: policy.version, retentionUntil: policy.retentionUntil, expectedConsentId: null });
+   await api.submitIdentity(token, { documentId: document.id, consentId: consent.consent.id,
+     selfie: { uri: 'blob:selfie', name: 'selfie.jpg', type: 'image/jpeg', blob: new Blob([jpeg], { type: 'image/jpeg' }) } });
+-  face.mock.restore();
+   await staffCall(`/beneficiaries/${beneficiaryId}/documents/${document.id}/review`, admin.token, { body: { decision: 'ACCEPTED' } });
+   const account = await prisma.beneficiaryMobileAccount.findUniqueOrThrow({ where: { contactNumber } });
+   const { revision } = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: account.linkId } });
+@@ -155,6 +154,12 @@ test('one beneficiary with two cash and two goods pickups: the right QR per even
+   assert.equal(summary.cashRemaining, 2500);
+ 
+   // DSWD authorizes A's cash: it is ready for handover; the total still has not changed.
++  await prisma.biometricData.update({ where: { beneficiaryId }, data: { lastVerifiedAt: null } });
++  const blockedCredit = await staffRequest(`/distributions/${cashA.distributionId}/claims/${claimA}/credit`, dswd.token, { body: {}, key: randomUUID() });
++  assert.equal(blockedCredit.error.code, 'WALLET_FACE_VERIFICATION_REQUIRED');
++  assert.equal(await prisma.transaction.count({ where: { claimId: claimA } }), 0, 'Cash authorization cannot bypass face verification');
++  await api.verifyEnrolledFace(token, { uri: 'blob:selfie', name: 'selfie.jpg', type: 'image/jpeg', blob: new Blob([jpeg], { type: 'image/jpeg' }) });
++  face.mock.restore();
+   await staffCall(`/distributions/${cashA.distributionId}/claims/${claimA}/credit`, dswd.token, { body: {}, key: randomUUID() });
+   records = await api.getWalletOverview(token);
+   summary = aid.assistanceSummary(records);
+diff --git a/mobile/test/shared-updates.integration.cjs b/mobile/test/shared-updates.integration.cjs
+index da120eb..e9c6ccf 100644
+--- a/mobile/test/shared-updates.integration.cjs
++++ b/mobile/test/shared-updates.integration.cjs
+@@ -1,4 +1,5 @@
+ const test = require('node:test');
++const fixtureEmbedding = (id) => Array.from(require('node:crypto').createHash('sha512').update(id).digest(), (value) => (value - 127.5) / 127.5);
+ const assert = require('node:assert/strict');
+ const fs = require('node:fs');
+ const path = require('node:path');
+@@ -73,10 +74,10 @@ test('staff decisions reach the app as notices, phone alerts and live updates',
+     return { token, beneficiaryId, contactNumber };
+   };
+   const approve = async (owner) => {
+-    env.biometricProcessorMode = 'REMOTE'; env.biometricServiceUrl = 'https://face-fixture.invalid';
++    env.biometricProcessorMode = 'REMOTE'; env.biometricRemoteEngine = 'INSIGHTFACE'; env.biometricServiceUrl = 'https://face-fixture.invalid';
+     const transport = globalThis.fetch;
+     const face = t.mock.method(globalThis, 'fetch', async (url, options) => url === 'https://face-fixture.invalid/represent'
+-      ? Response.json({ results: [{ embedding: [1, ...Array(511).fill(0)], is_real: true }] }) : transport(url, options));
++      ? Response.json({ model: 'InsightFace-buffalo_l-v1', liveness_passed: true, results: [{ embedding: fixtureEmbedding(owner.beneficiaryId) }] }) : transport(url, options));
+     const document = await api.uploadDocument(owner.token, { uri: 'blob:id', name: 'id.jpg', size: jpeg.length, file: new Blob([jpeg], { type: 'image/jpeg' }) }, 'valid_id');
+     const policy = (await api.getBiometrics(owner.token)).policy;
+     const consent = await api.giveBiometricConsent(owner.token, { consentVersion: policy.version, retentionUntil: policy.retentionUntil, expectedConsentId: null });
+@@ -92,7 +93,7 @@ test('staff decisions reach the app as notices, phone alerts and live updates',
+ 
+   // The profile says what this server offers; the app then turns on alerts and live updates.
+   const profile = await api.getCurrentBeneficiary(ana.token);
+-  assert.deepEqual([...profile.serverFeatures], ['notifications', 'push_device', 'realtime']);
++  assert.ok(['notifications', 'push_device', 'realtime'].every((feature) => profile.serverFeatures.includes(feature)));
+   api.setServerFeatures(profile.serverFeatures);
+ 
+   // Live updates: only a valid beneficiary session connects, and it joins only its own room.
+@@ -176,6 +177,14 @@ test('staff decisions reach the app as notices, phone alerts and live updates',
+   assert.equal(JSON.stringify(mine[0]).includes('1500'), false);
+   assert.ok(outcome.sent >= 1);
+ 
++  // The mobile namespace must publish the cash handover types as well as simulated wallet events.
++  const { notifyBeneficiaries } = await load('src/modules/mobile/mobileUpdates.service.js');
++  await notifyBeneficiaries([{ beneficiaryId: ana.beneficiaryId, type: 'CASH_PICKUP_CREDITED',
++    key: `cash-authorization:${randomUUID()}`, distributionId, scheduleId }]);
++  await until(() => anaLive.updates.some((update) => update.type === 'CASH_PICKUP_CREDITED'));
++  assert.equal(anaLive.updates.at(-1).type, 'CASH_PICKUP_CREDITED');
++  assert.equal(benLive.updates.some((update) => update.type === 'CASH_PICKUP_CREDITED'), false);
++
+   // Logout ends the live connection and stops phone alerts for that session.
+   const closed = once(anaLive.socket, 'disconnect');
+   await api.logout(ana.token);
+diff --git a/mobile/test/shared-wallet-actions.integration.cjs b/mobile/test/shared-wallet-actions.integration.cjs
+index aa9044f..7726927 100644
+--- a/mobile/test/shared-wallet-actions.integration.cjs
++++ b/mobile/test/shared-wallet-actions.integration.cjs
+@@ -1,4 +1,5 @@
+ const test = require('node:test');
++const fixtureEmbedding = (id) => Array.from(require('node:crypto').createHash('sha512').update(id).digest(), (value) => (value - 127.5) / 127.5);
+ const assert = require('node:assert/strict');
+ const fs = require('node:fs');
+ const path = require('node:path');
+@@ -62,10 +63,10 @@ test('approved beneficiaries open wallets, are credited by a verified claim, tra
+     return { token, beneficiaryId, contactNumber };
+   };
+   const approve = async (owner) => {
+-    env.biometricProcessorMode = 'REMOTE'; env.biometricServiceUrl = 'https://face-fixture.invalid';
++    env.biometricProcessorMode = 'REMOTE'; env.biometricRemoteEngine = 'INSIGHTFACE'; env.biometricServiceUrl = 'https://face-fixture.invalid';
+     const transport = globalThis.fetch;
+     const face = t.mock.method(globalThis, 'fetch', async (url, options) => url === 'https://face-fixture.invalid/represent'
+-      ? Response.json({ results: [{ embedding: [1, ...Array(511).fill(0)], is_real: true }] }) : transport(url, options));
++      ? Response.json({ model: 'InsightFace-buffalo_l-v1', liveness_passed: true, results: [{ embedding: fixtureEmbedding(owner.beneficiaryId) }] }) : transport(url, options));
+     const document = await api.uploadDocument(owner.token, { uri: 'blob:id', name: 'id.jpg', size: jpeg.length, file: new Blob([jpeg], { type: 'image/jpeg' }) }, 'valid_id');
+     const policy = (await api.getBiometrics(owner.token)).policy;
+     const consent = await api.giveBiometricConsent(owner.token, { consentVersion: policy.version, retentionUntil: policy.retentionUntil, expectedConsentId: null });
+@@ -128,6 +129,10 @@ test('approved beneficiaries open wallets, are credited by a verified claim, tra
+   assert.equal(sent.wallet.balance, 1249.5);
+   const replay = await api.sendSimulatedTransfer(ana.token, { recipientWalletNumber: benWallet.walletNumber, amount: 250.5, requestId, note: 'For groceries' });
+   assert.equal(replay.transaction.id, sent.transaction.id, 'A retried request does not send twice');
++  for (const change of [{ amount: 251 }, { recipientWalletNumber: opened.wallet.walletNumber }, { note: 'Changed note' }]) {
++    await assert.rejects(api.sendSimulatedTransfer(ana.token, { recipientWalletNumber: benWallet.walletNumber, amount: 250.5, requestId, note: 'For groceries', ...change }),
++      error => error.code === 'DUPLICATE_REQUEST');
++  }
+   await assert.rejects(api.sendSimulatedTransfer(ana.token, { recipientWalletNumber: benWallet.walletNumber, amount: 5000, requestId: randomUUID() }),
+     (error) => error.code === 'INSUFFICIENT_BALANCE');
+   await assert.rejects(api.sendSimulatedTransfer(ana.token, { recipientWalletNumber: benWallet.walletNumber, amount: 0.5, requestId: randomUUID() }),
