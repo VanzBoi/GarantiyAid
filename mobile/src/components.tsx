@@ -1505,7 +1505,9 @@ export function BottomLinks({ active = 'home' }: { active?: string }) {
             <TabIcon icon={Icon} focused={selected} color={selected ? c.primary : c.muted} />
             <Txt
               variant="small"
-              style={{ fontSize: 12, color: selected ? c.primary : c.muted, fontFamily: selected ? fonts.semibold : fonts.medium }}
+              maxFontSizeMultiplier={1.15}
+              numberOfLines={1}
+              style={{ fontSize: 11.5, color: selected ? c.primary : c.muted, fontFamily: selected ? fonts.semibold : fonts.medium }}
             >
               {label}
             </Txt>

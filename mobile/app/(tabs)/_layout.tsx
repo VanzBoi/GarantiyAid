@@ -3,6 +3,7 @@ import { BookOpen, CircleHelp, Home, UserRound, Wallet } from 'lucide-react-nati
 import { colors, fonts } from '../../src/theme';
 import { useDemo } from '../../src/state';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Text } from 'react-native';
 import { TabIcon } from '../../src/components';
 
 export default function TabLayout() {
@@ -23,7 +24,10 @@ export default function TabLayout() {
           paddingBottom: Math.max(insets.bottom, 8),
           boxShadow: '0px -4px 16px rgba(16, 42, 86, 0.05)',
         },
-        tabBarLabelStyle: { fontFamily: fonts.semibold, fontSize: 12, paddingBottom: 2 },
+        // Five labels share the bar: they grow with the system font only up to 1.15x so none is cut off.
+        tabBarLabel: ({ color, children }) => (
+          <Text maxFontSizeMultiplier={1.15} numberOfLines={1} style={{ color, fontFamily: fonts.semibold, fontSize: 11.5, paddingBottom: 2 }}>{children}</Text>
+        ),
         sceneStyle: { backgroundColor: colors.surface },
       }}
     >
