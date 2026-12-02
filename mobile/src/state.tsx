@@ -28,14 +28,16 @@ import {
   type ProfileUpdate,
   type BeneficiaryDocument,
   type DocumentType,
-  type Intake,
   clearSessionEnded,
+  markSessionEnded,
 } from './api';
 import type { DocumentPickerAsset } from 'expo-document-picker';
-import { accountStatus } from './account-state';
-import { clearStoredToken, getStoredToken, loadOfficeChats, saveOfficeChats, storeToken } from './session-storage';
+import { accountStatus, type RegistrationStatus } from './account-state';
+import { clearStoredToken, getStoredSession, loadOfficeChats, saveOfficeChats, storeToken } from './session-storage';
+import { clearConfirmedRecords, loadConfirmedRecords, saveConfirmedRecords } from './records-cache';
 
 type Language = 'en' | 'bs';
+type RecordSource = 'profile' | 'registration' | 'overview' | 'wallet' | 'documents' | 'face' | 'notices';
 export type RegistrationInfo = {
   firstName: string;
   middleName: string;
@@ -109,13 +111,19 @@ type DemoState = {
    * Office system, before the link: the registration request (null when none was sent, undefined while unknown).
    * With the profile it tells "not sent", "under review", "returned" and "account recovery" apart.
    */
-  linkRequest: Intake | null | undefined;
-  /** The last attempt to read the account status (profile or registration request) failed; the status is unknown. */
+  linkRequest: RegistrationStatus | null | undefined;
+  /** The last attempt to read the profile or registration request failed. */
   accountStatusError: boolean;
   /** Reads the profile and the registration request again (on focus, resume, or Retry). */
   refreshAccountStatus: () => Promise<void>;
   /** Pull to refresh: reads the profile again, then every record it has (schedule, wallet, notices, documents). */
-  refreshAll: () => Promise<void>;
+  refreshAll: (afterDecision?: boolean) => Promise<void>;
+  /** Why the last read of the account's records failed (rate limit, connection, timeout, server), for the notice. */
+  recordsFailure: ApiRequestError | null;
+  /** The office could not be reached at start-up: the last confirmed status for this account is shown instead. */
+  usingSavedRecords: boolean;
+  /** Why the session could not be checked at start-up when nothing confirmed was saved on this phone. */
+  authFailure: ApiRequestError | null;
   /** True while the office system sends this account live updates (Socket.IO); screens then stop asking on a timer. */
   liveUpdates: boolean;
   setLiveUpdates: (live: boolean) => void;
@@ -179,15 +187,34 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
   const [documentsLoading, setDocumentsLoading] = useState(false);
   const [documentsError, setDocumentsError] = useState(false);
   const [liveUpdates, setLiveUpdates] = useState(false);
-  const [linkRequest, setLinkRequest] = useState<Intake | null | undefined>(undefined);
-  const [accountStatusError, setAccountStatusError] = useState(false);
+  const [linkRequest, setLinkRequest] = useState<RegistrationStatus | null | undefined>(undefined);
+  const [recordErrors, setRecordErrors] = useState<Partial<Record<RecordSource, ApiRequestError | null>>>({});
+  const [usingSavedRecords, setUsingSavedRecords] = useState(false);
+  const [authFailure, setAuthFailure] = useState<ApiRequestError | null>(null);
+  // While true, the profile shown came from this phone's saved copy, not from the office; nothing is saved over it.
+  const fromSavedRecords = useRef(false);
+  const cacheId = useRef<string | undefined>(undefined);
+  const currentProfile = useRef<Beneficiary | null>(null);
+  const accountRefresh = useRef<{ version: number; all: boolean; repeat: boolean; done: Promise<void> } | null>(null);
+  const failed = (source: RecordSource, error: unknown) => setRecordErrors((previous) => ({
+    ...previous, [source]: error instanceof ApiRequestError ? error : null,
+  }));
+  const confirmed = (source: RecordSource) => setRecordErrors((previous) => {
+    if (!(source in previous)) return previous;
+    const next = { ...previous };
+    delete next[source];
+    return next;
+  });
   const linkRequestCall = useRef(0);
   const documentRequest = useRef(0);
   const overviewRequest = useRef(0);
   const walletRequest = useRef(0);
   const notificationRequest = useRef(0);
-  const reset = async () => {
+  const reset = async (expired = false) => {
     sessionVersion.current += 1;
+    if (expired) markSessionEnded();
+    cacheId.current = undefined;
+    currentProfile.current = null;
     setPhone('');
     setAccessToken('');
     setSessionExpiresAt(undefined);
@@ -214,11 +241,20 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     setDocumentsError(false);
     setServerFeatures([]);
     setLinkRequest(undefined);
-    setAccountStatusError(false);
+    setLiveUpdates(false);
+    setRecordErrors({});
+    setUsingSavedRecords(false);
+    setAuthFailure(null);
+    fromSavedRecords.current = false;
     configureOfficeChatStore({ load: async () => [], save: async () => {} });
-    await clearStoredToken();
+    await Promise.all([clearConfirmedRecords(), clearStoredToken()]);
   };
-  const applyBeneficiary = (beneficiary: Beneficiary) => {
+  const applyBeneficiary = (beneficiary: Beneficiary, saved = false) => {
+    // A profile from the office replaces the saved copy; the next records it confirms are saved again.
+    fromSavedRecords.current = saved;
+    setUsingSavedRecords(saved);
+    if (!saved) confirmed('profile');
+    currentProfile.current = beneficiary;
     setServerFeatures(beneficiary.serverFeatures);
     // Office chatbot conversations belong to the person signed in; another account on this phone starts empty.
     configureOfficeChatStore({
@@ -245,7 +281,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       if (version !== sessionVersion.current) return null;
       if (error instanceof ApiRequestError && error.status === 401) {
-        await reset();
+        await reset(true);
         return null;
       }
       throw error;
@@ -258,13 +294,17 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     setOverviewError(false);
     try {
       const nextOverview = await getBeneficiaryOverview(token);
-      if (version === sessionVersion.current && request === overviewRequest.current) setOverview(nextOverview);
+      if (version === sessionVersion.current && request === overviewRequest.current) {
+        setOverview(nextOverview);
+        confirmed('overview');
+      }
     } catch (error) {
       if (version !== sessionVersion.current || request !== overviewRequest.current) return;
       if (error instanceof ApiRequestError && error.status === 401) {
-        await reset();
+        await reset(true);
       } else {
         setOverviewError(true);
+        failed('overview', error);
       }
     } finally {
       if (version === sessionVersion.current && request === overviewRequest.current) setOverviewLoading(false);
@@ -277,13 +317,17 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     setWalletError(false);
     try {
       const nextWallet = await getWalletOverview(token);
-      if (version === sessionVersion.current && request === walletRequest.current) setWallet(nextWallet);
+      if (version === sessionVersion.current && request === walletRequest.current) {
+        setWallet(nextWallet);
+        confirmed('wallet');
+      }
     } catch (error) {
       if (version !== sessionVersion.current || request !== walletRequest.current) return;
       if (error instanceof ApiRequestError && error.status === 401) {
-        await reset();
+        await reset(true);
       } else {
         setWalletError(true);
+        failed('wallet', error);
       }
     } finally {
       if (version === sessionVersion.current && request === walletRequest.current) setWalletLoading(false);
@@ -297,6 +341,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     try {
       const nextNotifications = await getNotifications(token);
       if (version === sessionVersion.current && request === notificationRequest.current) {
+        confirmed('notices');
         // A refresh started before a successful read must not make it unread again.
         setNotifications((previous) => {
           const readTimes = new Map(previous.map((notice) => [notice.id, notice.readAt]));
@@ -305,8 +350,8 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (error) {
       if (version !== sessionVersion.current || request !== notificationRequest.current) return;
-      if (error instanceof ApiRequestError && error.status === 401) await reset();
-      else setNotificationsError(true);
+      if (error instanceof ApiRequestError && error.status === 401) await reset(true);
+      else { setNotificationsError(true); failed('notices', error); }
     } finally {
       if (version === sessionVersion.current && request === notificationRequest.current) setNotificationsLoading(false);
     }
@@ -323,7 +368,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
       return true;
     } catch (error) {
       if (version === sessionVersion.current && error instanceof ApiRequestError && error.status === 401) {
-        await reset();
+        await reset(true);
       }
       return false;
     }
@@ -335,11 +380,14 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     setDocumentsError(false);
     try {
       const next = await getDocuments(token);
-      if (version === sessionVersion.current && request === documentRequest.current) setDocuments(next);
+      if (version === sessionVersion.current && request === documentRequest.current) {
+        setDocuments(next);
+        confirmed('documents');
+      }
     } catch (error) {
       if (version !== sessionVersion.current || request !== documentRequest.current) return;
-      if (error instanceof ApiRequestError && error.status === 401) await reset();
-      else setDocumentsError(true);
+      if (error instanceof ApiRequestError && error.status === 401) await reset(true);
+      else { setDocumentsError(true); failed('documents', error); }
     } finally {
       if (version === sessionVersion.current && request === documentRequest.current) setDocumentsLoading(false);
     }
@@ -358,7 +406,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       if (version !== sessionVersion.current) return null;
       if (error instanceof ApiRequestError && error.status === 401) {
-        await reset();
+        await reset(true);
         return null;
       }
       throw error;
@@ -371,11 +419,14 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     setBiometricsError(false);
     try {
       const next = await getBiometrics(token);
-      if (version === sessionVersion.current && request === biometricRequest.current) setBiometrics(next);
+      if (version === sessionVersion.current && request === biometricRequest.current) {
+        setBiometrics(next);
+        confirmed('face');
+      }
     } catch (error) {
       if (version !== sessionVersion.current || request !== biometricRequest.current) return;
-      if (error instanceof ApiRequestError && error.status === 401) await reset();
-      else setBiometricsError(true);
+      if (error instanceof ApiRequestError && error.status === 401) await reset(true);
+      else { setBiometricsError(true); failed('face', error); }
     } finally {
       if (version === sessionVersion.current && request === biometricRequest.current) setBiometricsLoading(false);
     }
@@ -391,11 +442,12 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
       const next = await save();
       if (version !== sessionVersion.current) return false;
       setBiometrics(next);
+      confirmed('face');
       setBiometricsError(false);
       return true;
     } catch (error) {
       if (version !== sessionVersion.current) return false;
-      if (error instanceof ApiRequestError && error.status === 401) { await reset(); return false; }
+      if (error instanceof ApiRequestError && error.status === 401) { await reset(true); return false; }
       throw error;
     } finally {
       if (biometricWrite.current === version) biometricWrite.current = null;
@@ -406,54 +458,93 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
   // (always on the standalone backend). Before that the shared staff backend answers them with LINK_REQUIRED.
   // The registration request decides what an account the office has not linked yet sees. Linked accounts need none.
   const loadLinkRequest = async (token: string, version: number, account: Beneficiary) => {
-    if (!IS_SHARED_BACKEND || isLinked(account)) {
-      if (version === sessionVersion.current) setLinkRequest(null);
-      return true;
-    }
+    if (version !== sessionVersion.current) return;
     const call = ++linkRequestCall.current;
+    if (!IS_SHARED_BACKEND || isLinked(account)) {
+      setLinkRequest(null);
+      confirmed('registration');
+      return;
+    }
     try {
       const intakes = await getIntakes(token);
-      if (version !== sessionVersion.current || call !== linkRequestCall.current) return true;
-      setLinkRequest(intakes.find((item) => item.kind === 'REGISTRATION') ?? null);
-      return true;
-    } catch {
-      return false;
+      if (version !== sessionVersion.current || call !== linkRequestCall.current) return;
+      const registration = intakes.find((item) => item.kind === 'REGISTRATION');
+      setLinkRequest(registration ? { kind: registration.kind, status: registration.status, correction: registration.correction } : null);
+      confirmed('registration');
+    } catch (error) {
+      if (version !== sessionVersion.current || call !== linkRequestCall.current) return;
+      if (error instanceof ApiRequestError && error.status === 401) await reset(true);
+      else failed('registration', error);
     }
   };
   const loadLinkedRecords = async (token: string, version: number, account: Beneficiary) => {
     if (!isLinked(account)) return;
-    await Promise.all([loadOverview(token, version), loadWallet(token, version), loadNotifications(token, version), loadBiometrics(token, version)]);
+    await Promise.all([loadOverview(token, version), loadWallet(token, version), loadNotifications(token, version),
+      loadBiometrics(token, version), loadDocuments(token, version)]);
   };
   const restoreSession = async () => {
     const version = ++sessionVersion.current;
     setAuthLoading(true);
     setAuthError(false);
+    setAuthFailure(null);
+    let session: Awaited<ReturnType<typeof getStoredSession>> = null;
     try {
-      const token = await getStoredToken();
+      session = await getStoredSession();
       if (version !== sessionVersion.current) return;
-      if (!token) {
+      if (!session) {
         await reset();
         return;
       }
+      const { token } = session;
       const beneficiary = await getCurrentBeneficiary(token);
       if (version !== sessionVersion.current) return;
+      const owner = session.cacheId ?? await storeToken(token);
+      const saved = await loadConfirmedRecords(owner);
+      if (version !== sessionVersion.current) return;
+      cacheId.current = owner;
       setAccessToken(token);
       setSessionExpiresAt(beneficiary.sessionExpiresAt);
       applyBeneficiary(beneficiary);
-      setAccountStatusError(false);
-      await Promise.all([loadLinkedRecords(token, version, beneficiary),
-        loadLinkRequest(token, version, beneficiary).then((ok) => { if (version === sessionVersion.current && !ok) setAccountStatusError(true); })]);
+      if (saved?.beneficiary.id === beneficiary.id && saved.beneficiary.linkStatus === beneficiary.linkStatus) {
+        setOverview(saved.overview);
+        setBiometrics(saved.biometrics);
+        setWallet(saved.wallet ?? null);
+        setDocuments(saved.documents ?? null);
+        setLinkRequest(saved.linkRequest);
+      }
+      await Promise.all([loadLinkedRecords(token, version, beneficiary), loadLinkRequest(token, version, beneficiary)]);
     } catch (error) {
       if (version !== sessionVersion.current) return;
       if (error instanceof ApiRequestError && error.status === 401) {
-        await reset();
+        await reset(true);
       } else {
-        setAuthError(true);
+        const saved = session?.cacheId ? await loadConfirmedRecords(session.cacheId) : null;
+        if (version !== sessionVersion.current) return;
+        if (session && saved) {
+          setAccessToken(session.token);
+          setSessionExpiresAt(saved.beneficiary.sessionExpiresAt);
+          cacheId.current = saved.cacheId;
+          applyBeneficiary(saved.beneficiary, true);
+          setOverview(saved.overview);
+          setBiometrics(saved.biometrics);
+          setWallet(saved.wallet ?? null);
+          setDocuments(saved.documents ?? null);
+          setLinkRequest(saved.linkRequest);
+          failed('profile', error);
+        } else {
+          setAuthFailure(error instanceof ApiRequestError ? error : null);
+          setAuthError(true);
+        }
       }
     } finally {
       if (version === sessionVersion.current) setAuthLoading(false);
     }
   };
+  // Saves what the office confirmed for this session, so a later start-up without a connection can show it.
+  useEffect(() => {
+    if (!accessToken || !beneficiary || !cacheId.current || fromSavedRecords.current) return;
+    void saveConfirmedRecords({ cacheId: cacheId.current, beneficiary, overview, biometrics, wallet, documents, linkRequest });
+  }, [accessToken, beneficiary, overview, biometrics, wallet, documents, linkRequest]);
   useEffect(() => {
     void restoreSession();
     return () => { sessionVersion.current += 1; };
@@ -461,6 +552,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
   const startSession = async (token: string, beneficiary: Beneficiary) => {
     clearSessionEnded();
     const version = ++sessionVersion.current;
+    cacheId.current = undefined;
     setBiometrics(null);
     setBiometricsLoading(false);
     setBiometricsError(false);
@@ -477,77 +569,87 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     setDocuments(null);
     setDocumentsLoading(false);
     setDocumentsError(false);
-    await storeToken(token);
+    const owner = await storeToken(token);
     if (version !== sessionVersion.current) return;
+    cacheId.current = owner;
+    setRecordErrors({});
     setAccessToken(token);
     setSessionExpiresAt(beneficiary.sessionExpiresAt);
     setAuthLoading(false);
     setAuthError(false);
     applyBeneficiary(beneficiary);
     setLinkRequest(undefined);
-    setAccountStatusError(false);
-    await Promise.all([loadLinkedRecords(token, version, beneficiary),
-      loadLinkRequest(token, version, beneficiary).then((ok) => { if (version === sessionVersion.current && !ok) setAccountStatusError(true); })]);
+    await refreshRecords(token, version, true);
   };
   useEffect(() => {
     const deadline = Date.parse(sessionExpiresAt ?? '');
     if (!accessToken || !Number.isFinite(deadline)) return;
     const version = sessionVersion.current;
     const timer = setTimeout(() => {
-      if (version === sessionVersion.current) void reset();
+      if (version === sessionVersion.current) void reset(true);
     }, Math.max(0, deadline - Date.now()));
     return () => clearTimeout(timer);
   }, [accessToken, sessionExpiresAt]);
   const refreshAccount = async (latest: Beneficiary) => {
     const version = renderedSessionVersion;
     if (!accessToken || version !== sessionVersion.current) return;
-    const wasLinked = isLinked(beneficiary);
+    const before = currentProfile.current;
+    const newLink = isLinked(latest) && (!isLinked(before) || before?.id !== latest.id);
     applyBeneficiary(latest);
-    setAccountStatusError(false);
-    const requestRead = loadLinkRequest(accessToken, version, latest);
-    if (!wasLinked && isLinked(latest)) await loadLinkedRecords(accessToken, version, latest);
-    if (!(await requestRead) && version === sessionVersion.current) setAccountStatusError(true);
+    await Promise.all([loadLinkRequest(accessToken, version, latest), newLink && loadLinkedRecords(accessToken, version, latest)]);
   };
-  const refreshAccountStatus = async () => {
-    const version = renderedSessionVersion;
-    if (!accessToken || version !== sessionVersion.current) return;
+  const readRecords = async (token: string, version: number, all: boolean) => {
+    const before = currentProfile.current;
+    let latest = before;
     try {
-      const latest = await getCurrentBeneficiary(accessToken);
+      latest = await getCurrentBeneficiary(token);
       if (version !== sessionVersion.current) return;
-      await refreshAccount(latest);
-    } catch (error) {
-      if (version !== sessionVersion.current) return;
-      if (error instanceof ApiRequestError && error.status === 401) {
-        await reset();
-        return;
+      if (isLinked(before) && (!isLinked(latest) || before?.id !== latest.id)) {
+        overviewRequest.current++;
+        walletRequest.current++;
+        biometricRequest.current++;
+        notificationRequest.current++;
+        documentRequest.current++;
+        setOverview(null);
+        setWallet(null);
+        setBiometrics(null);
+        setNotifications([]);
+        setDocuments(null);
       }
-      setAccountStatusError(true);
-    }
-  };
-  const refreshAll = async () => {
-    const version = renderedSessionVersion;
-    if (!accessToken || version !== sessionVersion.current) return;
-    let latest = beneficiary;
-    let profileRead = true;
-    try {
-      latest = await getCurrentBeneficiary(accessToken);
-      if (version !== sessionVersion.current) return;
       applyBeneficiary(latest);
+      setSessionExpiresAt(latest.sessionExpiresAt ?? before?.sessionExpiresAt);
     } catch (error) {
       if (version !== sessionVersion.current) return;
       if (error instanceof ApiRequestError && error.status === 401) {
-        await reset();
+        await reset(true);
         return;
       }
-      // Offline or a server error: still try the records with the profile already shown.
-      profileRead = false;
+      failed('profile', error);
+      if (error instanceof ApiRequestError && error.status === 429) return;
     }
-    const requestRead = latest ? await loadLinkRequest(accessToken, version, latest) : false;
-    if (version === sessionVersion.current) setAccountStatusError(!profileRead || !requestRead);
-    await Promise.all([
-      latest ? loadLinkedRecords(accessToken, version, latest) : Promise.resolve(),
-      documents !== null ? loadDocuments(accessToken, version) : Promise.resolve(),
-    ]);
+    if (!latest) return;
+    const changed = isLinked(latest) && (!isLinked(before) || before?.id !== latest.id);
+    await Promise.all([loadLinkRequest(token, version, latest), (all || changed) && loadLinkedRecords(token, version, latest)]);
+  };
+  const refreshRecords = (token: string, version: number, all: boolean, afterDecision = false) => {
+    if (!token || version !== sessionVersion.current) return Promise.resolve();
+    const active = accountRefresh.current;
+    if (active?.version === version) {
+      active.repeat ||= afterDecision || (all && !active.all);
+      active.all ||= all;
+      return active.done;
+    }
+    const run = { version, all, repeat: false, done: Promise.resolve() };
+    accountRefresh.current = run;
+    run.done = (async () => {
+      do {
+        run.repeat = false;
+        await readRecords(token, version, run.all);
+      } while (run.repeat && version === sessionVersion.current);
+    })().finally(() => {
+      if (accountRefresh.current === run) accountRefresh.current = null;
+    });
+    return run.done;
   };
   return (
     <Context.Provider
@@ -587,9 +689,13 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
         restoreSession,
         refreshAccount,
         linkRequest,
-        accountStatusError,
-        refreshAccountStatus,
-        refreshAll,
+        accountStatusError: 'profile' in recordErrors || 'registration' in recordErrors,
+        refreshAccountStatus: () => refreshRecords(accessToken, renderedSessionVersion, false),
+        refreshAll: (afterDecision) => refreshRecords(accessToken, renderedSessionVersion, true, afterDecision),
+        recordsFailure: recordErrors.profile ?? Object.values(recordErrors).find((error) => error?.status === 429)
+          ?? recordErrors.face ?? Object.values(recordErrors).find(Boolean) ?? null,
+        usingSavedRecords,
+        authFailure,
         liveUpdates,
         setLiveUpdates,
         name,

@@ -34,7 +34,9 @@ export function recordsForUpdate(type: string) {
     'CASH_PICKUP_CREDITED', 'CASH_PICKUP_COMPLETED'].includes(type);
   // Pickups are listed in the assistance (wallet) reply, so a published, moved or cancelled pickup reads it again too.
   const schedule = type.startsWith('SCHEDULE_') || type.startsWith('PICKUP_');
+  const account = ['MOBILE_ACCOUNT_UPDATED', 'ACCOUNT_LINKED', 'REGISTRATION_RETURNED', 'IDENTITY_APPROVED', 'IDENTITY_RETURNED', 'BENEFICIARY_ACCESS_REMOVED'].includes(type);
   return {
+    account,
     wallet: claim || schedule || type === 'TRANSFER_RECEIVED_SIMULATED',
     overview: claim || schedule || type.startsWith('ENROLLMENT_'),
     notifications: true,
@@ -42,12 +44,19 @@ export function recordsForUpdate(type: string) {
 }
 
 export function RealtimeBridge() {
-  const { accessToken, beneficiary, refreshWallet, refreshOverview, refreshNotifications, setLiveUpdates } = useDemo();
-  const refresh = useRef({ refreshWallet, refreshOverview, refreshNotifications, setLiveUpdates });
-  refresh.current = { refreshWallet, refreshOverview, refreshNotifications, setLiveUpdates };
+  const { accessToken, beneficiary, refreshWallet, refreshOverview, refreshNotifications, refreshAccountStatus, refreshAll, setLiveUpdates, liveUpdates } = useDemo();
+  const refresh = useRef({ refreshWallet, refreshOverview, refreshNotifications, refreshAccountStatus, refreshAll, setLiveUpdates });
+  refresh.current = { refreshWallet, refreshOverview, refreshNotifications, refreshAccountStatus, refreshAll, setLiveUpdates };
   const setConnected = (live: boolean) => refresh.current.setLiveUpdates(live);
   const linked = isLinked(beneficiary);
   const available = !!REALTIME_URL && !!accessToken && hasServerFeature('realtime');
+  useEffect(() => {
+    if (!accessToken) return;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refresh.current.refreshAll();
+    });
+    return () => subscription.remove();
+  }, [accessToken]);
   useEffect(() => {
     if (!available) return;
     let socket: Socket | null = null;
@@ -55,26 +64,30 @@ export function RealtimeBridge() {
       if (socket) return;
       // WebSocket only: the polling transport would need cookies and CORS that a phone app does not use.
       socket = io(REALTIME_URL, { transports: ['websocket'], auth: { token: accessToken }, reconnectionDelayMax: 30_000, timeout: 15_000 });
-      socket.on('connect', () => {
+      let connectedBefore = false;
+      socket.on('realtime.ready', (event: { linked?: boolean }) => {
         setConnected(true);
-        // Socket.IO can reconnect after the office committed a change while the phone was offline.
-        if (rateLimitWait() > 0) return;
-        if (linked) {
-          void refresh.current.refreshWallet();
-          void refresh.current.refreshOverview();
-        }
-        void refresh.current.refreshNotifications();
+        if ((connectedBefore || event.linked !== linked) && rateLimitWait() === 0) void refresh.current.refreshAll();
+        connectedBefore = true;
       });
-      socket.on('disconnect', () => setConnected(false));
-      socket.on('connect_error', () => setConnected(false));
+      socket.on('disconnect', (reason) => {
+        setConnected(false);
+        if (reason === 'io server disconnect') void refresh.current.refreshAccountStatus();
+      });
+      socket.on('connect_error', (error) => {
+        setConnected(false);
+        const details = (error as Error & { data?: { code?: string } }).data;
+        if (details?.code === 'SESSION_EXPIRED') void refresh.current.refreshAccountStatus();
+      });
       socket.on('beneficiary.updated', (envelope: { data?: BeneficiaryUpdate }) => {
         const update = envelope?.data;
         if (!update?.type) return;
         notePickupUpdate(update.type);
         const records = recordsForUpdate(update.type);
+        if (records.account) { void refresh.current.refreshAll(true); return; }
         if (records.wallet) void refresh.current.refreshWallet();
         if (records.overview) void refresh.current.refreshOverview();
-        if (records.notifications) void refresh.current.refreshNotifications();
+        if (records.notifications && linked) void refresh.current.refreshNotifications();
       });
     };
     const stop = () => {
@@ -92,5 +105,17 @@ export function RealtimeBridge() {
     return () => { subscription.remove(); stop(); };
     // A new link joins the beneficiary's room on the server, so the connection is opened again.
   }, [available, accessToken, linked]);
+
+  // Waiting for the barangay link or the Admin's identity decision: the office sends these decisions live
+  // (MOBILE_ACCOUNT_UPDATED); without the live connection the app checks the account once a minute while in front.
+  const waiting = !!beneficiary && (!linked || beneficiary.identityStatus === 'MATCHED');
+  const liveDecisions = liveUpdates;
+  useEffect(() => {
+    if (!accessToken || !waiting || liveDecisions) return;
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active' && rateLimitWait() === 0) void refresh.current.refreshAccountStatus();
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [accessToken, waiting, liveDecisions]);
   return null;
 }

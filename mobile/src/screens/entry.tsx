@@ -683,7 +683,10 @@ function PhoneEntry({ login }: { login: boolean }) {
       footer={
         <>
           {existingAccount ? (
-            <Button onPress={() => flow('login')}>{t('Log in with my password', 'Log in gamit akong password')}</Button>
+            <>
+              <Button onPress={() => flow('login')}>{t('Log in', 'Log in')}</Button>
+              <Button variant="outline" onPress={() => router.push('/reset-password')}>{t('Forgot password', 'Nakalimtan ang password')}</Button>
+            </>
           ) : <Button onPress={send} loading={loading} disabled={waitSeconds > 0}>
             {waitSeconds
               ? t(`Try again in ${waitLabel}`, `Sulayi pag-usab sa ${waitLabel}`)
@@ -744,8 +747,8 @@ function PhoneEntry({ login }: { login: boolean }) {
       {existingAccount && (
         <Notice tone="success">
           {t(
-            'This number already has a verified account, so no code is needed. Log in with the password you set before. If you do not remember it, use Forgot password on the log in screen.',
-            'Naa nay verified nga account kini nga numero, mao nga dili na kinahanglan og code. Log in gamit ang password nga imong gihimo kaniadto. Kung nakalimtan nimo, gamita ang Forgot password sa log in screen.',
+            'This number already has an account. Log in to see your saved record, programs and claims, also after reinstalling the app. No password yet, or forgot it? Use Forgot password to set one with an SMS code.',
+            'Naa nay account kini nga numero. Log in aron makita ang imong natipig nga rekord, programa ug claim, bisan human i-install pag-usab ang app. Wala pay password, o nakalimtan? Gamita ang Nakalimtan ang password aron maghimo og bag-o gamit ang SMS code.',
           )}
         </Notice>
       )}

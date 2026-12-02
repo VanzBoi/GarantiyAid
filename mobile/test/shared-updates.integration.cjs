@@ -147,11 +147,13 @@ test('staff decisions reach the app as notices, phone alerts and live updates', 
   await staffCall(`/enrollments/${benApplication.enrollmentId}/start-review`, dswd.token, {});
   await staffCall(`/enrollments/${benApplication.enrollmentId}/request-correction`, dswd.token, { reason: 'Please upload a clearer barangay certificate.' });
   const until = async (check) => { for (let i = 0; i < 50 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 20)); };
-  await until(() => anaLive.updates.length >= 3 && benLive.updates.length >= 3);
+  await until(() => anaLive.updates.filter((u) => u.type !== 'MOBILE_ACCOUNT_UPDATED').length >= 3 && benLive.updates.filter((u) => u.type !== 'MOBILE_ACCOUNT_UPDATED').length >= 3);
   // Since team commit 31daa13 a QR check at a wallet-paid event tells the verification and the credit separately.
-  assert.deepEqual(anaLive.updates.map((update) => update.type), ['SCHEDULE_PUBLISHED', 'CLAIM_VERIFIED', 'BENEFIT_CREDITED_SIMULATED'], 'one notice per event, even when staff save twice');
-  assert.equal(anaLive.updates[1].distributionId, distributionId);
-  assert.deepEqual(benLive.updates.map((update) => update.type), ['TRANSFER_RECEIVED_SIMULATED', 'ENROLLMENT_FOR_VALIDATION', 'ENROLLMENT_NEEDS_CORRECTION'],
+  // Since team commit c3d13d0 a decision on the account itself (link, identity) also arrives, as MOBILE_ACCOUNT_UPDATED.
+  const records = (live) => live.updates.filter((update) => update.type !== 'MOBILE_ACCOUNT_UPDATED');
+  assert.deepEqual(records(anaLive).map((update) => update.type), ['SCHEDULE_PUBLISHED', 'CLAIM_VERIFIED', 'BENEFIT_CREDITED_SIMULATED'], 'one notice per event, even when staff save twice');
+  assert.equal(records(anaLive)[1].distributionId, distributionId);
+  assert.deepEqual(records(benLive).map((update) => update.type), ['TRANSFER_RECEIVED_SIMULATED', 'ENROLLMENT_FOR_VALIDATION', 'ENROLLMENT_NEEDS_CORRECTION'],
     'each person hears only their own records');
   assert.equal(JSON.stringify(anaLive.updates).includes('1500'), false, 'live updates carry no amounts or details');
 

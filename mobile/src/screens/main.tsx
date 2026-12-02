@@ -1,4 +1,5 @@
 import { BiometricSummary } from './biometrics';
+import { RecordsNotice } from '../records-notice';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Pressable, Share, StyleSheet, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
@@ -68,7 +69,7 @@ import { peso, signedPeso, useDemo } from '../state';
 import { BARCODE_SCANNER } from '../build';
 import { assistanceSummary } from '../assistance';
 import { accountStatus, accountStatusText, type AccountStatus } from '../account-state';
-import { registrationGuide } from '../status-guide';
+import { applicationGuide, identityGuide, registrationGuide } from '../status-guide';
 import { AccountStatusCard } from './home';
 import { useAccountStatus } from '../state';
 import { friendlyError } from '../errors';
@@ -472,7 +473,7 @@ export function WalletScreen() {
 }
 
 export function ProfileScreen() {
-  const { name, phone, beneficiary, accessToken, t, reset } = useDemo();
+  const { name, phone, beneficiary, accessToken, overview, t, reset } = useDemo();
   const status = useAccountStatus();
   const [confirming, setConfirming] = useState(false);
   const [logoutLoading, setLogoutLoading] = useState(false);
@@ -501,8 +502,7 @@ export function ProfileScreen() {
   // The badge names the account's real state; "verified" only after the link and the identity approval.
   const badge = (() => {
     switch (status.kind) {
-      case 'linked': return status.identity === 'approved' ? { tone: 'success' as const, text: t('Verified beneficiary', 'Na-verify nga benepisyaryo') }
-        : { tone: 'info' as const, text: t('Account linked', 'Na-link ang account') };
+      case 'linked': return { tone: 'success' as const, text: t('Account linked', 'Na-link ang account') };
       case 'pending': return { tone: 'info' as const, text: t('Request under review', 'Gisusi ang request') };
       case 'correction': return { tone: 'warning' as const, text: t('Correction requested', 'Gipangayo ang pagtul-id') };
       case 'recovery': return { tone: 'warning' as const, text: t('Account recovery', 'Pagbawi sa account') };
@@ -511,9 +511,8 @@ export function ProfileScreen() {
       default: return null;
     }
   })();
-  const identity = status.kind === 'linked'
-    ? { approved: t('Approved', 'Naaprobahan'), review: t('Selfie matched · Waiting for Admin approval', 'Nagtugma ang selfie · Naghulat sa pag-aprobar sa Admin'), correction: t('Send again', 'Ipadala pag-usab'), required: t('Not verified yet', 'Wala pa ma-verify') }[status.identity]
-    : t('After your account is linked', 'Human ma-link ang imong account');
+  // The same words as Home, Claim status and Verify your identity.
+  const identity = status.kind === 'linked' ? identityGuide(beneficiary?.identityStatus, t).status : t('After your account is linked', 'Human ma-link ang imong account');
   return (
     <Page tabs title={t('My Profile', 'Akong Profile')} back={false}>
       <Card style={{ alignItems: 'center', gap: 8, paddingVertical: 22 }}>
@@ -523,6 +522,7 @@ export function ProfileScreen() {
         {badge ? <Badge center tone={badge.tone}>{badge.text}</Badge> : null}
       </Card>
 
+      <RecordsNotice />
       <SectionHeader title={t('Beneficiary account', 'Beneficiary account')} />
       <Card style={{ gap: 0, paddingVertical: 4 }}>
         <MenuRow title={t('Linking status', 'Kahimtang sa pag-link')} subtitle={registrationGuide(status, t)?.status ?? accountStatusText(status, t).title} icon={Landmark} tone="navy"
@@ -532,6 +532,14 @@ export function ProfileScreen() {
         {IS_SHARED_BACKEND && <MenuRow title={t('My requests', 'Akong mga request')} subtitle={t('Registration and burial assistance', 'Rehistro ug burial assistance')} icon={FileText} tone="accent" onPress={() => router.push('/requests')} last />}
       </Card>
       <BiometricSummary />
+      {status.kind === 'linked' && !!overview?.enrollments?.length && <>
+        <SectionHeader title={t('My programs', 'Akong mga programa')} />
+        <Card style={{ gap: 0, paddingVertical: 4 }}>
+          {overview.enrollments.map((enrollment, index) => <MenuRow key={enrollment.id} icon={Landmark} title={enrollment.program.name}
+            subtitle={applicationGuide(enrollment, true, t).status} onPress={() => router.navigate('/(tabs)/programs')}
+            last={index === overview.enrollments.length - 1} />)}
+        </Card>
+      </>}
 
       <SectionHeader title={t('Personal information', 'Personal nga impormasyon')} />
       <Card style={{ gap: 0, paddingVertical: 4 }}>

@@ -15,6 +15,10 @@ const accountState = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/account-state.ts'), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS },
 }).outputText, { exports: accountState, require: () => ({}) });
+const statusGuide = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/status-guide.ts'), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS },
+}).outputText, { exports: statusGuide, require: () => ({}) });
 
 test('an open QR pass learns it was scanned only from its own distribution claim record', () => {
   assert.equal(format.scannedClaim(null, 'd1'), undefined);
@@ -43,8 +47,7 @@ test('Home and the Wallet tab read claim records again when opened', () => {
   const main = fs.readFileSync(path.join(__dirname, '../src/screens/main.tsx'), 'utf8');
   const homeSource = fs.readFileSync(path.join(__dirname, '../src/screens/home.tsx'), 'utf8');
   const home = homeSource.slice(homeSource.indexOf('read.current = () =>'), homeSource.indexOf('useFocusEffect(useCallback(() => { read.current(); }'));
-  assert.match(home, /refreshWallet\(\)/);
-  assert.match(home, /refreshNotifications\(\)/);
+  assert.match(home, /refreshAll\(\)/);
   const wallet = main.slice(main.indexOf('export function WalletScreen'));
   assert.match(wallet.slice(0, 1600), /useFocusEffect\(useCallback\(/);
 });
@@ -56,33 +59,38 @@ test('Home progress counts a released claim for the scheduled event even before 
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/claim-progress.ts'), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true },
   }).outputText, { exports, require: (name) => ({
-    './format': format, './account-state': accountState, './api': { IS_SHARED_BACKEND: true },
+    './format': format, './account-state': accountState, './status-guide': statusGuide, './api': { IS_SHARED_BACKEND: true },
   })[name] ?? stub });
   const t = (en) => en;
   const overview = { enrollments: [{ status: 'approved', program: { name: 'Relief' } }],
     nextSchedule: { distributionId: 'event', date: '2026-12-01', slotStart: '2026-12-01T03:06:00Z', slotEnd: '2026-12-01T09:16:00Z', status: 'checked_in' } };
   const done = (wallet) => exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED', identityStatus: 'APPROVED' }, overview, wallet).filter((step) => step.state === 'done').length;
-  // Linked with a matched selfie: the first step waits for the Admin, because the Claim QR needs the identity approval.
-  const matched = exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED', identityStatus: 'MATCHED' }, overview, null)[0];
+  // Linked with a matched selfie: the link is done, and the identity step waits for the Admin (the Claim QR needs it).
+  const linkedMatched = exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED', identityStatus: 'MATCHED' }, overview, null);
+  assert.deepEqual([linkedMatched[0].label, linkedMatched[0].state], ['Account linked', 'done']);
+  const matched = linkedMatched[1];
   assert.deepEqual([matched.label, matched.state], ['Selfie matched · Waiting for Admin approval', 'current']);
+  assert.deepEqual([...exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED', identityStatus: 'APPROVED' }, overview, null).slice(0, 2).map((step) => step.label)],
+    ['Account linked', 'Identity approved']);
   assert.match(matched.caption, /Next step: Admin/);
   // Before the barangay office links the account, the first step is that link, shown as needing a correction when sent back.
   const unlinked = exports.claimProgress(t, { id: 'me', linkStatus: 'REJECTED' }, { enrollments: [], nextSchedule: null }, null);
   assert.deepEqual([unlinked[0].label, unlinked[0].state], ['Correction requested', 'blocked']);
   assert.equal(exports.claimProgress(t, { id: 'me', linkStatus: 'PENDING' }, null, null)[0].state, 'current');
-  // Before the link the enrollment step is not marked done or approved.
-  assert.equal(unlinked[1].label, 'Apply for a program');
-  assert.notEqual(unlinked[1].state, 'done');
+  // Before the link the identity and enrollment steps are not marked done or approved.
+  assert.deepEqual([unlinked[1].label, unlinked[1].state], ['Verify your identity', 'todo']);
+  assert.equal(unlinked[2].label, 'Apply for a program');
+  assert.notEqual(unlinked[2].state, 'done');
   // A recovery referral says so, rather than asking for a correction.
   const recovery = exports.claimProgress(t, { id: 'me', linkStatus: 'REJECTED', linkNote: 'Contact the barangay office for assisted account recovery using your existing record.' }, null, null)[0];
   assert.equal(recovery.label, 'Your record is linked to another account');
   // Linked with no enrollment: never "approved".
-  const empty = exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED' }, { enrollments: [], nextSchedule: null }, null)[1];
+  const empty = exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED' }, { enrollments: [], nextSchedule: null }, null)[2];
   assert.deepEqual([empty.label, empty.caption], ['Apply for a program', 'You are not currently enrolled in an assistance program.']);
-  assert.equal(done({ currentClaim: null, claims: [{ distributionId: 'event', status: 'claimed', claimedAt: '2026-12-01T03:29:00Z' }] }), 4);
-  assert.equal(done({ currentClaim: null, claims: [{ distributionId: 'older', status: 'claimed', claimedAt: '2026-11-01T03:29:00Z' }] }), 3,
+  assert.equal(done({ currentClaim: null, claims: [{ distributionId: 'event', status: 'claimed', claimedAt: '2026-12-01T03:29:00Z' }] }), 5);
+  assert.equal(done({ currentClaim: null, claims: [{ distributionId: 'older', status: 'claimed', claimedAt: '2026-11-01T03:29:00Z' }] }), 4,
     'An earlier event does not complete the scheduled one');
-  assert.equal(done({ currentClaim: { distributionId: 'event', status: 'verified' }, claims: [] }), 3, 'Scanned but not yet released');
+  assert.equal(done({ currentClaim: { distributionId: 'event', status: 'verified' }, claims: [] }), 4, 'Scanned but not yet released');
 });
 
 test('no pass: the reason and next step follow the account and the schedule just read', () => {

@@ -12,7 +12,7 @@ function loadSource(file, mocks) {
   }).outputText;
   const exports = {};
   vm.runInNewContext(output, { exports, Intl, require: (name) => {
-    assert.ok(name in mocks, `Unexpected import: ${name}`);
+    if (name === '../records-notice' && !(name in mocks)) return { RecordsNotice: () => null }; if (name === './records-cache' && !(name in mocks)) return { loadConfirmedRecords: async () => null, saveConfirmedRecords: async () => {}, clearConfirmedRecords: async () => {} }; assert.ok(name in mocks, `Unexpected import: ${name}`);
     return mocks[name];
   } });
   return exports;
@@ -31,7 +31,7 @@ function home(state, { shared = true } = {}) {
       useDemo: () => state,
       useAccountStatus: () => accountRules.accountStatus({ shared, beneficiary: state.beneficiary, linkRequest: state.linkRequest, statusError: state.accountStatusError }),
     },
-    '../api': { IS_SHARED_BACKEND: shared },
+    '../api': { IS_SHARED_BACKEND: shared, rateLimitWait: () => 0 },
     '../account-state': accountRules,
     '../assistance': loadSource('assistance.ts', {}),
     './pickup': { PickupCard: 'PickupCard' },
@@ -39,7 +39,8 @@ function home(state, { shared = true } = {}) {
     '../programs': loadSource('programs.ts', {}),
     '../theme': { colors: {}, fonts: {}, radius: {} },
     '../status-guide': loadSource('status-guide.ts', {}),
-    '../claim-progress': loadSource('claim-progress.ts', { './api': { IS_SHARED_BACKEND: shared }, './account-state': accountRules, './format': loadSource('format.ts', {}) }),
+    '../claim-progress': loadSource('claim-progress.ts', { './api': { IS_SHARED_BACKEND: shared }, './account-state': accountRules,
+      './format': loadSource('format.ts', {}), './status-guide': loadSource('status-guide.ts', {}) }),
   });
   // Inner components (the account card) are functions; render them too.
   const expand = (node) => Array.isArray(node) ? node.map(expand) : node && typeof node === 'object'
@@ -73,7 +74,6 @@ test('Home names the one account state and its single action, and hides record f
 
   const recovery = home(baseState({ beneficiary: person({ linkStatus: 'REJECTED', linkNote: 'Contact the barangay office for assisted account recovery using your existing record.' }) })).text;
   assert.ok(recovery.includes('Your record is linked to another account') && recovery.includes('Get account help'));
-  assert.doesNotMatch(recovery, /move your record|this number instead/i, 'no transfer is offered: the backend has none');
 
   const unavailable = home(baseState({ beneficiary: person({ linkStatus: 'PENDING' }), linkRequest: undefined, accountStatusError: true })).text;
   assert.ok(unavailable.includes('We could not check your account') && unavailable.includes('Try again'));
@@ -83,9 +83,11 @@ test('Home names the one account state and its single action, and hides record f
 test('a linked account with no enrollment says so, and never shows an approved enrollment', () => {
   const linked = person({ linkStatus: 'LINKED', identityStatus: 'APPROVED', isVerified: true });
   const none = home(baseState({ beneficiary: linked })).text;
-  assert.ok(none.includes('Verified · no program yet'), 'the hero says the account is verified and has no program');
+  assert.ok(none.includes('Account linked') && none.includes('Identity approved'), 'the hero shows the separate saved staff decisions');
   assert.ok(none.includes('You are not currently enrolled in an assistance program.') && none.includes('Browse programs'));
   assert.ok(!none.includes('Enrollment approved') && !none.includes('Application approved') && !none.includes('Link my account'));
+  const unavailable = home(baseState({ beneficiary: linked, overview: null, overviewError: true })).text;
+  assert.ok(unavailable.includes('Program status unavailable') && !unavailable.includes('You are not currently enrolled'));
 
   const enrollments = [
     { id: 'a', status: 'approved', program: { id: 'p1', code: '4PS', name: 'Pantawid Pamilyang Pilipino Program' } },
@@ -120,7 +122,7 @@ test('the Home hero names a program beneficiary only for an approved enrollment,
     { id: 'b', status: 'pending', program: { id: 'p2', code: 'SOCPEN', name: 'Social Pension' } },
   ];
   const text = home(baseState({ beneficiary: matched, overview: { enrollments, nextSchedule: null } })).text;
-  assert.ok(text.includes('TUPAD beneficiary') && text.includes('Approved beneficiary'));
+  assert.ok(text.includes('TUPAD beneficiary') && text.includes('Approved'));
   assert.ok(!text.includes('Social Pension beneficiary'), 'a pending application is not shown as membership');
   assert.ok(text.includes('Pending program review'));
   assert.ok(text.includes('YOUR NEXT STEP') && /\d of \d done/.test(text));

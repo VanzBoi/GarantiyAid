@@ -8,6 +8,7 @@ import { Inter_700Bold } from '@expo-google-fonts/inter/700Bold';
 import { View, Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { DemoProvider, useDemo } from '../src/state';
+import { recordsFailureText } from '../src/errors';
 import { colors } from '../src/theme';
 import { Button, Notice, Page, ScreenIntro, useReducedMotion } from '../src/components';
 import { PushBridge } from '../src/push-bridge';
@@ -45,7 +46,7 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
 }
 
 function RootContent({ fontsReady }: { fontsReady: boolean }) {
-  const { accessToken, authError, authLoading, restoreSession, t } = useDemo();
+  const { accessToken, authError, authFailure, authLoading, restoreSession, t } = useDemo();
   const reducedMotion = useReducedMotion();
   const [splashHidden, setSplashHidden] = useState(false);
   const ready = fontsReady && !authLoading;
@@ -62,13 +63,11 @@ function RootContent({ fontsReady }: { fontsReady: boolean }) {
             <ScreenIntro
               iconName="alert"
               tone="amber"
-              title={t('Cannot connect right now', 'Dili makakonektar karon')}
+              title={t('Couldn’t update your records', 'Wala ma-update ang imong mga rekord')}
             />
             <Notice tone="error">
-              {t(
-                'Check your internet connection or mobile data, then try again. You are still logged in on this phone.',
-                'Susiha ang imong internet o mobile data, dayon sulayi pag-usab. Naka-log in ka gihapon niini nga phone.',
-              )}
+              {recordsFailureText(authFailure, t)}{' '}
+              {t('Your status is unavailable until your records load.', 'Dili makita ang imong kahimtang hangtod ma-load ang imong mga rekord.')}
             </Notice>
             <Button onPress={() => void restoreSession()}>
               {t('Try again', 'Sulayi pag-usab')}

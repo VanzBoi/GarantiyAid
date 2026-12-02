@@ -234,7 +234,8 @@ test('account status keeps registration, link, identity and errors apart, and ne
   assert.equal(s.canUseQrPass(linked('REQUIRED')), false);
   assert.equal(s.canUseQrPass(linked('APPROVED')), true);
   assert.equal(s.canUseRecord(s.accountStatus({ shared: true, beneficiary: person({ linkStatus: 'PENDING' }), linkRequest: null, statusError: false })), false);
-  assert.equal(s.accountStatusText(linked('APPROVED'), (en) => en).title, 'Beneficiary account successfully linked');
+  assert.equal(s.accountStatusText(linked('APPROVED'), (en) => en).title, 'Account linked');
+  assert.equal(state(person({ linkStatus: 'REJECTED' }), returned, true), 'correction', 'A refresh failure preserves a confirmed correction');
   assert.equal(s.accountStatusText({ kind: 'pending' }, (en) => en).title, 'Waiting for barangay review');
   assert.equal(s.accountStatusText({ kind: 'not_linked' }, (en) => en).title, 'Link your beneficiary account');
 });

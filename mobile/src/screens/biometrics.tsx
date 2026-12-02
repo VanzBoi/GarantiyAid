@@ -105,17 +105,15 @@ export function BiometricSummary() {
           : data ? <Badge tone={verified ? 'success' : 'warning'}>{enrollmentLabel(data, t)}</Badge> : <Txt variant="small">{t('Status unavailable', 'Dili makuha ang kahimtang')}</Txt>}
       </Stack>
     </Row>
-    {biometricsError && !waitingForLink ? <>
-      <Notice tone={data ? 'warning' : 'error'}>{data
-        ? t('Showing your last saved face setup. The latest status could not be loaded.', 'Gipakita ang katapusang natipig nga face setup. Wala makuha ang pinakabag-ong kahimtang.')
-        : t('Face verification status could not be loaded.', 'Wala makuha ang kahimtang sa face verification.')}</Notice>
+    {biometricsError && !data && !waitingForLink ? <>
+      <Notice tone="warning">{t('Face setup status is unavailable until it loads.', 'Dili makita ang kahimtang sa face setup hangtod kini ma-load.')}</Notice>
       <Button variant="outline" loading={biometricsLoading} onPress={() => void refreshBiometrics()}>{t('Try again', 'Sulayi pag-usab')}</Button>
     </> : null}
     {!waitingForLink && guide && !verified && required ? <Notice tone="warning">{t('Your assigned pickup checks your face.', 'Ang imong gi-assign nga pickup mosusi sa imong nawong.')}</Notice> : null}
-    <Txt variant="small">{data?.mobileFaceCapture ? t('Use your photo ID and a live selfie to register your face.', 'Gamita ang imong photo ID ug live selfie aron marehistro ang imong nawong.')
-      : guide && !waitingForLink ? `${t('Next step', 'Sunod nga lakang')}: ${guide.yourTurn ? t('you', 'ikaw') : guide.actor}. ${guide.next}`
-      : data?.selfCapture ? t('Review consent, then follow the automatic camera guidance.', 'Basaha ang pagtugot, dayon sunda ang automatic nga giya sa camera.') : t('Review consent here. Your barangay facilitator captures your face in person.', 'Basaha dinhi ang pagtugot. Ang barangay facilitator mokuha sa imong nawong sa personal.')}</Txt>
-    {showInstructions || waitingForLink ? <Button variant="ghost" onPress={() => data?.mobileFaceCapture ? router.push('/identity') : flow('capture')}>{t('Open face setup', 'Ablihi ang face setup')}</Button> : null}
+    {data && !waitingForLink && <Txt variant="small">{data.mobileFaceCapture ? t('Use your photo ID and a live selfie to register your face.', 'Gamita ang imong photo ID ug live selfie aron marehistro ang imong nawong.')
+      : guide ? `${t('Next step', 'Sunod nga lakang')}: ${guide.yourTurn ? t('you', 'ikaw') : guide.actor}. ${guide.next}`
+      : data.selfCapture ? t('Review consent, then follow the automatic camera guidance.', 'Basaha ang pagtugot, dayon sunda ang automatic nga giya sa camera.') : t('Review consent here. Your barangay facilitator captures your face in person.', 'Basaha dinhi ang pagtugot. Ang barangay facilitator mokuha sa imong nawong sa personal.')}</Txt>}
+    {data && !waitingForLink && showInstructions ? <Button variant="ghost" onPress={() => data.mobileFaceCapture ? router.push('/identity') : flow('capture')}>{t('Open face setup', 'Ablihi ang face setup')}</Button> : null}
   </Card>;
 }
 

@@ -4,12 +4,20 @@ import * as SecureStore from 'expo-secure-store';
 const SESSION_KEY = 'garantiy-aid.session-token';
 let pendingWrite: Promise<void> = Promise.resolve();
 
-export async function getStoredToken(): Promise<string | null> {
+export async function getStoredSession(): Promise<{ token: string; cacheId?: string } | null> {
   await pendingWrite;
-  if (Platform.OS === 'web') {
-    return typeof localStorage === 'undefined' ? null : localStorage.getItem(SESSION_KEY);
-  }
-  return SecureStore.getItemAsync(SESSION_KEY);
+  const stored = Platform.OS === 'web'
+    ? (typeof localStorage === 'undefined' ? null : localStorage.getItem(SESSION_KEY))
+    : await SecureStore.getItemAsync(SESSION_KEY);
+  if (!stored) return null;
+  // Existing installs stored only the token.
+  if (!stored.startsWith('{')) return { token: stored };
+  const session = JSON.parse(stored);
+  return typeof session?.token === 'string' && typeof session.cacheId === 'string' ? session : null;
+}
+
+export async function getStoredToken(): Promise<string | null> {
+  return (await getStoredSession())?.token ?? null;
 }
 
 function writeToken(token: string | null): Promise<void> {
@@ -32,8 +40,11 @@ function writeToken(token: string | null): Promise<void> {
   return nextWrite;
 }
 
-export function storeToken(token: string): Promise<void> {
-  return writeToken(token);
+export async function storeToken(token: string): Promise<string> {
+  // The cache ID is a local identifier and has no authentication value.
+  const cacheId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  await writeToken(JSON.stringify({ token, cacheId }));
+  return cacheId;
 }
 
 export function clearStoredToken(): Promise<void> {

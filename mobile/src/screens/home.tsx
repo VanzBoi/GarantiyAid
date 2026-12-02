@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useRef } from 'react';
-import { AppState, Pressable, StyleSheet, View } from 'react-native';
+import React, { useCallback, useRef } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import {
   Bell,
@@ -38,7 +38,7 @@ import {
   usePullRefresh,
 } from '../components';
 import { useAccountStatus, useDemo } from '../state';
-import { IS_SHARED_BACKEND } from '../api';
+import { IS_SHARED_BACKEND, rateLimitWait } from '../api';
 import {
   accountStatusText,
   canUseQrPass,
@@ -49,6 +49,7 @@ import { assistanceSummary, pickupNotice } from '../assistance';
 import { PickupCard } from './pickup';
 import { formatDate, formatDateTime, formatQueueNumber, formatTimeSlot } from '../format';
 import { enrollmentState, programByCode, programShortName } from '../programs';
+import { RecordsNotice } from '../records-notice';
 import { applicationGuide, faceProfileSaved, faceSetupGuide, identityGuide, pickupNeedsFace, registrationGuide } from '../status-guide';
 import { claimProgressSteps } from '../claim-progress';
 import type { ProgramEnrollment } from '../api';
@@ -132,27 +133,21 @@ function programView(enrollment: ProgramEnrollment, t: Translate) {
 export function HomeScreen() {
   const {
     name, beneficiary, overview, overviewLoading, overviewError, refreshOverview, wallet, refreshWallet,
-    notifications, refreshNotifications, refreshAccountStatus, refreshAll, accessToken, biometrics, refreshBiometrics, t,
+    notifications, refreshAll, accessToken, biometrics, t,
   } = useDemo();
   const status = useAccountStatus();
   const linked = canUseRecord(status);
   const aid = assistanceSummary(wallet);
 
-  // Staff decisions (link, identity, programs, schedules, claims) are read when Home is opened again, at most every
-  // 30 seconds, and when the app comes back to the front. Pull down reads everything at once.
+  // Foreground and staff events are handled app-wide. Also refresh when returning to Home after using another tab.
   const lastRead = useRef(0);
   const read = useRef(() => {});
   read.current = () => {
-    if (!accessToken || Date.now() - lastRead.current < 30_000) return;
+    if (!accessToken || Date.now() - lastRead.current < 30_000 || rateLimitWait() > 0) return;
     lastRead.current = Date.now();
-    void refreshAccountStatus();
-    if (linked) { void refreshOverview(); void refreshWallet(); void refreshNotifications(); void refreshBiometrics(); }
+    void refreshAll();
   };
   useFocusEffect(useCallback(() => { read.current(); }, []));
-  useEffect(() => {
-    const subscription = AppState.addEventListener('change', (state) => { if (state === 'active') read.current(); });
-    return () => subscription.remove();
-  }, []);
   usePullRefresh(refreshAll);
 
   const unread = notifications.filter((notice) => !notice.readAt).length;
@@ -222,6 +217,11 @@ export function HomeScreen() {
           <View style={{ flex: 1, gap: 4 }}>
             <Txt variant="small" style={{ color: '#D9E6FF' }}>{greeting(t)},</Txt>
             <Txt variant="heading" numberOfLines={2} style={{ color: c.onPrimary, fontSize: 20, lineHeight: 26 }}>{beneficiary ? name : 'GarantiyAid'}</Txt>
+            {status.kind === 'linked' && <View style={s.chips}>
+              <Badge tone="light">{t('Account linked', 'Na-link ang account')}</Badge>
+              <Badge tone="light">{identityGuide(beneficiary?.identityStatus, t).status}</Badge>
+              {face && faceProfileSaved(biometrics) && <Badge tone="light">{face.status}</Badge>}
+            </View>}
             {programList.length > 0 ? (
               <View style={s.chips}>
                 {programList.slice(0, 3).map((program) => {
@@ -238,11 +238,9 @@ export function HomeScreen() {
                   );
                 })}
               </View>
-            ) : beneficiary && status.kind !== 'loading' ? (
+            ) : beneficiary && status.kind !== 'linked' && status.kind !== 'loading' ? (
               <View style={{ alignSelf: 'flex-start' }}>
-                <Badge tone="light">{status.kind === 'linked'
-                  ? (verified ? t('Verified · no program yet', 'Na-verify · wala pay programa') : t('Account linked · no program yet', 'Na-link · wala pay programa'))
-                  : registration?.status ?? accountStatusText(status, t).title}</Badge>
+                <Badge tone="light">{registration?.status ?? accountStatusText(status, t).title}</Badge>
               </View>
             ) : null}
           </View>
@@ -273,6 +271,7 @@ export function HomeScreen() {
           </Pressable>
         ) : null}
       </GradientCard>
+      <RecordsNotice />
 
       {/* 2. Before the link: where the registration stands and its one action. */}
       {!linked ? <AccountStatusCard status={status} /> : null}
@@ -295,7 +294,7 @@ export function HomeScreen() {
                   {program.about ? <Txt variant="small" numberOfLines={2}>{program.about}</Txt> : null}
                   <View style={{ alignSelf: 'flex-start', marginTop: 2 }}>
                     <Badge tone={program.guide.tone === 'neutral' ? 'neutral' : program.guide.tone}>
-                      {program.state === 'approved' ? t('Approved beneficiary', 'Aprobado nga benepisyaryo') : program.guide.status}
+                      {program.guide.status}
                     </Badge>
                   </View>
                 </View>
@@ -308,7 +307,9 @@ export function HomeScreen() {
         <>
           <SectionHeader title={t('My program', 'Akong programa')} action={t('Programs', 'Mga programa')} onAction={() => router.navigate('/(tabs)/programs')} />
           <Card style={{ gap: 10 }}>
-            <Txt variant="small">{t('You are not currently enrolled in an assistance program.', 'Wala ka pa ma-enroll sa bisan unsang programa sa ayuda.')}</Txt>
+            <Txt variant="small">{overview ? t('You are not currently enrolled in an assistance program.', 'Wala ka pa ma-enroll sa bisan unsang programa sa ayuda.')
+              : overviewError ? t('Program status unavailable', 'Dili makita ang kahimtang sa programa')
+              : t('Checking your programs…', 'Gisusi ang imong mga programa…')}</Txt>
             <Button variant="outline" icon={BookOpen} onPress={() => router.navigate('/(tabs)/programs')}>{t('Browse programs', 'Tan-awa ang mga programa')}</Button>
           </Card>
         </>

@@ -79,6 +79,8 @@ import {
 import { claimProgress, ReceiptBody } from './main';
 import { openPickupReceipt } from './pickup';
 import { findPickup, pickupNotice, pickupWhat, type NoticeTarget } from '../assistance';
+import { RecordsNotice } from '../records-notice';
+import { applicationGuide, faceSetupGuide, pickupNeedsFace } from '../status-guide';
 
 export function DetailScreen() {
   const { page: screen } = useLocalSearchParams<{ page: string }>();
@@ -1605,11 +1607,13 @@ function Programs() {
 
 /** Registered → enrollment approved → scheduled → claimed, from saved records only. */
 function ClaimStatus() {
-  const { beneficiary, overview, overviewLoading, overviewError, refreshOverview, wallet, walletLoading, walletError, refreshWallet, liveUpdates, t } = useDemo();
+  const { beneficiary, overview, overviewLoading, wallet, walletLoading, biometrics, refreshAll, t } = useDemo();
   const loading = (overviewLoading && !overview) || (walletLoading && !wallet);
   const account = useAccountStatus();
   const steps = claimProgress(t, beneficiary, overview, wallet, account);
   const current = wallet?.currentClaim;
+  const faceRequired = pickupNeedsFace(overview, wallet);
+  const face = faceRequired ? faceSetupGuide(biometrics, t) : null;
   return (
     <>
       <ScreenIntro
@@ -1617,9 +1621,6 @@ function ClaimStatus() {
         tone="green"
         size={60}
         title={t('Your claim progress', 'Pag-uswag sa imong claim')}
-        subtitle={liveUpdates
-          ? t('Live: each step updates the moment staff save a decision.', 'Live: ma-update dayon ang matag lakang inig tipig sa staff og desisyon.')
-          : t('Each step updates when staff save a decision.', 'Ma-update ang matag lakang kon motipig ang staff og desisyon.')}
       />
       {loading ? (
         <LoadingSkeleton label={t('Loading your claim status…', 'Nag-load sa kahimtang sa claim…')} lines={4} />
@@ -1628,21 +1629,14 @@ function ClaimStatus() {
           <Timeline steps={steps} />
         </Card>
       )}
-      {(overviewError || walletError) && (
-        <>
-          <Notice tone={(overviewError && !overview) || (walletError && !wallet) ? 'error' : 'warning'}>
-            {(overviewError && !overview) || (walletError && !wallet)
-              ? t('Some records could not be loaded, so later steps may be missing. Try again.',
-                'Pipila ka rekord wala ma-load, busa basin kulang ang ubang lakang. Sulayi pag-usab.')
-              : t('Showing your last saved progress. The latest update could not be loaded.',
-                'Gipakita ang katapusang natipig nga pag-uswag. Wala ma-load ang pinakabag-ong update.')}
-          </Notice>
-          <Button variant="outline" loading={overviewLoading || walletLoading}
-            onPress={() => { if (overviewError) void refreshOverview(); if (walletError) void refreshWallet(); }}>
-            {t('Try again', 'Sulayi pag-usab')}
-          </Button>
-        </>
-      )}
+      <RecordsNotice />
+      {!!overview?.enrollments?.length && <Card>
+        {overview.enrollments.map((enrollment) => <KeyValue key={enrollment.id} label={enrollment.program.name} value={applicationGuide(enrollment, true, t).status} />)}
+      </Card>}
+      {face && <Card>
+        <KeyValue label={t('Face setup for pickup', 'Face setup para sa pickup')} value={face.status} />
+        <Txt variant="small">{face.next}</Txt>
+      </Card>}
       {current ? (
         <Card>
           <View style={[styles.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }]}>
@@ -1659,7 +1653,7 @@ function ClaimStatus() {
       <Button
         variant="outline"
         loading={overviewLoading || walletLoading}
-        onPress={() => { void refreshOverview(); void refreshWallet(); }}
+        onPress={() => void refreshAll()}
       >
         {t('Refresh status', 'I-refresh ang status')}
       </Button>

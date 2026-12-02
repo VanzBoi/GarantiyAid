@@ -16,7 +16,7 @@ let serverFeatures = new Set<string>();
 export function setServerFeatures(features: readonly string[] | undefined) {
   serverFeatures = new Set(features ?? []);
 }
-export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history' | 'pickup_updates' | 'face_enrollment') {
+export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history' | 'pickup_updates' | 'face_enrollment' | 'account_updates') {
   return !IS_SHARED_BACKEND || serverFeatures.has(feature);
 }
 
@@ -87,6 +87,9 @@ export function clearRateLimit() {
 // another mobile number. The welcome and login screens say so once the app has signed out.
 let sessionEnded = false;
 export const sessionEndedByServer = () => sessionEnded;
+export function markSessionEnded() {
+  sessionEnded = true;
+}
 export function clearSessionEnded() {
   sessionEnded = false;
 }
@@ -108,7 +111,11 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 10_000):
       headers: { ...(!multipart ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
       signal: controller.signal,
     });
-    const body = response.status === 204 ? null : await response.json();
+    const body = response.status === 204 ? null : await response.json().catch((error) => {
+      if (response.ok) throw new ApiRequestError('INVALID_RESPONSE', 'The server returned an unreadable response.', response.status);
+      if (controller.signal.aborted) throw error;
+      return null;
+    });
     const signedIn = /^Bearer /.test(String((init?.headers as Record<string, string> | undefined)?.Authorization ?? ''));
     if (response.status === 401 && signedIn) sessionEnded = true;
     if (response.status === 429) {
@@ -163,6 +170,7 @@ export type Barangay = {
 };
 
 export type Beneficiary = {
+  phoneVerified?: boolean;
   sessionExpiresAt?: string;
   id: string;
   firstName: string;

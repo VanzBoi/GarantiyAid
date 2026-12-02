@@ -1,6 +1,7 @@
 import type { Beneficiary, BeneficiaryOverview, Intake, ProgramEnrollment } from './api';
 
 type Translate = (en: string, bs: string) => string;
+export type RegistrationStatus = Pick<Intake, 'kind' | 'status' | 'correction'>;
 
 // The office system words a recovery referral with one of these fixed notes (staff "Refer to account recovery").
 const RECOVERY_NOTES = [
@@ -36,7 +37,7 @@ export type AccountStatus =
 export function accountStatus(input: {
   shared: boolean;
   beneficiary: Beneficiary | null;
-  linkRequest: Intake | null | undefined;
+  linkRequest: RegistrationStatus | null | undefined;
   statusError: boolean;
 }): AccountStatus {
   const { shared, beneficiary, linkRequest, statusError } = input;
@@ -49,7 +50,7 @@ export function accountStatus(input: {
       identity: status === 'APPROVED' ? 'approved' : status === 'MATCHED' ? 'review' : status === 'CORRECTION' ? 'correction' : 'required' };
   }
   // Not linked: the profile alone cannot tell "not sent" from "under review"; the registration request can.
-  if (statusError) return { kind: 'unavailable' };
+  if (statusError && linkRequest === undefined && beneficiary.linkStatus !== 'REJECTED') return { kind: 'unavailable' };
   const correction = linkRequest?.kind === 'REGISTRATION' && linkRequest.status === 'CORRECTION' ? linkRequest.correction : null;
   if (isMovedNote(beneficiary.linkNote)) return { kind: 'recovery', moved: true };
   if (isRecoveryNote(beneficiary.linkNote) || (correction && !correction.targets?.length && isRecoveryNote(correction.note))) return { kind: 'recovery' };
@@ -89,7 +90,7 @@ export function accountStatusText(status: AccountStatus, t: Translate) {
     case 'linked':
       if (!status.recordActive) return { title: t('Your beneficiary record is inactive', 'Dili aktibo ang imong beneficiary record'),
         body: t('Contact your barangay office about your record.', 'Kontaka ang imong barangay office bahin sa imong rekord.'), tone: 'warning' as const };
-      if (status.identity === 'approved') return { title: t('Beneficiary account successfully linked', 'Malampuson nga na-link ang beneficiary account'),
+      if (status.identity === 'approved') return { title: t('Account linked', 'Na-link ang account'),
         body: t('Your account is linked and your identity is verified.', 'Na-link ang imong account ug na-verify ang imong identity.'), tone: 'success' as const };
       if (status.identity === 'review') return { title: t('Selfie matched · Waiting for Admin approval', 'Nagtugma ang selfie · Naghulat sa pag-aprobar sa Admin'),
         body: t('Your account is linked. The Admin is checking your photo ID; your QR claim pass opens after approval. There is nothing to send.',

@@ -5,7 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-const loadRealtime = (features) => {
+const loadRealtime = (features, options = {}) => {
   const exports = {};
   const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/realtime.tsx'), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React },
@@ -13,6 +13,7 @@ const loadRealtime = (features) => {
   const mocks = {
     react: {}, 'react-native': { AppState: {} }, 'socket.io-client': { io: () => null }, './state': {},
     './api': { hasServerFeature: (name) => features.has(name), isLinked: () => true, rateLimitWait: () => 0, REALTIME_URL: 'x' },
+    ...options,
   };
   vm.runInNewContext(code, { exports, require: (name) => { assert.ok(name in mocks, `Unexpected import: ${name}`); return mocks[name]; } });
   return exports;
@@ -32,10 +33,35 @@ test('pickup steps count as live only when the server says so or one actually ar
   assert.equal(loadRealtime(new Set(['pickup_updates'])).livePickupUpdates(), false, 'no live connection, no live pickups');
 });
 
+test('foreground and the shared socket decision both refresh the open account', () => {
+  const handlers = {};
+  const appStateListeners = [];
+  const calls = [];
+  const socket = { on: (event, callback) => { handlers[event] = callback; } };
+  const source = loadRealtime(new Set(['realtime', 'account_updates']), {
+    react: { useRef: (current) => ({ current }), useEffect: (effect) => effect() },
+    'react-native': { AppState: { currentState: 'active', addEventListener: (_event, callback) => appStateListeners.push(callback) } },
+    'socket.io-client': { io: () => socket },
+    './state': { useDemo: () => ({ accessToken: 'token', beneficiary: { identityStatus: 'APPROVED' }, liveUpdates: true,
+      setLiveUpdates: () => {}, refreshAll: (afterDecision) => { calls.push(afterDecision ? 'decision' : 'refresh'); },
+      refreshAccountStatus: () => calls.push('check session'),
+    }) },
+  });
+  source.RealtimeBridge();
+  for (const listener of appStateListeners) listener('active');
+  handlers['beneficiary.updated']({ data: { type: 'MOBILE_ACCOUNT_UPDATED' } });
+  handlers.disconnect('io server disconnect');
+  assert.deepEqual(calls, ['refresh', 'decision', 'check session']);
+});
+
 test('each pickup update reads the records it changes: assistance, schedule and notices', () => {
   const realtime = loadRealtime(new Set(['realtime']));
   for (const type of ['CASH_PICKUP_CREDITED', 'CASH_PICKUP_COMPLETED', 'PICKUP_RESCHEDULED', 'PICKUP_CANCELLED', 'SCHEDULE_CHANGED', 'SCHEDULE_CANCELLED']) {
-    assert.deepEqual({ ...realtime.recordsForUpdate(type) }, { wallet: true, overview: true, notifications: true }, type);
+    assert.deepEqual({ ...realtime.recordsForUpdate(type) }, { account: false, wallet: true, overview: true, notifications: true }, type);
   }
-  assert.deepEqual({ ...realtime.recordsForUpdate('ENROLLMENT_APPROVED') }, { wallet: false, overview: true, notifications: true });
+  assert.deepEqual({ ...realtime.recordsForUpdate('ENROLLMENT_APPROVED') }, { account: false, wallet: false, overview: true, notifications: true });
+  // Decisions on the account itself read the profile again.
+  assert.equal(realtime.recordsForUpdate('IDENTITY_APPROVED').account, true);
+  assert.equal(realtime.recordsForUpdate('ACCOUNT_LINKED').account, true);
+  assert.equal(realtime.recordsForUpdate('MOBILE_ACCOUNT_UPDATED').account, true);
 });

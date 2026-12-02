@@ -1,6 +1,15 @@
 import { ApiRequestError } from './api';
 
 type Translate = (en: string, bs: string) => string;
+const FACE_SERVICE_ERRORS = new Set([
+  'BIOMETRIC_SERVICE_UNAVAILABLE', 'BIOMETRIC_PROCESSOR_RESPONSE', 'BIOMETRIC_CONFIGURATION_ERROR',
+  'INVALID_BIOMETRIC_TEMPLATE', 'FACE_SERVICE_REQUIRED', 'REAL_FACE_SERVICE_REQUIRED',
+]);
+
+function faceServiceError(t: Translate) {
+  return t('The face verification service is unavailable right now. Try again later.',
+    'Dili magamit karon ang serbisyo sa pag-verify sa nawong. Sulayi pag-usab unya.');
+}
 
 /**
  * A plain, translated message for a failed request, by what went wrong rather than by the server's wording.
@@ -9,6 +18,7 @@ type Translate = (en: string, bs: string) => string;
  */
 export function friendlyError(cause: unknown, t: Translate) {
   if (!(cause instanceof ApiRequestError)) return t('Something went wrong. Please try again.', 'Naay sayop. Palihug sulayi pag-usab.');
+  if (FACE_SERVICE_ERRORS.has(cause.code)) return faceServiceError(t);
   if (cause.code === 'TIMEOUT') {
     return t('The GarantiyAid server took too long to answer. Wait a minute, then try again.',
       'Dugay kaayo motubag ang GarantiyAid server. Paghulat og usa ka minuto, unya sulayi pag-usab.');
@@ -42,4 +52,23 @@ export function friendlyError(cause: unknown, t: Translate) {
   if (status >= 500 || status === 0) return t('We couldn’t complete your request. Please try again.', 'Wala mahuman ang imong hangyo. Palihug sulayi pag-usab.');
   // 400/422: the server names what to correct.
   return cause.message || t('Check what you entered and try again.', 'Susiha ang imong gisulod ug sulayi pag-usab.');
+}
+
+/**
+ * Why the account's records could not be updated, in words that say what to do: the session ended, the office is
+ * busy (rate limit), the phone has no connection, the office answered too slowly, or the office had a problem.
+ */
+export function recordsFailureText(cause: ApiRequestError | null, t: Translate) {
+  const status = cause?.status ?? 0;
+  if (cause && FACE_SERVICE_ERRORS.has(cause.code)) return faceServiceError(t);
+  if (status === 401) return t('Your session ended. Log in again.', 'Natapos ang imong session. Log in pag-usab.');
+  if (status === 429) {
+    const minutes = Math.max(1, Math.ceil(Number(cause?.details?.retryAfterSeconds ?? 60) / 60));
+    return t(`The GarantiyAid server is busy. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+      `Busy ang GarantiyAid server. Sulayi pag-usab human sa ${minutes} ka minuto.`);
+  }
+  if (cause?.code === 'TIMEOUT') return t('The GarantiyAid server took too long to answer.', 'Dugay kaayo motubag ang GarantiyAid server.');
+  if (cause?.code === 'NETWORK_ERROR') return t('No connection to the GarantiyAid server. Check your internet or mobile data.', 'Walay koneksyon sa GarantiyAid server. Susiha ang imong internet o mobile data.');
+  if (status >= 500) return t('The GarantiyAid server has a problem right now.', 'Naay problema karon ang GarantiyAid server.');
+  return t('The records could not be read.', 'Wala mabasa ang mga rekord.');
 }

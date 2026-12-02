@@ -45,11 +45,12 @@ function loadSource(file, mocks, globals = {}) {
       if (name === '../status-card' && !(name in mocks)) return { StatusCard: 'StatusCard', openGuideTarget: () => {} };
       // Live updates are their own module; screens only ask whether pickup steps arrive live.
       if (name === '../realtime' && !(name in mocks)) return { livePickupUpdates: () => false, notePickupUpdate: () => {} };
+      if (name === './status-guide' && !(name in mocks)) return loadSource('status-guide.ts', {});
       // The update banner needs a release build; screens only read the running version.
       if (name === '../updates' && !(name in mocks)) return { runningVersion: () => ({ enabled: false }), UpdateBanner: () => null };
       // Pickup cards and receipts are their own screen; the screens that show them get stand-ins.
       if (name === './pickup' && !(name in mocks)) return { PickupCard: 'PickupCard', ReceivedCard: 'ReceivedCard', openPickupReceipt: () => {}, openPickupQr: () => {}, usePickupRefresh: () => {} };
-      assert.ok(name in mocks, `Unexpected import: ${name}`);
+      if (name === '../records-notice' && !(name in mocks)) return { RecordsNotice: () => null }; if (name === './records-cache' && !(name in mocks)) return { loadConfirmedRecords: async () => null, saveConfirmedRecords: async () => {}, clearConfirmedRecords: async () => {} }; assert.ok(name in mocks, `Unexpected import: ${name}`);
       // Screens may memoize callbacks or refresh on focus; tests render once, so these are no-ops.
       if (name === 'react') return { useCallback: (callback) => callback, ...mocks.react };
       if (name === 'expo-router') return { useFocusEffect: () => {}, ...mocks['expo-router'] };
@@ -672,8 +673,12 @@ test('existing accounts finish signup through the correct login or registration 
     if (scenario === 'verified-signup') {
       assert.equal(navigation, undefined, 'No code screen');
       const screen = render();
-      assert.ok(JSON.stringify(screen).includes('already has a verified account'));
-      nodes(screen.props.footer).find((node) => node.type === 'Button').props.onPress();
+      assert.ok(JSON.stringify(screen).includes('already has an account'));
+      // Log in, or Forgot password to set a password with an SMS code (an account may never have had one).
+      const buttons = nodes(screen.props.footer).filter((node) => node.type === 'Button');
+      assert.equal(buttons.length, 2);
+      assert.ok(JSON.stringify(screen.props.footer).includes('Forgot password'));
+      buttons[0].props.onPress();
       assert.equal(navigation.step, 'login');
       continue;
     }
@@ -921,7 +926,7 @@ function provider(api = {}, storage = {}) {
   const source = loadSource('state.tsx', {
     react,
     './api': {
-      ApiRequestError, clearSessionEnded: () => {},
+      ApiRequestError, clearSessionEnded: () => {}, markSessionEnded: () => {},
       getCurrentBeneficiary: async (token) => beneficiary(token),
       getBeneficiaryOverview: async (token) => overview(token),
       getWalletOverview: async (token) => wallet(token),
@@ -938,8 +943,8 @@ function provider(api = {}, storage = {}) {
       ...api,
     },
     './session-storage': {
-      getStoredToken: async () => 'restored',
-      storeToken: async () => {},
+      getStoredSession: async () => ({ token: 'restored' }),
+      storeToken: async () => 'cache-id',
       clearStoredToken: async () => {},
       loadOfficeChats: async () => [],
       saveOfficeChats: async () => {},
@@ -993,6 +998,56 @@ test('a shared-backend account reads its records only once the barangay office l
   await render().refreshAccount({ ...beneficiary('owner'), linkStatus: 'LINKED', identityStatus: 'MATCHED' });
   assert.equal(calls.length, 4, 'Later profile updates do not reload everything.');
   assert.equal(render().beneficiary.identityStatus, 'MATCHED');
+});
+
+test('staff decisions clear the correction, and failed reads preserve the confirmed identity and face', async () => {
+  const approved = { ...beneficiary('owner'), linkStatus: 'LINKED', identityStatus: 'APPROVED' };
+  const returned = { ...beneficiary('owner'), linkStatus: 'REJECTED', linkNote: 'Send a clearer photo.' };
+  const correction = { kind: 'REGISTRATION', status: 'CORRECTION', correction: { note: returned.linkNote } };
+  const face = { consent: { status: 'active' }, profile: { status: 'enrolled', processorCompatible: true, simulated: false } };
+  let profile = returned, faceRecord = face, failure;
+  const render = provider({
+    IS_SHARED_BACKEND: true,
+    isLinked: (account) => account?.linkStatus === 'LINKED',
+    getCurrentBeneficiary: async () => profile,
+    getIntakes: async () => [correction],
+    getBiometrics: async () => { if (failure) throw failure; return faceRecord; },
+  });
+  await render().startSession('owner', returned);
+  assert.equal(render().linkRequest.status, 'CORRECTION');
+  profile = approved;
+  await render().refreshAll(true);
+  assert.equal(render().linkRequest, null);
+  assert.equal(render().beneficiary.identityStatus, 'APPROVED');
+  assert.equal(render().faceEnrolled, true);
+
+  failure = new ApiRequestError(503);
+  failure.code = 'BIOMETRIC_SERVICE_UNAVAILABLE';
+  await render().refreshAll();
+  assert.equal(render().biometricsError, true);
+  assert.equal(render().recordsFailure.code, 'BIOMETRIC_SERVICE_UNAVAILABLE');
+  assert.equal(render().faceEnrolled, true);
+  assert.equal(render().beneficiary.identityStatus, 'APPROVED');
+
+  faceRecord = { ...face, profile: { ...face.profile, status: 'expired' } };
+  failure = undefined;
+  await render().refreshAll();
+  assert.equal(render().biometrics.profile.status, 'expired');
+  assert.equal(render().recordsFailure, null);
+  assert.equal(render().faceEnrolled, false);
+  assert.equal(render().beneficiary.identityStatus, 'APPROVED');
+});
+
+test('a saved records snapshot is only restored with the stored session that wrote it', async () => {
+  const entries = new Map();
+  const cache = loadSource('records-cache.ts', { 'react-native': { Platform: { OS: 'web' } } }, {
+    localStorage: { getItem: (name) => entries.get(name), setItem: (name, value) => entries.set(name, value), removeItem: (name) => entries.delete(name) },
+  });
+  await cache.saveConfirmedRecords({ cacheId: 'session-one', beneficiary: beneficiary('one'), overview: null, biometrics: null });
+  assert.equal((await cache.loadConfirmedRecords('session-one')).beneficiary.id, 'one');
+  assert.equal(await cache.loadConfirmedRecords('session-two'), null);
+  await cache.clearConfirmedRecords();
+  assert.equal(await cache.loadConfirmedRecords('session-one'), null);
 });
 
 test('the latest schedule refresh wins without an older response changing loading or errors', async () => {
@@ -1427,7 +1482,10 @@ test('on the office system the assistant is its chatbot: one saved conversation,
 test('a pre-upload document list cannot hide a confirmed upload', async () => {
   const oldList = deferred();
   let loads = 0;
-  const render = provider({ getDocuments: () => ++loads === 1 ? oldList.promise : [document('saved')] });
+  const render = provider({ getDocuments: () => {
+    loads++;
+    return loads === 1 ? [] : loads === 2 ? oldList.promise : [document('saved')];
+  } });
   await render().startSession('owner', beneficiary('owner'));
   const loading = render().refreshDocuments();
   assert.equal((await render().submitDocument({}, 'proof_of_residency')).id, 'saved');
@@ -1442,7 +1500,7 @@ for (const outcome of ['logout', 'success', 'unauthorized']) {
     const oldList = deferred(), oldUpload = deferred();
     let loads = 0, writes = 0;
     const render = provider({
-      getDocuments: (token) => { if (token !== 'old') return [document(token)]; loads++; return oldList.promise; },
+      getDocuments: (token) => { if (token !== 'old') return [document(token)]; return ++loads === 1 ? [] : oldList.promise; },
       uploadDocument: () => { writes++; return oldUpload.promise; },
     });
     await render().startSession('old', beneficiary('old'));
@@ -1452,7 +1510,7 @@ for (const outcome of ['logout', 'success', 'unauthorized']) {
     else { await render().startSession('new', beneficiary('new')); await render().refreshDocuments(); }
     await staleRefresh();
     assert.equal(await staleUpload({}, 'other'), null);
-    assert.equal(loads, 1);
+    assert.equal(loads, 2);
     assert.equal(writes, 1);
     if (outcome === 'unauthorized') {
       oldList.reject(new ApiRequestError(401)); oldUpload.reject(new ApiRequestError(401));
@@ -1562,7 +1620,7 @@ test('a confirmed correction immediately supersedes the old document in account 
   const refreshed = deferred();
   let loads = 0, replacedId;
   const render = provider({
-    getDocuments: () => ++loads === 1 ? [old] : refreshed.promise,
+    getDocuments: () => ++loads <= 2 ? [old] : refreshed.promise,
     uploadDocument: async (_token, _file, _type, id) => { replacedId = id; return corrected; },
   });
   await render().startSession('owner', beneficiary('owner'));
@@ -2116,7 +2174,7 @@ test('My requests names each status and the exact fields, files or selfie staff 
   assert.equal(requests.correctionTargetLabel(intake, 'f2', en), 'Death certificate (death.pdf)');
 });
 
-test('a staff recovery referral opens the original login and keeps the registration form closed', async () => {
+test('a staff recovery referral offers the original login or submission of evidence for the verified new number', async () => {
   const note = 'Contact the barangay office for account recovery.';
   const referral = { intakeId: 'registration', kind: 'REGISTRATION', status: 'CORRECTION', submittedAt: '2026-12-01',
     correction: { note, targets: [] }, details: {}, files: [] };
@@ -2134,13 +2192,12 @@ test('a staff recovery referral opens the original login and keeps the registrat
   assert.match(JSON.stringify(content), /ask your barangay office/);
   button(content, 'Log in to my existing account').props.onPress();
   assert.equal(destination, 'login');
-  // Lost the old number: the recovery screen explains the office's help. The deployed backend cannot move a record to a
-  // new number, so nothing offers or promises that.
   button(content, 'I no longer have that number').props.onPress();
   assert.equal(destination, '/account-recovery');
   const help = JSON.stringify(recovery.AccountRecoveryScreen());
-  assert.match(help, /bring a valid ID/);
-  assert.doesNotMatch(help, /move your record|this number instead/i);
+  assert.match(help, /bring the ID to your barangay office/);
+  button(recovery.RegistrationRecovery({ t, canSendEvidence: true }), 'Send recovery evidence').props.onPress();
+  assert.deepEqual(JSON.parse(JSON.stringify(destination)), { pathname: '/requests/registration', params: { recovery: '1' } });
   assert.equal(recovery.isOfficeRecoveryNote('Contact the barangay office for assisted account recovery using your existing record.'), true);
 
   const ordinary = { ...referral, correction: { note: 'Please correct your address.', targets: ['address'] } };

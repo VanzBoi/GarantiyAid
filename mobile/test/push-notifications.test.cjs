@@ -17,7 +17,7 @@ function loadSource(file, mocks, globals = {}) {
     required.push(name);
     // Pull to refresh only registers a handler; a screen rendered outside navigation has nothing to register.
     if (name === '../components' && mocks[name]) return withPullRefresh(mocks[name]);
-    assert.ok(name in mocks, `Unexpected import: ${name}`);
+    if (name === '../records-notice' && !(name in mocks)) return { RecordsNotice: () => null }; if (name === './records-cache' && !(name in mocks)) return { loadConfirmedRecords: async () => null, saveConfirmedRecords: async () => {}, clearConfirmedRecords: async () => {} }; assert.ok(name in mocks, `Unexpected import: ${name}`);
     return mocks[name];
   } });
   return Object.assign(exports, { required });
@@ -393,6 +393,7 @@ test('a notification opened from an alert is loaded once through the current acc
     '../api': {}, '../format': { formatDateTime: (value) => value }, '../theme': { colors: {}, fonts: {} },
     'expo-document-picker': {}, 'react-native-qrcode-svg': 'QRCode', './main': { s: {} },
     './biometrics': {}, './support': {}, './document-checklist': {}, './document-preview': {}, './notification-settings': {}, '../barangay-picker': {},
+    '../status-guide': {},
     './pickup': { openPickupReceipt: () => {} }, '../assistance': loadSource('assistance.ts', {}),
   });
   const content = () => JSON.stringify(runtime.render(() => source.DetailScreen().children[0].children[0].type()));
