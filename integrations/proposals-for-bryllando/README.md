@@ -2,7 +2,12 @@
 
 **For:** Bryllando, owner of `garantiyaid-backend` and `garantiyaid-frontend`.
 
-**Status:** proposals only. Nothing here was committed, pushed or deployed to your repositories. Each one waits for your review and approval.
+**Status (2 December 2026, evening):**
+- **Merged and deployed:** proposals 1 and 2, in backend `07a1495` and web `71a1f35`, running on Railway.
+  - The mobile integration suite (11 pass) and the transfer test pass against `07a1495`.
+  - Android emulator runs of the ₱1,000 pickup and of the move to a new number pass.
+  - Still open from proposal 1: the `pickup_updates` server feature. Without it the app keeps its 10-second check until the first live pickup update arrives.
+- **Waiting for review:** proposal 5. Proposals 3 and 4 are designs only.
 
 **Checked against:**
 - backend `main` at `ef75d45` ("Add program funding and archive controls and expose identity review evidence");
