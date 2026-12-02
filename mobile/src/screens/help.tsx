@@ -11,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Bot, History, Send, Sparkles, UserRound, Headset } from 'lucide-react-native';
+import { Bot, CircleHelp, History, Send, Sparkles, UserRound, Headset } from 'lucide-react-native';
 import { FadeIn, go, IconCircle, LanguageToggle, Notice, openRoute, styles, Txt } from '../components';
 import { peso, useDemo } from '../state';
 import { ApiRequestError, askAssistant, currentOfficeChat, escalateOfficeChat, isUnavailableOnServer, IS_SHARED_BACKEND } from '../api';
@@ -312,6 +312,17 @@ export function HelpScreen() {
         <View style={s.actions}>
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel={t('Help center: questions, staff support and account recovery', 'Sentro sa tabang: pangutana, staff ug pagbawi sa account')}
+            onPress={() => openRoute('/help-center')}
+            style={({ pressed }) => [s.action, pressed && { backgroundColor: c.primarySoft }]}
+          >
+            <CircleHelp size={17} color={c.primary} />
+            <Txt variant="label" style={s.actionText}>
+              {t('FAQ', 'FAQ')}
+            </Txt>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
             accessibilityLabel={t('Talk to staff', 'Pakigsulti sa staff')}
             onPress={() => go('support')}
             style={({ pressed }) => [s.action, pressed && { backgroundColor: c.primarySoft }]}
@@ -329,7 +340,7 @@ export function HelpScreen() {
           >
             <History size={17} color={c.primary} />
             <Txt variant="label" style={s.actionText}>
-              {t('Chat history', 'Kasaysayan sa chat')}
+              {t('History', 'Kasaysayan')}
             </Txt>
           </Pressable>
         </View>

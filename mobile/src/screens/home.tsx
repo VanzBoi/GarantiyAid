@@ -263,5 +263,6 @@ const s = StyleSheet.create({
   listRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12 },
   divider: { borderBottomWidth: 1, borderBottomColor: c.outline },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  gridItem: { flexBasis: '30%', flexGrow: 1, minWidth: 96 },
+  // Up to four shortcuts share one row; labels may wrap to two lines.
+  gridItem: { flexBasis: '22%', flexGrow: 1, minWidth: 72 },
 });

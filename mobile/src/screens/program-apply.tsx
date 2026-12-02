@@ -189,7 +189,10 @@ export function ProgramApplyScreen({ asTab = false }: { asTab?: boolean } = {}) 
         );
       })}
       {linked ? (
-        <Button variant="outline" icon={FileText} onPress={() => go('enrollment-documents')}>{t('My documents', 'Akong mga dokumento')}</Button>
+        <View style={{ gap: 10 }}>
+          <Button variant="outline" icon={FileText} onPress={() => go('enrollment-documents')}>{t('My documents', 'Akong mga dokumento')}</Button>
+          {enrollments.length > 0 ? <Button variant="ghost" onPress={() => go('enrollment-status')}>{t('Application details', 'Detalye sa aplikasyon')}</Button> : null}
+        </View>
       ) : null}
 
       <SectionHeader title={t('Programs accepting applications', 'Mga programa nga nagdawat og aplikasyon')} />

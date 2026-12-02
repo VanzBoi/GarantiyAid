@@ -38,6 +38,8 @@ function loadSource(file, mocks, globals = {}) {
       if ((name === './account-state' || name === '../account-state') && !(name in mocks)) return loadSource('account-state.ts', {});
       if (name === '../errors' && !(name in mocks)) return loadSource('errors.ts', { './api': mocks['../api'] ?? { ApiRequestError: class extends Error {} } });
       if (name === './home' && !(name in mocks)) return { AccountStatusCard: 'AccountStatusCard' };
+      // The update banner needs a release build; screens only read the running version.
+      if (name === '../updates' && !(name in mocks)) return { runningVersion: () => ({ enabled: false }), UpdateBanner: () => null };
       // Pickup cards and receipts are their own screen; the screens that show them get stand-ins.
       if (name === './pickup' && !(name in mocks)) return { PickupCard: 'PickupCard', ReceivedCard: 'ReceivedCard', openPickupReceipt: () => {}, openPickupQr: () => {} };
       assert.ok(name in mocks, `Unexpected import: ${name}`);

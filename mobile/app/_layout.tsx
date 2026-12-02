@@ -13,6 +13,7 @@ import { Button, Notice, Page, ScreenIntro, useReducedMotion } from '../src/comp
 import { PushBridge } from '../src/push-bridge';
 import { RealtimeBridge } from '../src/realtime';
 import { BrandSplash } from '../src/brand-splash';
+import { UpdateBanner } from '../src/updates';
 import { useState } from 'react';
 
 export default function RootLayout() {
@@ -90,6 +91,7 @@ function RootContent({ fontsReady }: { fontsReady: boolean }) {
               <Stack.Screen name="[page]" />
             </Stack>
         )}
+        <UpdateBanner />
       </View>}
       {splash}
     </View>

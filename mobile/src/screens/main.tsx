@@ -71,6 +71,8 @@ import { assistanceSummary } from '../assistance';
 import { accountStatus, accountStatusText, type AccountStatus } from '../account-state';
 import { AccountStatusCard } from './home';
 import { useAccountStatus } from '../state';
+import { friendlyError } from '../errors';
+import { runningVersion } from '../updates';
 import { PickupCard, ReceivedCard } from './pickup';
 import {
   ApiRequestError,
@@ -537,6 +539,13 @@ export function WalletScreen() {
               {t('View transaction history', 'Tan-awa ang kasaysayan')}
             </Button>
           </>}
+          {/* Every assistance record in one place: schedule, claim progress, the ledger and the QR pass. */}
+          <SectionHeader title={t('More', 'Uban pa')} />
+          <Card style={{ gap: 0, paddingVertical: 4 }}>
+            <MenuRow title={t('Claim status', 'Kahimtang sa claim')} subtitle={t('Your progress from link to claim', 'Imong pag-uswag gikan sa link hangtod sa claim')} icon={ListChecks} tone="green" onPress={() => go('claim-status')} />
+            <MenuRow title={t('Claiming schedule', 'Iskedyul sa pag-claim')} icon={CalendarDays} tone="accent" onPress={() => go('schedule')} />
+            <MenuRow title={t('Transaction history', 'Kasaysayan sa transaksyon')} subtitle={t('Ledger entries and receipts', 'Mga rekord ug resibo')} icon={History} onPress={() => go('transactions')} last />
+          </Card>
         </>
       )}
       <SheetModal
@@ -554,9 +563,11 @@ export function WalletScreen() {
 
 export function ProfileScreen() {
   const { name, phone, beneficiary, accessToken, t, reset } = useDemo();
+  const status = useAccountStatus();
   const [confirming, setConfirming] = useState(false);
   const [logoutLoading, setLogoutLoading] = useState(false);
   const [logoutError, setLogoutError] = useState('');
+  const version = runningVersion();
   const signOut = async () => {
     setLogoutLoading(true);
     setLogoutError('');
@@ -573,71 +584,82 @@ export function ProfileScreen() {
         return;
       }
       setConfirming(false);
-      setLogoutError(
-        error instanceof ApiRequestError
-          ? error.message
-          : t('Could not log out. Try again.', 'Wala maka-log out. Sulayi pag-usab.'),
-      );
+      setLogoutError(error instanceof ApiRequestError ? friendlyError(error, t) : t('Could not log out. Try again.', 'Wala maka-log out. Sulayi pag-usab.'));
     } finally {
       setLogoutLoading(false);
     }
   };
+  // The badge names the account's real state; "verified" only after the link and the identity approval.
+  const badge = (() => {
+    switch (status.kind) {
+      case 'linked': return status.identity === 'approved' ? { tone: 'success' as const, text: t('Verified beneficiary', 'Na-verify nga benepisyaryo') }
+        : { tone: 'info' as const, text: t('Account linked', 'Na-link ang account') };
+      case 'pending': return { tone: 'info' as const, text: t('Request under review', 'Gisusi ang request') };
+      case 'correction': return { tone: 'warning' as const, text: t('Needs correction', 'Kinahanglan tul-iron') };
+      case 'recovery': return { tone: 'warning' as const, text: t('Account recovery', 'Pagbawi sa account') };
+      case 'not_linked': return { tone: 'neutral' as const, text: t('Not linked yet', 'Wala pa na-link') };
+      case 'unavailable': return { tone: 'error' as const, text: t('Status unavailable', 'Dili makuha ang kahimtang') };
+      default: return null;
+    }
+  })();
+  const identity = status.kind === 'linked'
+    ? { approved: t('Approved', 'Naaprobahan'), review: t('Under review', 'Gisusi'), correction: t('Send again', 'Ipadala pag-usab'), required: t('Not verified yet', 'Wala pa ma-verify') }[status.identity]
+    : t('After your account is linked', 'Human ma-link ang imong account');
   return (
     <Page tabs title={t('My Profile', 'Akong Profile')} back={false}>
-      <Card style={{ alignItems: 'center', gap: 10, paddingVertical: 24 }}>
-        <ProfileAvatar name={name} size={88} verified={!!beneficiary?.isVerified} />
+      <Card style={{ alignItems: 'center', gap: 8, paddingVertical: 22 }}>
+        <ProfileAvatar name={name} size={80} verified={status.kind === 'linked' && status.identity === 'approved'} />
         <Txt variant="heading" style={{ textAlign: 'center' }}>{name}</Txt>
-        <Txt variant="small">{t('Beneficiary', 'Benepisyaryo')} · {beneficiary?.contactNumber ?? `+63${phone}`}</Txt>
-        <Badge center tone={beneficiary?.isVerified ? 'success' : 'warning'}>
-          {beneficiary?.isVerified
-            ? t('Verified account', 'Naverify nga account')
-            : t('Verification pending', 'Naghulat sa verification')}
-        </Badge>
-        <Button variant="ghost" icon={UserRound} onPress={() => go('edit-profile')} style={{ alignSelf: 'stretch' }}>
-          {t('Edit profile', 'Usba ang profile')}
-        </Button>
+        <Txt variant="small">{beneficiary?.contactNumber ?? (phone ? `+63${phone}` : '')}</Txt>
+        {badge ? <Badge center tone={badge.tone}>{badge.text}</Badge> : null}
       </Card>
-      {beneficiary ? (
-        <Card>
-          <DetailRow icon={MapPin} label={t('Saved address', 'Natipig nga adres')} value={beneficiary.address} />
-          <DetailRow
-            icon={ShieldCheck}
-            label={t('Account status', 'Kahimtang sa account')}
-            value={beneficiary.status.charAt(0).toUpperCase() + beneficiary.status.slice(1)}
-          />
-        </Card>
-      ) : null}
+
+      <SectionHeader title={t('Beneficiary account', 'Beneficiary account')} />
+      <Card style={{ gap: 0, paddingVertical: 4 }}>
+        <MenuRow title={t('Linking status', 'Kahimtang sa pag-link')} subtitle={accountStatusText(status, t).title} icon={Landmark} tone="navy"
+          onPress={() => (status.kind === 'recovery' ? router.push('/account-recovery') : router.push(IS_SHARED_BACKEND ? '/requests' : '/office-link'))} />
+        <MenuRow title={t('Identity verification', 'Pag-verify sa identity')} subtitle={identity} icon={ShieldCheck} tone="green"
+          onPress={() => (status.kind === 'linked' ? router.push('/identity') : router.push('/requests'))} />
+        {IS_SHARED_BACKEND && <MenuRow title={t('My requests', 'Akong mga request')} subtitle={t('Registration and burial assistance', 'Rehistro ug burial assistance')} icon={FileText} tone="accent" onPress={() => router.push('/requests')} last />}
+      </Card>
+      <BiometricSummary />
+
+      <SectionHeader title={t('Personal information', 'Personal nga impormasyon')} />
+      <Card style={{ gap: 0, paddingVertical: 4 }}>
+        <MenuRow title={t('Name and address', 'Ngalan ug adres')} subtitle={beneficiary?.address ?? undefined} icon={UserRound} onPress={() => go('edit-profile')}
+          last={IS_SHARED_BACKEND} />
+        {!IS_SHARED_BACKEND && <MenuRow title={t('Email address', 'Email address')} subtitle={beneficiary?.email ?? t('Add and verify', 'Idugang ug i-verify')} icon={Mail} tone="accent" onPress={() => router.push('/account/email')} last />}
+      </Card>
+
+      <SectionHeader title={t('Account security', 'Seguridad sa account')} />
+      <Card style={{ gap: 0, paddingVertical: 4 }}>
+        <MenuRow title={t('Change password', 'Usba ang password')} subtitle={beneficiary?.hasPassword ? t('Sign-in security', 'Seguridad sa pagsulod') : t('Set a password', 'Paghimo og password')} icon={KeyRound} onPress={() => router.push('/account/password')} />
+        {!IS_SHARED_BACKEND && <MenuRow title={t('Face login', 'Face login')} subtitle={t('Log in with your face on this phone', 'Log in gamit ang nawong niini nga phone')} icon={ScanFace} tone="accent" onPress={() => router.push('/face-login-settings')} />}
+        <MenuRow title={t('Notification settings', 'Mga setting sa pahibalo')} icon={Bell} tone="amber" onPress={() => go('notification-settings')} />
+        <MenuRow title={t('Security & Privacy', 'Seguridad ug Privacy')} icon={ShieldCheck} tone="green" onPress={() => go('security-privacy')} last />
+      </Card>
+
       <Card style={{ paddingVertical: 12, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
         <IconCircle icon={Languages} size={40} square tone="accent" />
         <Txt variant="label" style={{ flex: 1 }}>{t('Language', 'Pinulongan')}</Txt>
         <LanguageToggle full />
       </Card>
-      <SectionHeader title={t('Account', 'Account')} />
-      <Card style={{ gap: 0, paddingVertical: 4 }}>
-        <MenuRow title={t('Personal information', 'Personal nga impormasyon')} subtitle={t('Names and address', 'Ngalan ug adres')} icon={UserRound} onPress={() => go('edit-profile')} />
-        {!IS_SHARED_BACKEND && <MenuRow title={t('Email address', 'Email address')} subtitle={beneficiary?.email ?? t('Add and verify', 'Idugang ug i-verify')} icon={Mail} tone="accent" onPress={() => router.push('/account/email')} />}
-        {<MenuRow title={t('Change password', 'Usba ang password')} subtitle={beneficiary?.hasPassword ? t('Sign-in security', 'Seguridad sa pagsulod') : t('Set a password', 'Paghimo og password')} icon={KeyRound} onPress={() => router.push('/account/password')} />}
-        <MenuRow title={t('Registration status', 'Status sa rehistro')} subtitle={t('Your request at the barangay office', 'Imong request sa barangay office')} icon={Landmark} tone="navy" onPress={() => router.push('/office-link')} />
-        {IS_SHARED_BACKEND && <MenuRow title={t('My requests', 'Akong mga request')} subtitle={t('Registration and burial assistance', 'Rehistro ug burial assistance')} icon={FileText} tone="accent" onPress={() => router.push('/requests')} />}
-        {!IS_SHARED_BACKEND && <MenuRow title={t('Face login', 'Face login')} subtitle={t('Log in with your face on this phone', 'Log in gamit ang nawong niini nga phone')} icon={ScanFace} tone="accent" onPress={() => router.push('/face-login-settings')} />}
-        <MenuRow title={t('Notification settings', 'Mga setting sa pahibalo')} icon={Bell} tone="amber" onPress={() => go('notification-settings')} />
-        <MenuRow title={t('Security & Privacy', 'Seguridad ug Privacy')} icon={ShieldCheck} tone="green" onPress={() => go('security-privacy')} last />
-      </Card>
-      <SectionHeader title={t('Assistance', 'Ayuda')} />
-      <Card style={{ gap: 0, paddingVertical: 4 }}>
-        <MenuRow title={t('My programs', 'Akong mga programa')} icon={BookOpen} tone="navy" onPress={() => go('programs')} />
-        <MenuRow title={t('Enrollment status', 'Kahimtang sa enrollment')} icon={FileText} onPress={() => go('enrollment-status')} />
-        <MenuRow title={t('Enrollment documents', 'Mga dokumento sa enrollment')} icon={FileText} tone="accent" onPress={() => go('enrollment-documents')} />
-        <MenuRow title={t('Claim status', 'Kahimtang sa claim')} icon={ListChecks} tone="green" onPress={() => go('claim-status')} last />
-      </Card>
-      <BiometricSummary />
+
       {logoutError ? <Notice tone="error">{logoutError}</Notice> : null}
       <Button variant="outline" icon={LogOut} onPress={() => { setLogoutError(''); setConfirming(true); }}>
         {t('Log out', 'Log out')}
       </Button>
-      <View style={[styles.row, { justifyContent: 'center', gap: 6 }]}>
-        <Info size={14} color={c.subtle} />
-        <Txt variant="small" style={{ color: c.subtle }}>GarantiyAid · {t('Capstone prototype', 'Capstone prototype')}</Txt>
+      {/* Which app version is running, so a tester can tell whether an update arrived. */}
+      <View style={{ alignItems: 'center', gap: 2 }}>
+        <View style={[styles.row, { justifyContent: 'center', gap: 6 }]}>
+          <Info size={14} color={c.subtle} />
+          <Txt variant="small" style={{ color: c.subtle }}>GarantiyAid · {t('Capstone prototype', 'Capstone prototype')}</Txt>
+        </View>
+        <Txt variant="small" style={{ color: c.subtle, fontSize: 12 }} selectable>
+          {version.enabled
+            ? `${t('Version', 'Bersyon')} ${version.runtime ?? '—'} · ${version.embedded || !version.updateId ? t('built-in', 'built-in') : `${t('update', 'update')} ${version.updateId}${version.createdAt ? ` · ${formatDateTime(version.createdAt.toISOString())}` : ''}`}`
+            : t('Development build', 'Development build')}
+        </Txt>
       </View>
       <ConfirmationModal
         visible={confirming}
