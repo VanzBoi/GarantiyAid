@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Modal } from 'react-native';
+import { Modal, Pressable } from 'react-native';
 import { ScanFace } from 'lucide-react-native';
 import {
   Badge,
@@ -95,7 +95,12 @@ export function BiometricSummary() {
   const showInstructions = !guide || guide.tone !== 'neutral';
   // The office system keeps face records for linked accounts only; before the link there is no status to read.
   const waitingForLink = IS_SHARED_BACKEND && !isLinked(beneficiary);
-  return <Card>
+  // The whole card opens face setup whenever there is something to see or do there, also when no pickup needs a
+  // face yet ("you can register it here anytime"); only before the office link is there nothing to open.
+  const canOpen = !!data && !waitingForLink;
+  const open = () => { if (canOpen) { if (data!.mobileFaceCapture) router.push('/identity'); else flow('capture'); } };
+  return <Pressable accessibilityRole="button" disabled={!canOpen} onPress={open}
+    accessibilityLabel={t('Face setup for pickup', 'Face setup para sa pickup')}><Card>
     <Row gap={14}>
       <NamedIcon name="scan-face" tone={verified ? 'green' : 'amber'} size={46} square />
       <Stack>
@@ -114,8 +119,9 @@ export function BiometricSummary() {
     {data && !waitingForLink && <Txt variant="small">{data.mobileFaceCapture ? t('Use your photo ID and a live selfie to register your face.', 'Gamita ang imong photo ID ug live selfie aron marehistro ang imong nawong.')
       : guide ? `${t('Next step', 'Sunod nga lakang')}: ${guide.yourTurn ? t('you', 'ikaw') : guide.actor}. ${guide.next}`
       : data.selfCapture ? t('Review consent, then follow the automatic camera guidance.', 'Basaha ang pagtugot, dayon sunda ang automatic nga giya sa camera.') : t('Review consent here. Your barangay facilitator captures your face in person.', 'Basaha dinhi ang pagtugot. Ang barangay facilitator mokuha sa imong nawong sa personal.')}</Txt>}
-    {data && !waitingForLink && showInstructions ? <Button variant="ghost" onPress={() => data.mobileFaceCapture ? router.push('/identity') : flow('capture')}>{t('Open face setup', 'Ablihi ang face setup')}</Button> : null}
-  </Card>;
+    {canOpen ? <Button variant={showInstructions && !verified ? 'primary' : 'ghost'} onPress={open}>
+      {verified ? t('Open face setup', 'Ablihi ang face setup') : t('Set up face for pickup', 'I-set up ang nawong para sa pickup')}</Button> : null}
+  </Card></Pressable>;
 }
 
 function SavedStatus({ refresh = true }: { refresh?: boolean } = {}) {
