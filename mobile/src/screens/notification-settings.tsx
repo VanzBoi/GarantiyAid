@@ -8,9 +8,9 @@ import { PhoneAlerts } from './phone-alerts';
 
 export function NotificationSettings() {
   const { accessToken, t } = useDemo();
-  if (!accessToken) return <Notice>{t('Sign in to manage your notifications.', 'Pag-sign in aron madumala ang imong mga pahibalo.')}</Notice>;
+  if (!accessToken) return <Notice persist>{t('Sign in to manage your notifications.', 'Pag-sign in aron madumala ang imong mga pahibalo.')}</Notice>;
   if (!IS_SHARED_BACKEND) return <>
-    <Notice>{t('Notification preferences are not available on this server yet.', 'Wala pa magamit ang mga setting sa pahibalo niining server.')}</Notice>
+    <Notice persist>{t('Notification preferences are not available on this server yet.', 'Wala pa magamit ang mga setting sa pahibalo niining server.')}</Notice>
     <Button variant="outline" onPress={() => go('notifications')}>{t('Open notifications', 'Ablihi ang mga pahibalo')}</Button>
   </>;
   return <SavedNotificationSettings key={accessToken} />;
@@ -59,7 +59,7 @@ export function SavedNotificationSettings() {
   return <>
     <Txt variant="title">{t('Your in-app updates', 'Imong mga update sa app')}</Txt>
     <Txt>{t('Choose which automatic updates appear in Notifications and, if you turn them on, as phone alerts. Your saved messages remain available.', 'Pilia kung unsang awtomatikong update ang makita sa Mga pahibalo ug, kon imong i-on, isip alerto sa cellphone. Magpabilin ang imong natipig nga mga mensahe.')}</Txt>
-    {loading && <View accessibilityRole="alert" accessibilityLiveRegion="polite"><Notice>{t('Loading your settings…', 'Gikuha ang imong mga setting…')}</Notice></View>}
+    {loading && <View accessibilityRole="alert" accessibilityLiveRegion="polite"><Notice persist>{t('Loading your settings…', 'Gikuha ang imong mga setting…')}</Notice></View>}
     {!!error && <View accessibilityRole="alert" accessibilityLiveRegion="polite"><Notice tone="error">{error === 'unavailable'
       ? t('These settings are not available on this server yet. Try again after staff update the service.', 'Wala pa magamit kining mga setting niining server. Sulayi pag-usab human ma-update sa staff ang serbisyo.')
       : draft ? t('Your changes could not be confirmed. They are kept below; try saving again.', 'Wala makumpirma ang imong mga kausaban. Gipabilin kini sa ubos; sulayi og tipig pag-usab.')

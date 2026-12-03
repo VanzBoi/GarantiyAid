@@ -121,8 +121,8 @@ function SavedStatus({ refresh = true }: { refresh?: boolean } = {}) {
   const { biometrics: data, biometricsLoading, biometricsError, biometricsSaving, refreshBiometrics, t } = useDemo();
   return <>
     {biometricsError ? <Notice tone="error">{t('Saved status is unavailable. Refresh before making changes.', 'Dili makuha ang natipig nga kahimtang. I-refresh sa dili pa mag-usab.')}</Notice>
-      : biometricsLoading ? <Notice>{t('Loading saved status…', 'Gikuha ang natipig nga kahimtang…')}</Notice>
-      : !data ? <Notice>{t('Connect to the shared server to view your saved consent and enrollment.', 'Konektaha sa shared server aron makita ang natipig nga pagtugot ug enrollment.')}</Notice> : <>
+      : biometricsLoading ? <Notice persist>{t('Loading saved status…', 'Gikuha ang natipig nga kahimtang…')}</Notice>
+      : !data ? <Notice persist>{t('Connect to the shared server to view your saved consent and enrollment.', 'Konektaha sa shared server aron makita ang natipig nga pagtugot ug enrollment.')}</Notice> : <>
         <Card>
           <Row gap={8} spread>
             <Txt variant="label">{t('Saved record', 'Natipig nga rekord')}</Txt>

@@ -152,7 +152,7 @@ export function PickupCard({ pickup, t, detailed = false }: { pickup: PickupAssi
         <Button icon={QrCode} onPress={() => openPickupQr(pickup)}>{t('Show Claim QR', 'Ipakita ang Claim QR')}</Button>
       )}
       {pickup.canShowQr && !qrReady && identity === 'review' ? (
-        <Notice>{t('Your Claim QR opens after the Admin approves your identity. Next step: Admin.', 'Maablihan ang imong Claim QR human aprobahan sa Admin ang imong identity. Sunod nga lakang: Admin.')}</Notice>
+        <Notice persist>{t('Your Claim QR opens after the Admin approves your identity. Next step: Admin.', 'Maablihan ang imong Claim QR human aprobahan sa Admin ang imong identity. Sunod nga lakang: Admin.')}</Notice>
       ) : null}
       {pickup.canShowQr && !qrReady && (identity === 'required' || identity === 'correction') ? (
         <Button variant="outline" icon={QrCode} onPress={() => router.push('/identity')}>{t('Verify your identity to get the QR', 'I-verify ang identity aron makuha ang QR')}</Button>
@@ -219,7 +219,7 @@ export function PickupScreen() {
   if (claim) return <Page title={title}><PickupReceipt claim={claim} t={t} /></Page>;
   return (
     <Page title={title}>
-      <Notice>{t('This pickup is no longer on your account. Staff may have cancelled or moved it. Pull down to refresh, or open My Assistance.',
+      <Notice persist>{t('This pickup is no longer on your account. Staff may have cancelled or moved it. Pull down to refresh, or open My Assistance.',
         'Wala na kini nga pickup sa imong account. Basin gikansela o gibalhin kini sa staff. I-drag paubos aron i-refresh, o ablihi ang Akong Ayuda.')}</Notice>
       <Button onPress={() => router.navigate('/(tabs)/wallet')}>{t('Open My Assistance', 'Ablihi ang Akong Ayuda')}</Button>
     </Page>
@@ -267,7 +267,7 @@ function PickupReceipt({ claim, t }: { claim: ClaimRecord; t: Translate }) {
         {entry ? <KeyValue label={t('Reference No.', 'Numero sa reperensya')} value={entry.reference} /> : null}
       </Card>
       <SimulationLabel t={t} />
-      {!claim.receipt && <Notice>{t('Staff have not issued the receipt number yet. Pull down to refresh.', 'Wala pa ihatag sa staff ang numero sa resibo. I-drag paubos aron i-refresh.')}</Notice>}
+      {!claim.receipt && <Notice persist>{t('Staff have not issued the receipt number yet. Pull down to refresh.', 'Wala pa ihatag sa staff ang numero sa resibo. I-drag paubos aron i-refresh.')}</Notice>}
       {shareError && <Notice tone="error">{t('Sharing is not available on this device.', 'Dili magamit ang pag-share niini nga device.')}</Notice>}
       <Button variant="outline" icon={Share2} onPress={() => void share()}>{t('Share receipt', 'I-share ang resibo')}</Button>
       <Button variant="ghost" icon={ReceiptText} onPress={() => router.navigate('/(tabs)/wallet')}>{t('Back to My Assistance', 'Balik sa Akong Ayuda')}</Button>

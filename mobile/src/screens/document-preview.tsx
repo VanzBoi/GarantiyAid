@@ -48,7 +48,7 @@ export function DocumentPreview({ document, onClose }: { document: BeneficiaryDo
           <Txt variant="title">{t('Saved document', 'Natipig nga dokumento')}</Txt>
           <Txt variant="label">{document.originalName}</Txt>
           {document.documentName && <Txt variant="small">{document.documentName}</Txt>}
-          {loading && <Notice>{t('Loading your saved file…', 'Gikuha ang imong natipig nga file…')}</Notice>}
+          {loading && <Notice persist>{t('Loading your saved file…', 'Gikuha ang imong natipig nga file…')}</Notice>}
           {!!error && <>
             <Notice tone="error">{error === 'missing'
               ? t('This file is no longer available. Close this view and refresh your documents, or ask staff for help.', 'Dili na magamit kini nga file. Sirad-i kini ug i-refresh ang mga dokumento, o pangayo og tabang sa staff.')

@@ -190,7 +190,7 @@ export function FaceLoginScreen() {
       </Page>
     );
   }
-  if (device === undefined) return <Page title={title}><Notice>{t('Checking this phone…', 'Gisusi kini nga phone…')}</Notice></Page>;
+  if (device === undefined) return <Page title={title}><Notice persist>{t('Checking this phone…', 'Gisusi kini nga phone…')}</Notice></Page>;
   if (!device) {
     return (
       <Page title={title} footer={<Button onPress={() => router.replace('/flow/login')}>{t('Log in with password', 'Log in gamit ang password')}</Button>}>
@@ -271,10 +271,10 @@ export function FaceLoginSettingsScreen() {
   const faceRegistered = biometrics?.consent?.status === 'active' && biometrics.profile?.status === 'enrolled';
 
   if (!accessToken || !beneficiary) {
-    return <Page title={title}><Notice>{t('Log in to manage face login.', 'Log in aron madumala ang face login.')}</Notice></Page>;
+    return <Page title={title}><Notice persist>{t('Log in to manage face login.', 'Log in aron madumala ang face login.')}</Notice></Page>;
   }
   if (Platform.OS === 'web') {
-    return <Page title={title}><Notice>{t('Face login can be turned on in the Android app.', 'Ma-on ang face login sa Android app.')}</Notice></Page>;
+    return <Page title={title}><Notice persist>{t('Face login can be turned on in the Android app.', 'Ma-on ang face login sa Android app.')}</Notice></Page>;
   }
 
   const turnOn = async () => {
@@ -315,7 +315,7 @@ export function FaceLoginSettingsScreen() {
       <ScreenIntro icon={ScanFace} tone={onHere ? 'green' : 'primary'}
         title={onHere ? t('Face login is on', 'Naka-on ang face login') : t('Log in with your face', 'Log in gamit ang imong nawong')}
         subtitle={t('Works only on this phone. Anyone else needs your password.', 'Niini ra nga phone mogana. Ang uban kinahanglan sa imong password.')} />
-      {device === undefined ? <Notice>{t('Checking this phone…', 'Gisusi kini nga phone…')}</Notice>
+      {device === undefined ? <Notice persist>{t('Checking this phone…', 'Gisusi kini nga phone…')}</Notice>
         : onHere ? <Button variant="danger" loading={busy} onPress={() => void turnOff()}>{t('Turn off face login', 'I-off ang face login')}</Button>
           : faceRegistered ? <Button icon={ScanFace} loading={busy} onPress={() => void turnOn()}>{t('Turn on face login', 'I-on ang face login')}</Button>
             : <>

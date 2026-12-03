@@ -776,7 +776,7 @@ function Notifications() {
     account: 'navy',
     office_link: 'navy',
   };
-  if (!accessToken) return <Notice>{t('Sign in to view your notifications.', 'Pag-sign in para makita ang imong pahibalo.')}</Notice>;
+  if (!accessToken) return <Notice persist>{t('Sign in to view your notifications.', 'Pag-sign in para makita ang imong pahibalo.')}</Notice>;
   const unreadCount = notifications.filter((notice) => !notice.readAt).length;
   const visible = unreadOnly ? notifications.filter((notice) => !notice.readAt) : notifications;
   return (
@@ -875,7 +875,7 @@ function NotificationDetails() {
     }
     return () => { active = false; };
   }, [notice?.id, accessToken, readAttempt]);
-  if (!accessToken) return <Notice>{t('Sign in to view your notifications.', 'Pag-sign in para makita ang imong pahibalo.')}</Notice>;
+  if (!accessToken) return <Notice persist>{t('Sign in to view your notifications.', 'Pag-sign in para makita ang imong pahibalo.')}</Notice>;
   if (!notice && (notificationsLoading || lookingUp)) return <LoadingSkeleton label={t('Loading notifications…', 'Nag-load sa mga pahibalo…')} lines={2} />;
   if (!notice && notificationsError) return (
     <>
@@ -1018,7 +1018,7 @@ function EditProfile() {
   if (!beneficiary) {
     return (
       <>
-        <Notice>{t('Sign in to edit your profile.', 'Pag-sign in para mausab ang imong profile.')}</Notice>
+        <Notice persist>{t('Sign in to edit your profile.', 'Pag-sign in para mausab ang imong profile.')}</Notice>
         <Button onPress={() => router.replace('/')}>{t('Go to sign in', 'Adto sa sign in')}</Button>
       </>
     );
@@ -1298,7 +1298,7 @@ function EnrollmentDocuments() {
   const { beneficiary, t } = useDemo();
   if (!beneficiary) return (
     <>
-      <Notice>{t('Sign in to view your documents.', 'Pag-sign in para makita ang imong mga dokumento.')}</Notice>
+      <Notice persist>{t('Sign in to view your documents.', 'Pag-sign in para makita ang imong mga dokumento.')}</Notice>
       <Button onPress={() => router.replace('/')}>{t('Go to sign in', 'Adto sa sign in')}</Button>
     </>
   );
@@ -1446,7 +1446,7 @@ function DocumentUploads() {
         {busy ? t('Uploading document…', 'Gi-upload ang dokumento…') : t('Upload document', 'I-upload ang dokumento')}
       </Button>
       <Txt variant="heading">{t('Uploaded documents', 'Mga na-upload nga dokumento')}</Txt>
-      {(documentsLoading || (documents === null && !documentsError)) && <Notice>{t('Loading your documents…', 'Nag-load sa imong mga dokumento…')}</Notice>}
+      {(documentsLoading || (documents === null && !documentsError)) && <Notice persist>{t('Loading your documents…', 'Nag-load sa imong mga dokumento…')}</Notice>}
       {documentsError && <Notice tone="error">{t('Your document list could not be loaded. Try refreshing it.', 'Wala ma-load ang listahan sa dokumento. Sulayi ang refresh.')}</Notice>}
       {!documentsLoading && !documentsError && documents?.length === 0 && <Notice>{t('No documents uploaded yet.', 'Wala pay na-upload nga dokumento.')}</Notice>}
       {(documents ?? []).map((document) => (
@@ -1461,7 +1461,7 @@ function DocumentUploads() {
                   : document.status === 'superseded' ? t('Replaced by a corrected document', 'Napulihan sa gitul-id nga dokumento') : formatStatus(document.status)}
           </Badge>
           {document.reviewedAt && <Txt variant="small">{t('Reviewed: ', 'Gi-review: ')}{formatDateTime(document.reviewedAt)}</Txt>}
-          {document.reviewNotes && <Notice tone={document.status === 'rejected' ? 'error' : 'info'}>{t('Staff feedback: ', 'Tubag sa staff: ')}{document.reviewNotes}</Notice>}
+          {document.reviewNotes && <Notice persist tone={document.status === 'rejected' ? 'error' : 'info'}>{t('Staff feedback: ', 'Tubag sa staff: ')}{document.reviewNotes}</Notice>}
           <Button variant="outline" disabled={busy} onPress={() => setViewing(document)}>{t('View saved document', 'Tan-awa ang natipig nga dokumento')}</Button>
           {document.canReplace && <Button variant="outline" disabled={busy} onPress={() => {
             setReplacing(document); setDocType(document.docType); setDocumentName(document.documentName ?? ''); setFile(null); setUploaded(null); setErrorCode('');

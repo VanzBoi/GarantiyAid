@@ -505,7 +505,7 @@ function AccountAddress() {
           <Button variant="outline" onPress={() => setAreaAttempt((attempt) => attempt + 1)}>{t('Try again', 'Sulayi pag-usab')}</Button>
         </>
       ) : barangays === null ? (
-        <Notice>{t('Loading barangays…', 'Gikuha ang mga barangay…')}</Notice>
+        <Notice persist>{t('Loading barangays…', 'Gikuha ang mga barangay…')}</Notice>
       ) : barangays.length === 0 ? (
         <Notice>{t('No barangays are available yet.', 'Walay barangay nga magamit karon.')}</Notice>
       ) : null}

@@ -89,7 +89,7 @@ export function WalletActionScreen() {
   if (!accessToken) {
     return (
       <Page title={titles[action] ?? 'GarantiyAid'}>
-        <Notice>{t('Sign in to use your wallet.', 'Pag-sign in aron magamit ang wallet.')}</Notice>
+        <Notice persist>{t('Sign in to use your wallet.', 'Pag-sign in aron magamit ang wallet.')}</Notice>
         <Button onPress={() => router.replace('/flow/login')}>{t('Sign in', 'Pag-sign in')}</Button>
       </Page>
     );
@@ -112,7 +112,7 @@ export function WalletActionScreen() {
   if (action === 'qr') return <WalletQr title={titles.qr} />;
   return (
     <Page title="GarantiyAid">
-      <Notice>{t('This wallet action is unavailable.', 'Dili magamit kini nga aksyon sa wallet.')}</Notice>
+      <Notice persist>{t('This wallet action is unavailable.', 'Dili magamit kini nga aksyon sa wallet.')}</Notice>
     </Page>
   );
 }
@@ -400,7 +400,7 @@ function WalletQr({ title }: { title: string }) {
   if (!walletNumber) {
     return (
       <Page title={title}>
-        <Notice>{t('The connected server does not provide wallet numbers yet.', 'Wala pay wallet number ang konektado nga server.')}</Notice>
+        <Notice persist>{t('The connected server does not provide wallet numbers yet.', 'Wala pay wallet number ang konektado nga server.')}</Notice>
       </Page>
     );
   }

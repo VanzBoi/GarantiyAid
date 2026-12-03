@@ -75,7 +75,7 @@ export function PhoneAlerts() {
       unconfigured: t('This copy of the app is not set up for phone alerts yet. Ask the GarantiyAid team for an updated app. Notifications still work.',
         'Kining kopya sa app wala pa ma-set up alang sa mga alerto. Pangayo og bag-ong app sa GarantiyAid team. Molihok gihapon ang Mga pahibalo.'),
     };
-    return <Card>{heading}<Notice>{reasons[availability]}</Notice></Card>;
+    return <Card>{heading}<Notice persist>{reasons[availability]}</Notice></Card>;
   }
 
   const on = device?.status === 'on';

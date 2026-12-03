@@ -102,7 +102,7 @@ export function IdentityScreen() {
   }, [refreshAll]));
 
   if (!IS_SHARED_BACKEND || !accessToken || !beneficiary) {
-    return <Page title={title}><Notice>{t('Identity checks are done by your barangay office.', 'Ang barangay office ang mosusi sa imong identity.')}</Notice></Page>;
+    return <Page title={title}><Notice persist>{t('Identity checks are done by your barangay office.', 'Ang barangay office ang mosusi sa imong identity.')}</Notice></Page>;
   }
   if (!linked) {
     const registrationStep = registrationGuide(account, t);

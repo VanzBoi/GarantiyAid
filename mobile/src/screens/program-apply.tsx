@@ -155,7 +155,7 @@ export function ProgramApplyScreen({ asTab = false }: { asTab?: boolean } = {}) 
 
   const title = asTab ? t('Programs', 'Mga programa') : t('Choose a program', 'Pagpili og programa');
   const page = (children: React.ReactNode) => <Page title={title} tabs={asTab} back={asTab ? false : undefined}>{children}</Page>;
-  if (!accessToken || !beneficiary) return page(<Notice>{t('Log in first.', 'Log in una.')}</Notice>);
+  if (!accessToken || !beneficiary) return page(<Notice persist>{t('Log in first.', 'Log in una.')}</Notice>);
   if (loadError && !programs) {
     return page(<><Notice tone="error">{loadError}</Notice><Button variant="outline" onPress={() => void load()}>{t('Try again', 'Sulayi pag-usab')}</Button></>);
   }

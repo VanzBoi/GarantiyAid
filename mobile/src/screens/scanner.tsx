@@ -53,7 +53,7 @@ function ScanLine() {
 export function ScanQrScreen() {
   const { t } = useDemo();
   if (IS_SHARED_BACKEND && !BARCODE_SCANNER) {
-    return <Page title={t('Scan QR', 'I-scan ang QR')}><Notice>{t('Scanning wallet QR codes is not part of this app. Show your QR claim pass to staff instead.', 'Ang pag-scan sa wallet QR wala niini nga app. Ipakita hinuon ang imong QR claim pass sa staff.')}</Notice></Page>;
+    return <Page title={t('Scan QR', 'I-scan ang QR')}><Notice persist>{t('Scanning wallet QR codes is not part of this app. Show your QR claim pass to staff instead.', 'Ang pag-scan sa wallet QR wala niini nga app. Ipakita hinuon ang imong QR claim pass sa staff.')}</Notice></Page>;
   }
   return <WalletQrScanner />;
 }
@@ -66,7 +66,7 @@ function WalletQrScanner() {
   if (!accessToken) {
     return (
       <Page title={t('Scan QR code', 'I-scan ang QR code')}>
-        <Notice>{t('Sign in to use the scanner.', 'Pag-sign in aron magamit ang scanner.')}</Notice>
+        <Notice persist>{t('Sign in to use the scanner.', 'Pag-sign in aron magamit ang scanner.')}</Notice>
       </Page>
     );
   }
@@ -96,7 +96,7 @@ function WalletQrScanner() {
     );
   }
   if (!permission) {
-    return <Page title={t('Scan QR code', 'I-scan ang QR code')}><Notice>{t('Checking camera access…', 'Gisusi ang access sa camera…')}</Notice></Page>;
+    return <Page title={t('Scan QR code', 'I-scan ang QR code')}><Notice persist>{t('Checking camera access…', 'Gisusi ang access sa camera…')}</Notice></Page>;
   }
   if (!permission.granted) {
     return (

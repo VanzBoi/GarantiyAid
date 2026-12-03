@@ -17,7 +17,7 @@ function retryId() {
 export function SupportContent() {
   const { accessToken, t } = useDemo();
   if (!accessToken) return <>
-    <Notice>{t('Sign in to send a concern and view your saved staff replies.', 'Pag-sign in aron makapadala og kabalaka ug makita ang natipig nga tubag sa staff.')}</Notice>
+    <Notice persist>{t('Sign in to send a concern and view your saved staff replies.', 'Pag-sign in aron makapadala og kabalaka ug makita ang natipig nga tubag sa staff.')}</Notice>
     <Button onPress={() => router.replace('/flow/login')}>{t('Sign in', 'Pag-sign in')}</Button>
   </>;
   return <SupportWorkspace key={accessToken} />;
@@ -98,7 +98,7 @@ function SupportWorkspace() {
     {!!error && <Notice tone="error">{error}</Notice>}
     {selectedId ? <>
       <Button variant="outline" disabled={sending} onPress={() => { ++threadRead.current; setLoadingThread(false); setSelectedId(null); setThread(null); setDraft(''); attempt.current = null; void loadList(); }}>{t('Back to requests', 'Balik sa mga request')}</Button>
-      {loadingThread && <Notice>{t('Loading conversation…', 'Gikuha ang panag-istorya…')}</Notice>}
+      {loadingThread && <Notice persist>{t('Loading conversation…', 'Gikuha ang panag-istorya…')}</Notice>}
       {thread && <>
         <Card style={{ gap: 8 }}>
           <Badge tone={thread.request.status === 'resolved' ? 'success' : thread.request.status === 'ended' ? 'neutral' : 'warning'}>{status(thread.request.status)}</Badge>

@@ -5,6 +5,7 @@ import {
   Animated,
   Easing,
   KeyboardAvoidingView,
+  LayoutAnimation,
   Modal,
   Platform,
   Pressable,
@@ -21,7 +22,8 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useNavigation } from 'expo-router';
+import { NOTICE_MS, noticeExpired, noticeForget, noticeStart, noticeText } from './notice-timer';
 import {
   ArrowLeft,
   Bell,
@@ -727,17 +729,74 @@ export function TimedNotice({ when, tone = 'info', ms = 5000, onHidden, children
     const timer = setTimeout(() => { setVisible(false); hidden.current?.(); }, ms);
     return () => clearTimeout(timer);
   }, [when, ms]);
-  return visible ? <Notice tone={tone}>{children}</Notice> : null;
+  return visible ? <Notice tone={tone} persist>{children}</Notice> : null;
 }
 
+const noFocusEffect = (_effect: () => void | (() => void)) => {};
+const noNavigation = () => undefined;
+type NoticeTone = 'info' | 'warning' | 'success' | 'error';
+
+/**
+ * An informational notice (tone info) shows for 5 seconds each time its screen is opened, then fades out and
+ * its space closes. Warnings, errors and success messages stay, as do notices marked `persist`: loading
+ * states, a page that has nothing else to show, and content such as staff feedback.
+ */
 export function Notice({
   children,
   tone = 'info',
-  icon: Icon,
+  icon,
+  persist = false,
 }: {
   children: React.ReactNode;
-  tone?: 'info' | 'warning' | 'success' | 'error';
+  tone?: NoticeTone;
   icon?: LucideIcon;
+  persist?: boolean;
+}) {
+  return tone === 'info' && !persist
+    ? <FadingNotice icon={icon}>{children}</FadingNotice>
+    : <NoticeBox tone={tone} icon={icon}>{children}</NoticeBox>;
+}
+
+// Only info notices use the screen's focus, so an error shown outside any screen (the root error view) still renders.
+function FadingNotice({ children, icon }: { children: React.ReactNode; icon?: LucideIcon }) {
+  const key = noticeText(children);
+  const [shown, setShown] = useState(() => !noticeExpired(key, Date.now()));
+  const opacity = useRef<Animated.Value | null>(null);
+  if (!opacity.current && Animated?.Value) opacity.current = new Animated.Value(1);
+  // Test doubles of expo-router may leave these out.
+  const navigation = ((useNavigation as (() => unknown) | undefined) ?? noNavigation)() as { isFocused?: () => boolean } | undefined;
+  ((useFocusEffect as typeof noFocusEffect | undefined) ?? noFocusEffect)(useCallback(() => {
+    // Leaving the screen (not a refresh while it stays open) shows the notice again on the next visit.
+    const leave = () => { if (!navigation?.isFocused?.()) noticeForget(key); };
+    const remaining = noticeStart(key, Date.now(), NOTICE_MS);
+    if (remaining <= 0) { setShown(false); return leave; }
+    opacity.current?.setValue(1);
+    setShown(true);
+    let fading: Animated.CompositeAnimation | undefined;
+    const timer = setTimeout(() => {
+      const hide = () => {
+        LayoutAnimation?.configureNext?.(LayoutAnimation.Presets.easeInEaseOut);
+        setShown(false);
+      };
+      if (!opacity.current) { hide(); return; }
+      fading = Animated.timing(opacity.current, { toValue: 0, duration: 300, easing: Easing.out(Easing.quad), useNativeDriver: true });
+      fading.start(({ finished }) => { if (finished) hide(); });
+    }, remaining);
+    return () => {
+      clearTimeout(timer);
+      fading?.stop();
+      leave();
+    };
+  }, [key, navigation]));
+  if (!shown) return null;
+  return <NoticeBox tone="info" icon={icon} opacity={opacity.current}>{children}</NoticeBox>;
+}
+
+function NoticeBox({ children, tone, icon: Icon, opacity }: {
+  children: React.ReactNode;
+  tone: NoticeTone;
+  icon?: LucideIcon;
+  opacity?: Animated.Value | null;
 }) {
   const palette = {
     info: [c.primarySoft, c.primary, Info],
@@ -746,16 +805,17 @@ export function Notice({
     error: [c.errorSoft, c.error, CircleAlert],
   }[tone] as [string, string, LucideIcon];
   const Glyph = Icon ?? palette[2];
+  const Box = (opacity ? Animated.View : View) as typeof View;
   return (
-    <View
+    <Box
       accessibilityRole={tone === 'error' ? 'alert' : undefined}
-      style={[styles.notice, { backgroundColor: palette[0] }]}
+      style={[styles.notice, { backgroundColor: palette[0] }, opacity ? { opacity } as never : null]}
     >
       <Glyph size={18} color={palette[1]} style={{ marginTop: 1 }} />
       <Txt variant="small" style={{ flex: 1, color: palette[1], lineHeight: 19 }}>
         {children}
       </Txt>
-    </View>
+    </Box>
   );
 }
 export function Badge({

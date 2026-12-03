@@ -329,7 +329,7 @@ export function RegistrationRequestScreen() {
   }, [draft, draftKey]);
 
   const title = recovering ? t('Account recovery', 'Pagbawi sa account') : t('Registration request', 'Request sa pagparehistro');
-  if (!IS_SHARED_BACKEND || !accessToken || !beneficiary) return <Page title={title}><Notice>{t('Log in first.', 'Log in una.')}</Notice></Page>;
+  if (!IS_SHARED_BACKEND || !accessToken || !beneficiary) return <Page title={title}><Notice persist>{t('Log in first.', 'Log in una.')}</Notice></Page>;
   const accountGuide = registrationGuide(account, t);
   if (isLinked(beneficiary) || intake?.status === 'COMPLETED') {
     return <Page title={title}>{accountGuide && account.kind === 'linked' ? <StatusCard guide={accountGuide} t={t} label={t('REGISTRATION STATUS', 'KAHIMTANG SA REHISTRO')} />
@@ -603,10 +603,10 @@ export function BurialRequestScreen() {
   }, [draft]);
 
   const title = t('Burial assistance request', 'Request sa burial assistance');
-  if (!IS_SHARED_BACKEND || !accessToken) return <Page title={title}><Notice>{t('Log in first.', 'Log in una.')}</Notice></Page>;
+  if (!IS_SHARED_BACKEND || !accessToken) return <Page title={title}><Notice persist>{t('Log in first.', 'Log in una.')}</Notice></Page>;
   if (!ready || !draft) return <Page title={title}><LoadingSkeleton label={t('Loading…', 'Gi-load…')} lines={4} /></Page>;
   if (intake && intake.status !== 'CORRECTION') {
-    return <Page title={title}><Notice>{intakeStatus(intake.status, t).label}</Notice><Button onPress={() => router.replace('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button></Page>;
+    return <Page title={title}><Notice persist>{intakeStatus(intake.status, t).label}</Notice><Button onPress={() => router.replace('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button></Page>;
   }
   const targets = new Set(intake?.correction?.targets ?? []);
   const set = (value: Partial<BurialDraft>) => { setDraft((previous) => previous && { ...previous, ...value }); setMissing({}); };
@@ -729,7 +729,7 @@ export function RequestsScreen() {
   usePullRefresh(() => Promise.all([load(), refreshAccountStatus()]));
 
   const title = t('My requests', 'Akong mga request');
-  if (!IS_SHARED_BACKEND || !accessToken) return <Page title={title}><Notice>{t('Requests are handled by your barangay office.', 'Ang barangay office ang modumala sa mga request.')}</Notice></Page>;
+  if (!IS_SHARED_BACKEND || !accessToken) return <Page title={title}><Notice persist>{t('Requests are handled by your barangay office.', 'Ang barangay office ang modumala sa mga request.')}</Notice></Page>;
   const registration = intakes?.find((item) => item.kind === 'REGISTRATION');
   const chosen = registration && !isRegistrationRecovery(registration) ? intakeProgram(registration) : null;
   const recoveryWithoutIntake = !registration && beneficiary?.linkStatus === 'REJECTED' && isOfficeRecoveryNote(beneficiary.linkNote);

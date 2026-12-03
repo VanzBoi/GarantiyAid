@@ -37,7 +37,7 @@ function ChecklistOptions({ disabled, onChoose }: { disabled: boolean; onChoose:
   const selected = data?.programs.find(program => program.id === selectedId);
   return <>
     <Notice>{t('Choose the program your facilitator named. Its checklist shows the requested documents. Staff still decide eligibility and enrollment.', 'Pilia ang programa nga ginganlan sa facilitator. Makita sa checklist ang mga gipangayong dokumento. Ang staff gihapon ang motino sa eligibility ug enrollment.')}</Notice>
-    {loading && <Notice>{t('Loading program checklists…', 'Gikuha ang mga checklist…')}</Notice>}
+    {loading && <Notice persist>{t('Loading program checklists…', 'Gikuha ang mga checklist…')}</Notice>}
     {error && <Notice tone="error">{t('Program checklists could not be loaded. Refresh to try again.', 'Wala makuha ang mga checklist. I-refresh aron sulayan pag-usab.')}</Notice>}
     <Button variant="outline" loading={loading} disabled={disabled} onPress={() => void load(data?.pagination.page ?? 1)}>{t('Refresh checklists', 'I-refresh ang mga checklist')}</Button>
     {!loading && !error && data?.programs.length === 0 && <Notice>{t('No program checklists are available. Ask your facilitator for the exact document category and requested name.', 'Walay magamit nga checklist. Pangutan-a ang facilitator sa eksaktong klase ug ngalan sa gipangayong dokumento.')}</Notice>}

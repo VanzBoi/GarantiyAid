@@ -107,7 +107,7 @@ export function ChangePasswordScreen() {
   if (!accessToken) {
     return (
       <Page title={t('Change password', 'Usba ang password')}>
-        <Notice>{t('Sign in to manage your password.', 'Pag-sign in aron madumala ang password.')}</Notice>
+        <Notice persist>{t('Sign in to manage your password.', 'Pag-sign in aron madumala ang password.')}</Notice>
         <Button onPress={() => router.replace('/flow/login')}>{t('Sign in', 'Pag-sign in')}</Button>
       </Page>
     );
@@ -291,7 +291,7 @@ export function EmailScreen() {
   if (!accessToken) {
     return (
       <Page title={t('Email address', 'Email address')}>
-        <Notice>{t('Sign in to add an email address.', 'Pag-sign in aron makadugang og email.')}</Notice>
+        <Notice persist>{t('Sign in to add an email address.', 'Pag-sign in aron makadugang og email.')}</Notice>
       </Page>
     );
   }

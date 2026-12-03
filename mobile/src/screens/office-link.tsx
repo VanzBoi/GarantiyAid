@@ -66,7 +66,7 @@ export function OfficeLinkScreen() {
   usePullRefresh(load);
 
   if (!accessToken || !beneficiary) {
-    return <Page title={title}><Notice>{t('Log in first.', 'Log in una.')}</Notice></Page>;
+    return <Page title={title}><Notice persist>{t('Log in first.', 'Log in una.')}</Notice></Page>;
   }
 
   const send = async () => {
@@ -104,7 +104,7 @@ export function OfficeLinkScreen() {
 
   return (
     <Page title={title}>
-      {loading ? <Notice>{t('Checking with the barangay office…', 'Gisusi sa barangay office…')}</Notice>
+      {loading ? <Notice persist>{t('Checking with the barangay office…', 'Gisusi sa barangay office…')}</Notice>
         : !link ? (
           <>
             {error ? <Notice tone="error">{error}</Notice> : null}

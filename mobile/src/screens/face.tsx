@@ -76,10 +76,10 @@ export function FaceScreen() {
 
   const title = verify ? t('Verify identity', 'I-verify ang pagkatawo') : t('Capture face', 'Kuhaa ang nawong');
   if (!accessToken) {
-    return <Page title={title}><Notice>{t('Sign in to use face verification.', 'Pag-sign in aron magamit ang face verification.')}</Notice></Page>;
+    return <Page title={title}><Notice persist>{t('Sign in to use face verification.', 'Pag-sign in aron magamit ang face verification.')}</Notice></Page>;
   }
   if (biometricsLoading && !biometrics) {
-    return <Page title={title}><Notice>{t('Loading saved status…', 'Gikuha ang natipig nga kahimtang…')}</Notice></Page>;
+    return <Page title={title}><Notice persist>{t('Loading saved status…', 'Gikuha ang natipig nga kahimtang…')}</Notice></Page>;
   }
   if (!biometrics?.selfCapture) {
     return (
