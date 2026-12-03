@@ -199,8 +199,8 @@ export function identityGuide(identityStatus: string | null | undefined, t: Tran
   switch (identityStatus) {
     case 'APPROVED': return {
       status: t('Identity verified', 'Verified na ang identity'), tone: 'success', actor: you(t), yourTurn: true,
-      next: t('Your face matched your photo ID and the office confirmed it. You do not need to send another selfie.',
-        'Nagtugma ang imong nawong sa imong photo ID ug gikumpirma kini sa opisina. Dili na nimo kinahanglan mopadala og laing selfie.'),
+      next: t('The office confirmed your identity with your photo ID when it linked your account. You do not need to send another selfie.',
+        'Gikumpirma sa opisina ang imong identity gamit ang imong photo ID sa pag-link sa imong account. Dili na nimo kinahanglan mopadala og laing selfie.'),
     };
     case 'MATCHED': return {
       status: t('ID and selfie sent · Waiting for Admin approval', 'Napadala ang ID ug selfie · Naghulat sa pag-aprobar sa Admin'), tone: 'info', actor: admin(t), yourTurn: false,

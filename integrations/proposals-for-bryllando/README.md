@@ -484,3 +484,48 @@ Revert the commit.
 **Mobile side (in the app):** the verified status now reads "Identity verified · Your face matched your photo ID and the office confirmed it. You do not need to send another selfie." The app already skips the selfie screen when `identityStatus` is `APPROVED`.
 
 **Accounts linked before this patch** stay `REQUIRED`. Approving them too would need a one-time script for links whose registration face check was `MATCHED`. That is not included.
+
+---
+
+## 13. In-person links are verified too, and older links catch up
+
+**Status:** proposed 2026-12-03. Patch: `identity-at-link-in-person.patch` (backend only, applies on `cb4ba67`). No migration, no API change and no web change.
+
+**Problem:**
+- Proposal 12 (deployed in `8fe24ae`) approves the identity when staff link on a `MATCHED` face check.
+- A System Administrator's in-person link (`verificationMethod: "IN_PERSON"`) is different. The route sets `identityStatus = REQUIRED` on purpose, so the app asks the beneficiary for the photo ID and a live selfie again.
+  - The Admin has already checked the original photo ID with the person at the office.
+  - If the face service then fails ("The selfie did not match a live face and the ID portrait"), the beneficiary is stuck. The Admin can only approve from `MATCHED`.
+- Accounts linked before `8fe24ae` also stayed `REQUIRED` or `CORRECTION`.
+
+**What the patch does:**
+1. **In-person link approves the identity.**
+   - `approveIdentityAtLink` takes `inPerson`. An in-person `REGISTER_AND_LINK` approves the identity with the registration's photo ID, the same way a face-matched link does.
+   - The photo ID document becomes `ACCEPTED`, reviewed by the linking Admin, with the note "original ID checked in person by a System Administrator".
+   - The `MOBILE_ACCOUNT_LINKED` audit row gets `identityAutoApproved: true` and `identityCheck: "IN_PERSON"`.
+   - The beneficiary gets the existing `IDENTITY_APPROVED` notice.
+   - The explicit `identityStatus: "REQUIRED"` on in-person links is removed.
+   - Only portrait IDs qualify (`VALID_ID`, `PWD_ID`, `SENIOR_CITIZEN_ID`), as before.
+2. **One-time catch-up script:** `scripts/approve-linked-identities.js`.
+   - **Which accounts:** `LINKED` accounts on `ACTIVE` records whose identity is not `APPROVED`, but whose link rested on a `MATCHED` registration face check or on an in-person Admin review (`MOBILE_ACCOUNT_LINKED.details.verificationMethod = "IN_PERSON"`).
+   - **What it does:** approves each one with its registration photo ID. Each approval adds a revision, an audit row `MOBILE_IDENTITY_APPROVED_FROM_LINK` (`actorType: SYSTEM`) and an `IDENTITY_APPROVED` notice.
+   - **What it skips:** accounts with no registration evidence or no link record. It lists each with a reason.
+   - **Dry run by default.** It writes nothing until `--apply`. It prints account IDs and counts only, never names or numbers.
+
+**How to run the catch-up on Railway (once, after deploying):**
+```
+node scripts/approve-linked-identities.js            # dry run: review the list
+node scripts/approve-linked-identities.js --apply    # approve the listed accounts
+```
+A second `--apply` finds nothing more to do.
+
+**What stays the same:**
+- A face profile for pickups still needs its own biometric consent. Facilitators can still send the face-setup reminder.
+- An account linked without a matched face check or an in-person review still goes through the ID-and-selfie review.
+
+**Tests:** `mobileIntake.integration.test.js` passes 8/8 on the local test database. It now checks:
+- the in-person link approves the identity, accepts the ID, writes the audit fields, and sends the notice, and the app profile shows `isVerified: true`;
+- the dry run lists an older in-person account without changing it, and the account then still goes through the post-link review;
+- `--apply` approves a face-matched account that was in `CORRECTION`, exactly once.
+
+**Mobile side:** the verified status now reads "Identity verified · The office confirmed your identity with your photo ID when it linked your account. You do not need to send another selfie."
