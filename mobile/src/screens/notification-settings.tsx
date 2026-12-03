@@ -58,13 +58,16 @@ export function SavedNotificationSettings() {
   };
   return <>
     <Txt variant="title">{t('Your in-app updates', 'Imong mga update sa app')}</Txt>
-    <Txt>{t('Choose which automatic updates appear in Notifications and, if you turn them on, as phone alerts. Your saved messages remain available.', 'Pilia kung unsang awtomatikong update ang makita sa Mga pahibalo ug, kon imong i-on, isip alerto sa cellphone. Magpabilin ang imong natipig nga mga mensahe.')}</Txt>
+    {error !== 'unavailable' && <Txt>{t('Choose which automatic updates appear in Notifications and, if you turn them on, as phone alerts. Your saved messages remain available.', 'Pilia kung unsang awtomatikong update ang makita sa Mga pahibalo ug, kon imong i-on, isip alerto sa cellphone. Magpabilin ang imong natipig nga mga mensahe.')}</Txt>}
     {loading && <View accessibilityRole="alert" accessibilityLiveRegion="polite"><Notice persist>{t('Loading your settings…', 'Gikuha ang imong mga setting…')}</Notice></View>}
-    {!!error && <View accessibilityRole="alert" accessibilityLiveRegion="polite"><Notice tone="error">{error === 'unavailable'
+    {/* A server without saved preferences: every update type shows; phone alerts below still work. */}
+    {error === 'unavailable' && <Notice persist>{t('All updates show in Notifications. Choosing update types is not offered by your barangay office system yet.',
+      'Makita sa Mga pahibalo ang tanang update. Ang pagpili sa matang sa update wala pa sa sistema sa imong barangay office.')}</Notice>}
+    {!!error && error !== 'unavailable' && <View accessibilityRole="alert" accessibilityLiveRegion="polite"><Notice tone="error">{error === 'unavailable'
       ? t('These settings are not available on this server yet. Try again after staff update the service.', 'Wala pa magamit kining mga setting niining server. Sulayi pag-usab human ma-update sa staff ang serbisyo.')
       : draft ? t('Your changes could not be confirmed. They are kept below; try saving again.', 'Wala makumpirma ang imong mga kausaban. Gipabilin kini sa ubos; sulayi og tipig pag-usab.')
         : t('Your settings could not be loaded. Check your connection and try again.', 'Wala makuha ang imong mga setting. Susihon ang koneksyon ug sulayi pag-usab.')}</Notice></View>}
-    {!draft && !loading && <Button onPress={() => void load()}>{t('Try again', 'Sulayi pag-usab')}</Button>}
+    {!draft && !loading && error !== 'unavailable' && <Button onPress={() => void load()}>{t('Try again', 'Sulayi pag-usab')}</Button>}
     {draft && <>
       <Card>{fields.map(({ key, label }) => <Pressable key={key} accessibilityRole="switch" accessibilityLabel={label}
         aria-checked={draft[key]} aria-disabled={saving || loading}

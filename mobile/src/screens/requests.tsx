@@ -10,11 +10,14 @@ import {
   Badge, Button, Card, Chip, ConfirmationModal, EmptyState, Field, LoadingSkeleton, Notice, Page, ScreenIntro, SectionHeader, StepProgress, TextLink, Txt, flow, usePullRefresh,
 } from '../components';
 import { BirthDatePicker } from '../birth-date-picker';
+import { BarangayPicker } from '../barangay-picker';
 import {
-  ApiRequestError, IS_SHARED_BACKEND, MAX_DOCUMENT_BYTES, downloadBurialLetter, getBurialReferrals, getCurrentBeneficiary, getIntakes, getOpenPrograms,
+  ApiRequestError, IS_SHARED_BACKEND, MAX_DOCUMENT_BYTES, downloadBurialLetter, getBarangays, getBurialReferrals, getCurrentBeneficiary, getIntakes, getOpenPrograms,
+  hasServerFeature, type Barangay,
   intakeProgram, isLinked, newRequestId, offersRegistrationFaceSetup, submitIntake, type BurialReferral, type Intake, type IntakeDocument, type OpenProgram, type ProgramRequirement,
 } from '../api';
 import { burialReferralStep } from '../burial-referral';
+import { documentsNeeded, openProfileChange, PROFILE_FIELDS, profileChangeGroup, profileChangeOf, profileChangeProblems, profileChanges, profileValues, type ProfileChanges, type ProfileValues } from '../profile-change';
 import { burialGroup, burialPrefill, canRequestBurialAgain, programGroup, REQUEST_GROUPS, requestDate, type BurialPrefill, type RequestGroup } from '../my-requests';
 import { prepareDocumentFile } from '../document-file';
 import { enrollmentStatus } from './program-apply';
@@ -34,6 +37,12 @@ import { friendlyError } from '../errors';
 /** Waiting for review / Correction requested / Approved, with the badge tone; a registration reads as its link status. */
 export function intakeStatus(status: Intake['status'], t: Translate, kind: Intake['kind'] = 'BURIAL') {
   const registration = kind === 'REGISTRATION';
+  if (kind === 'PROFILE_CHANGE') {
+    if (status === 'COMPLETED') return { label: t('Approved · record updated', 'Naaprobahan · na-update ang rekord'), tone: 'success' as const };
+    if (status === 'REJECTED') return { label: t('Not approved', 'Wala naaprobahi'), tone: 'neutral' as const };
+    if (status === 'CORRECTION') return { label: t('Correction requested', 'Gipangayo ang pagtul-id'), tone: 'error' as const };
+    return { label: t('Waiting for staff review', 'Naghulat sa pagsusi sa staff'), tone: 'warning' as const };
+  }
   if (status === 'CORRECTION') return { label: t('Correction requested', 'Gipangayo ang pagtul-id'), tone: 'error' as const };
   // A completed burial request was accepted and filed as a referral; only the receiving office's answer approves it.
   if (status === 'COMPLETED') return registration ? { label: t('Account linked', 'Na-link na ang account'), tone: 'success' as const }
@@ -694,6 +703,173 @@ export function BurialRequestScreen() {
   );
 }
 
+// ───────────── Profile change request (servers with profile_change_requests) ─────────────
+
+type ProfileChangeDraft = { intakeId: string; values: ProfileValues; reason: string; documents: DocItem[] };
+const profileDraftKey = (intakeId: string) => `profile-change:${intakeId}`;
+const profileSuggestions = [{ documentType: 'VALID_ID' }, { documentType: 'BIRTH_CERTIFICATE' }, { documentType: 'BARANGAY_CERTIFICATE' }, { documentType: 'PROOF_OF_RESIDENCY' }];
+
+/** Barangay names for showing a barangay change; loaded once when needed. */
+function useBarangayNames(needed: boolean) {
+  const [areas, setAreas] = useState<Barangay[]>([]);
+  useEffect(() => {
+    if (!needed) return;
+    let active = true;
+    getBarangays().then((items) => { if (active) setAreas(items); }).catch(() => {});
+    return () => { active = false; };
+  }, [needed]);
+  return areas;
+}
+
+/** "Field: old → new" lines for a change request. */
+export function ProfileChangeLines({ changes, current, areas, t }: { changes: ProfileChanges; current: ProfileChanges; areas: Barangay[]; t: Translate }) {
+  const show = (field: string, value: string | undefined) => {
+    if (!value) return '—';
+    if (field === 'barangayId') return areas.find((area) => area.id === value)?.barangayName ?? t('Another barangay', 'Laing barangay');
+    if (field === 'birthDate') return requestDate(value);
+    return value;
+  };
+  return <View style={{ gap: 6 }}>
+    {PROFILE_FIELDS.filter((field) => field in changes).map((field) => (
+      <View key={field} style={{ gap: 2 }}>
+        <Txt variant="caption">{t(...fieldLabels[field])}</Txt>
+        <Txt variant="small">{show(field, current[field])} → <Txt variant="small" style={{ fontWeight: '700' }}>{show(field, changes[field])}</Txt></Txt>
+      </View>
+    ))}
+  </View>;
+}
+
+/**
+ * A linked beneficiary asks staff to change their official record. The form starts from the official values (or the
+ * returned request's values), sends only the changed fields with a reason and the documents each change needs, and
+ * nothing changes until staff approve it. One open request at a time; the office may also set a waiting time.
+ */
+export function ProfileChangeScreen() {
+  const { accessToken, beneficiary, registration, t } = useDemo();
+  const [draft, setDraft] = useState<ProfileChangeDraft | null>(null);
+  const [open, setOpen] = useState<Intake | null>(null);
+  const [areas, setAreas] = useState<Barangay[]>([]);
+  const [problems, setProblems] = useState<ReturnType<typeof profileChangeProblems>>([]);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [error, setError] = useState('');
+  const [ready, setReady] = useState(false);
+  const current = profileValues(beneficiary ?? {});
+
+  useEffect(() => {
+    if (!accessToken || !beneficiary) return;
+    let active = true;
+    void (async () => {
+      const [intakes, list] = await Promise.all([getIntakes(accessToken).catch(() => null), getBarangays().catch(() => [] as Barangay[])]);
+      const existing = openProfileChange(intakes);
+      const intakeId = existing?.intakeId ?? newRequestId();
+      const saved = await loadDraft<ProfileChangeDraft>(profileDraftKey(intakeId));
+      const requested = existing ? profileChangeOf(existing) : null;
+      const next: ProfileChangeDraft = saved ?? {
+        intakeId, values: { ...current, ...(requested?.changes ?? {}) }, reason: requested?.reason ?? '',
+        documents: existing ? await restoreFiles(existing) : [],
+      };
+      if (active) { setOpen(existing); setAreas(list); setDraft(next); setReady(true); }
+    })();
+    return () => { active = false; };
+  }, [accessToken, beneficiary?.id]);
+  useEffect(() => {
+    if (!draft) return;
+    const timer = setTimeout(() => { void saveDraft(profileDraftKey(draft.intakeId), draft); }, 300);
+    return () => clearTimeout(timer);
+  }, [draft]);
+
+  const title = t('Request a change to your record', 'Pangayo og kausaban sa imong rekord');
+  if (!IS_SHARED_BACKEND || !accessToken || !beneficiary) return <Page title={title}><Notice persist>{t('Log in first.', 'Log in una.')}</Notice></Page>;
+  if (!hasServerFeature('profile_change_requests')) {
+    return <Page title={title}><Notice persist>{t('Your barangay office corrects your official record. Contact them or use Talk to staff.', 'Ang barangay office ang motul-id sa imong opisyal nga rekord. Kontaka sila o gamita ang Pakigsulti sa staff.')}</Notice></Page>;
+  }
+  if (!ready || !draft) return <Page title={title}><LoadingSkeleton label={t('Loading…', 'Gi-load…')} lines={4} /></Page>;
+  if (open?.status === 'SUBMITTED') {
+    return <Page title={title}>
+      <ScreenIntro icon={Send} tone="amber" title={t('Waiting for staff review', 'Naghulat sa pagsusi sa staff')}
+        subtitle={t('Your record changes only if staff approve this request. You get a notice when they decide.', 'Mausab ra ang imong rekord kung aprobahan sa staff kini nga request. Makadawat ka og pahibalo inig desisyon nila.')} />
+      <Card><ProfileChangeLines changes={profileChangeOf(open).changes} current={profileChangeOf(open).current} areas={areas} t={t} /></Card>
+      <Button variant="outline" onPress={() => router.replace('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button>
+    </Page>;
+  }
+
+  const changes = profileChanges(current, draft.values);
+  const needed = documentsNeeded(changes);
+  const set = (value: Partial<ProfileChangeDraft>) => { setDraft((previous) => previous && { ...previous, ...value }); setProblems([]); };
+  const setValue = (field: keyof ProfileValues, value: string) => set({ values: { ...draft.values, [field]: value } });
+  const has = (problem: ReturnType<typeof profileChangeProblems>[number]) => problems.includes(problem);
+  const targets = new Set(open?.correction?.targets ?? []);
+  const unreplaced = draft.documents.filter((item) => item.flagged && !item.replaced);
+
+  const submit = async () => {
+    const found = profileChangeProblems(changes, draft.reason, draft.documents.map((item) => item.documentType));
+    setProblems(found);
+    if (found.length || unreplaced.length) return;
+    setError(''); setProgress(0);
+    try {
+      await submitIntake(accessToken, {
+        kind: 'PROFILE_CHANGE', intakeId: draft.intakeId, ...(open?.status === 'CORRECTION' ? { revision: open.revision } : {}),
+        details: { changes: changes as Record<string, string>, reason: draft.reason.trim() },
+        documents: draft.documents.map((item) => ({ documentType: item.documentType, documentName: item.documentType === 'OTHER' ? item.documentName : null, file: { uri: item.uri, name: item.name, type: item.mimeType } })),
+      }, setProgress);
+      await clearDraft(profileDraftKey(draft.intakeId));
+      router.replace('/requests');
+    } catch (cause) {
+      setProgress(null);
+      if (cause instanceof ApiRequestError && cause.code === 'PROFILE_CHANGE_COOLDOWN') {
+        const next = typeof cause.details?.nextAllowedAt === 'string' ? requestDate(cause.details.nextAllowedAt) : '';
+        setError(next ? t(`You can request another change on ${next}.`, `Makapangayo ka og laing kausaban sa ${next}.`)
+          : t('You changed your record recently. Try again later, or contact your barangay office.', 'Bag-o pa lang nausab ang imong rekord. Sulayi unya, o kontaka ang imong barangay office.'));
+      } else if (cause instanceof ApiRequestError && cause.code === 'PROFILE_CHANGE_PENDING') {
+        setError(t('You already have a request waiting for staff. Open My requests to see it.', 'Naa na kay request nga naghulat sa staff. Ablihi ang Akong mga request aron makita kini.'));
+      } else setError(errorText(cause, t));
+    }
+  };
+
+  return (
+    <Page title={title} footer={progress !== null ? <UploadProgress fraction={progress} t={t} />
+      : <Button icon={error ? RefreshCw : Send} onPress={() => void submit()}>{error ? t('Retry', 'Sulayi pag-usab') : open ? t('Resubmit request', 'Ipadala pag-usab ang request') : t('Send to staff for review', 'Ipadala sa staff para susihon')}</Button>}>
+      <ScreenIntro icon={UserRound} title={title}
+        subtitle={t('Staff check each change before your official record is updated. Change only what is wrong, and attach proof.', 'Susihon sa staff ang matag kausaban sa dili pa ma-update ang imong opisyal nga rekord. Usba lang ang sayop, ug i-attach ang pamatuod.')} />
+      {open?.status === 'CORRECTION' ? <Notice tone="warning">{t('Staff returned this request: ', 'Gibalik sa staff kini nga request: ')}{open.correction?.note ?? ''}</Notice> : null}
+      <Card style={{ gap: 12 }}>
+        <Field label={t('First name', 'Unang ngalan')} value={draft.values.firstName} onChangeText={(v) => setValue('firstName', v)} maxLength={100} autoCapitalize="words"
+          error={has('name') && !draft.values.firstName.trim() ? t('Enter your first name.', 'Isulod ang imong unang ngalan.') : fieldError(targets.has('firstName'), t)} />
+        <Field label={t('Middle name (optional)', 'Tunga nga ngalan (opsyonal)')} value={draft.values.middleName} onChangeText={(v) => setValue('middleName', v)} maxLength={100} autoCapitalize="words"
+          error={fieldError(targets.has('middleName'), t)} />
+        <Field label={t('Last name', 'Apelyido')} value={draft.values.lastName} onChangeText={(v) => setValue('lastName', v)} maxLength={100} autoCapitalize="words"
+          error={has('name') && !draft.values.lastName.trim() ? t('Enter your last name.', 'Isulod ang imong apelyido.') : fieldError(targets.has('lastName'), t)} />
+        <BirthDatePicker value={draft.values.birthDate} onChange={(v) => setValue('birthDate', v)}
+          error={has('birth_date') ? t('Choose your birth date.', 'Pilia ang imong petsa sa pagkatawo.') : fieldError(targets.has('birthDate'), t)} />
+        <Field label={t('House no. and street', 'Numero sa balay ug dalan')} value={draft.values.address} onChangeText={(v) => setValue('address', v)} maxLength={500} autoCapitalize="words"
+          error={has('address') ? t('Enter a complete address, at least 5 characters.', 'Isulod ang kompleto nga adres, labing menos 5 ka karakter.') : fieldError(targets.has('address'), t)} />
+        <BarangayPicker label={t('Barangay and city', 'Barangay ug siyudad')} areas={areas} value={draft.values.barangayId} onChange={(id) => setValue('barangayId', id)} showCity
+          error={fieldError(targets.has('barangayId'), t)} />
+      </Card>
+      {Object.keys(changes).length ? (
+        <Card style={{ gap: 8 }}>
+          <Txt variant="label">{t('Changes to review', 'Mga kausaban nga susihon')}</Txt>
+          <ProfileChangeLines changes={changes} current={current} areas={areas} t={t} />
+        </Card>
+      ) : <Txt variant="small">{t('Change the details that are wrong. The others stay as they are.', 'Usba ang mga detalye nga sayop. Ang uban magpabilin.')}</Txt>}
+      {has('no_change') ? <Notice tone="error">{t('Change at least one detail.', 'Usba bisan usa ka detalye.')}</Notice> : null}
+      <Field label={t('Why is this change needed?', 'Nganong kinahanglan kini nga kausaban?')} value={draft.reason} onChangeText={(v) => set({ reason: v })} maxLength={500}
+        placeholder={t('e.g. I moved to a new house in Tisa', 'pananglitan: Mibalhin ko og bag-ong balay sa Tisa')}
+        error={has('reason') ? t('Explain the change in 10–500 characters.', 'Ipasabot ang kausaban sa 10–500 ka karakter.') : fieldError(targets.has('reason'), t)} />
+      <Txt variant="label">{t('Proof', 'Pamatuod')}</Txt>
+      <Txt variant="small">{needed.identity || needed.residency ? [
+        needed.identity ? t('Name or birth date: a valid ID or birth certificate.', 'Ngalan o petsa sa pagkatawo: valid ID o birth certificate.') : '',
+        needed.residency ? t('New barangay: a barangay certificate or proof of residency.', 'Bag-ong barangay: barangay certificate o pamatuod sa pagpuyo.') : '',
+      ].filter(Boolean).join(' ') : t('An address change in the same barangay needs no document, but a proof helps staff decide faster.', 'Ang kausaban sa adres sulod sa parehas nga barangay dili kinahanglan og dokumento, apan ang pamatuod makatabang sa staff nga makadesisyon dayon.')}</Txt>
+      <DocumentsEditor t={t} items={draft.documents} onChange={(documents) => set({ documents })} suggestions={profileSuggestions} cameraPhoto={registration.idPhoto} />
+      {has('identity_document') ? <Notice tone="error">{t('Add a valid ID or birth certificate for a name or birth date change.', 'Idugang ang valid ID o birth certificate para sa kausaban sa ngalan o petsa sa pagkatawo.')}</Notice> : null}
+      {has('residency_document') ? <Notice tone="error">{t('Add a barangay certificate or proof of residency for a barangay change.', 'Idugang ang barangay certificate o pamatuod sa pagpuyo para sa kausaban sa barangay.')}</Notice> : null}
+      {unreplaced.length ? <Notice tone="error">{t('Replace the files marked by staff to resubmit.', 'Ilisi ang mga file nga gimarkahan sa staff aron maipadala pag-usab.')}</Notice> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
+    </Page>
+  );
+}
+
 // ───────────── My requests ─────────────
 
 /** Downloads the applicant copy of an issued referral letter and opens the phone's share sheet (save, print, send). */
@@ -758,6 +934,8 @@ export function RequestsScreen() {
   useEffect(() => { if (latestReferralNotice) void load(); }, [latestReferralNotice]);
   usePullRefresh(() => Promise.all([load(), refreshAccountStatus()]));
 
+  // Barangay names, only to show a barangay change in a profile update request.
+  const barangayAreas = useBarangayNames(!!intakes?.some((item) => item.kind === 'PROFILE_CHANGE' && 'barangayId' in profileChangeOf(item).changes));
   const title = t('My requests', 'Akong mga request');
   if (!IS_SHARED_BACKEND || !accessToken) return <Page title={title}><Notice persist>{t('Requests are handled by your barangay office.', 'Ang barangay office ang modumala sa mga request.')}</Notice></Page>;
   const registration = intakes?.find((item) => item.kind === 'REGISTRATION');
@@ -769,9 +947,24 @@ export function RequestsScreen() {
   const correction = account.kind === 'correction' ? account : null;
 
   // Every request becomes one card in one group: needs your action, in progress, or finished.
+  const barangayNames = barangayAreas;
   const cards: { key: string; group: RequestGroup; node: React.ReactNode }[] = [];
   for (const item of intakes ?? []) {
     if (account.kind === 'linked' && item.kind === 'REGISTRATION' && item.status === 'CORRECTION') continue;
+    if (item.kind === 'PROFILE_CHANGE') {
+      const requested = profileChangeOf(item);
+      const status = intakeStatus(item.status, t, item.kind);
+      cards.push({ key: item.intakeId, group: profileChangeGroup(item.status), node: (
+        <Card key={item.intakeId} style={{ gap: 12, ...(item.status === 'CORRECTION' ? s.flagged : {}) }}>
+          <RequestHeader icon={UserRound} title={t('Profile update', 'Pag-update sa profile')} subtitle={`${t('Sent', 'Gipadala')} ${requestDate(item.submittedAt)}`} badge={status} />
+          <ProfileChangeLines changes={requested.changes} current={requested.current} areas={barangayNames} t={t} />
+          {item.correction?.note ? <Notice tone={item.status === 'REJECTED' ? 'info' : 'warning'}>{t('Staff: ', 'Staff: ')}{item.correction.note}</Notice> : null}
+          {item.status === 'CORRECTION' ? <Button onPress={() => router.push('/requests/profile')}>{t('Fix and resubmit', 'Tul-ira ug ipadala pag-usab')}</Button> : null}
+          {item.status === 'SUBMITTED' ? <Txt variant="small">{t('Your record changes only if staff approve it. You get a notice when they decide.', 'Mausab ra ang imong rekord kung aprobahan kini sa staff. Makadawat ka og pahibalo inig desisyon nila.')}</Txt> : null}
+        </Card>
+      ) });
+      continue;
+    }
     const recovery = isRegistrationRecovery(item);
     const burial = item.kind === 'BURIAL';
     // The status card above already gives this registration's status, reason and next step.

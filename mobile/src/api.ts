@@ -22,7 +22,7 @@ let serverFeatures = new Set<string>();
 export function setServerFeatures(features: readonly string[] | undefined) {
   serverFeatures = new Set(features ?? []);
 }
-export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history' | 'pickup_updates' | 'face_enrollment' | 'face_verification' | 'registration_face_enrollment' | 'account_updates' | 'burial_referrals') {
+export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history' | 'pickup_updates' | 'face_enrollment' | 'face_verification' | 'registration_face_enrollment' | 'profile_change_requests' | 'account_updates' | 'burial_referrals') {
   return !IS_SHARED_BACKEND || serverFeatures.has(feature);
 }
 
@@ -872,8 +872,9 @@ export async function verifyEnrolledFace(accessToken: string, selfie: PhotoFile)
 
 // ───────────── Requests to the barangay office (shared staff backend) ─────────────
 /** SUBMITTED: waiting for review. CORRECTION: staff returned it. COMPLETED: approved and filed. */
-export type IntakeStatus = 'SUBMITTED' | 'CORRECTION' | 'COMPLETED';
-export type IntakeKind = 'REGISTRATION' | 'BURIAL';
+/** REJECTED: a profile change request staff turned down. */
+export type IntakeStatus = 'SUBMITTED' | 'CORRECTION' | 'COMPLETED' | 'REJECTED';
+export type IntakeKind = 'REGISTRATION' | 'BURIAL' | 'PROFILE_CHANGE';
 export type IntakeFileRecord = { fileId: string; documentType: string; documentName: string | null; originalFileName: string; mimeType: string; isPhotoId: boolean };
 export type Intake = {
   intakeId: string;
@@ -912,7 +913,9 @@ export type IntakeSubmission =
       /** A separate, optional consent to use this same live selfie for the pickup face profile once the office links
        * the account and the registration face check passed. Sent only to servers offering `registration_face_enrollment`. */
       pickupFaceConsent?: boolean }
-  | { kind: 'BURIAL'; intakeId: string; revision?: number; details: BurialDetails; documents: IntakeDocument[] };
+  | { kind: 'BURIAL'; intakeId: string; revision?: number; details: BurialDetails; documents: IntakeDocument[] }
+  /** A linked beneficiary's request to change their official record; staff approve it (servers with profile_change_requests). */
+  | { kind: 'PROFILE_CHANGE'; intakeId: string; revision?: number; details: { changes: Record<string, string>; reason: string }; documents: IntakeDocument[] };
 
 export const INTAKE_SELFIE_CONSENT_VERSION = 'mobile-intake-selfie-v1';
 /** The pickup face consent version: the same biometric consent the app gives in Face setup. */

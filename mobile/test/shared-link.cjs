@@ -12,7 +12,7 @@ const load = (file) => import(pathToFileURL(path.join(shared, file)).href);
  * backend: the app sends the registration request with a photo ID and a live selfie, the face check matches (a
  * local face-service fixture), and an administrator links the account. Returns the linked beneficiary id.
  */
-async function linkPhone({ t, base, api, token, contactNumber, person, identityAtLink = false }) {
+async function linkPhone({ t, base, api, token, contactNumber, person, identityAtLink = false, pickupFaceConsent }) {
   const [{ default: prisma }, { issueAccessToken }, { env }] = await Promise.all([
     load('src/lib/prisma.js'), load('src/modules/auth/auth.service.js'), load('src/config/env.js'),
   ]);
@@ -40,7 +40,7 @@ async function linkPhone({ t, base, api, token, contactNumber, person, identityA
   try {
     const jpeg = Buffer.alloc(2048, 1); jpeg.set([0xff, 0xd8, 0xff]);
     const photo = (name) => ({ uri: `blob:${name}`, name, type: 'image/jpeg', blob: new Blob([jpeg], { type: 'image/jpeg' }) });
-    const sent = await api.submitIntake(token, { kind: 'REGISTRATION', photoIdIndex: 0, selfie: photo('selfie.jpg'),
+    const sent = await api.submitIntake(token, { kind: 'REGISTRATION', photoIdIndex: 0, selfie: photo('selfie.jpg'), pickupFaceConsent,
       details: { firstName: person.firstName, middleName: null, lastName: person.lastName, birthDate: person.birthDate, sex: 'FEMALE',
         address: person.address, sitioPurok: null, barangayId: person.barangayId },
       documents: [{ documentType: 'VALID_ID', file: photo('id-front.jpg') }] });

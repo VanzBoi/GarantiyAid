@@ -1,4 +1,7 @@
 import { NotificationSettings } from './notification-settings';
+import { ProfileChangeLines } from './requests';
+import { editProfileMode, openProfileChange, profileChangeOf } from '../profile-change';
+import { requestDate } from '../my-requests';
 import { SupportContent } from './support';
 import { DocumentChecklist } from './document-checklist';
 import { DocumentPreview } from './document-preview';
@@ -64,7 +67,7 @@ import {
 } from '../components';
 import { peso, signedPeso, useAccountStatus, useDemo } from '../state';
 import { colors as c } from '../theme';
-import { ApiRequestError, rateLimitWait, getBarangays, getCurrentBeneficiary, hasServerFeature, isLinked, issueClaimPass, requestOtp, MAX_DOCUMENT_BYTES, IS_SHARED_BACKEND, type Barangay, type Beneficiary, type ProfileUpdate, type BeneficiaryDocument, type DocumentType, type ClaimPass as ClaimPassData, type BeneficiaryOverview } from '../api';
+import { ApiRequestError, rateLimitWait, getBarangays, getCurrentBeneficiary, getIntakes, hasServerFeature, isLinked, type Intake, issueClaimPass, requestOtp, MAX_DOCUMENT_BYTES, IS_SHARED_BACKEND, type Barangay, type Beneficiary, type ProfileUpdate, type BeneficiaryDocument, type DocumentType, type ClaimPass as ClaimPassData, type BeneficiaryOverview } from '../api';
 import {
   formatDate,
   formatDateTime,
@@ -925,6 +928,9 @@ function NotificationDetails() {
       {notice.notificationType === 'office_link' && (
         <Button onPress={() => router.push('/office-link')}>{t('Open registration status', 'Ablihi ang status sa rehistro')}</Button>
       )}
+      {notice.notificationType === 'profile_change' && (
+        <Button onPress={() => router.push('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button>
+      )}
       {notice.notificationType === 'burial_referral' && (
         <Button onPress={() => router.push('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button>
       )}
@@ -1023,7 +1029,60 @@ function EditProfile() {
       </>
     );
   }
+  // A linked record is the office's: it is shown read-only, and changes go to staff as a request.
+  if (IS_SHARED_BACKEND && isLinked(beneficiary)) return <OfficialRecord key={beneficiary.id} beneficiary={beneficiary} />;
   return <ProfileForm key={beneficiary.id} beneficiary={beneficiary} />;
+}
+
+/**
+ * The official record of a linked beneficiary, read-only. On a server with profile_change_requests the person asks
+ * staff for a change (one open request at a time); on others, the barangay office corrects it.
+ */
+function OfficialRecord({ beneficiary }: { beneficiary: Beneficiary }) {
+  const { accessToken, t } = useDemo();
+  const changeRequests = hasServerFeature('profile_change_requests');
+  const [areas, setAreas] = useState<Barangay[]>([]);
+  const [intakes, setIntakes] = useState<Intake[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    getBarangays().then((items) => { if (active) setAreas(items); }).catch(() => {});
+    if (changeRequests && accessToken) {
+      setLoadFailed(false);
+      getIntakes(accessToken).then((items) => { if (active) setIntakes(items); }).catch(() => { if (active) setLoadFailed(true); });
+    }
+    return () => { active = false; };
+  }, [accessToken, changeRequests]));
+  const open = openProfileChange(intakes);
+  const mode = editProfileMode({ shared: true, linked: true, changeRequests, open });
+  const barangay = areas.find((area) => area.id === beneficiary.barangayId);
+  return <>
+    <Card>
+      <DetailRow label={t('Name', 'Ngalan')} value={[beneficiary.firstName, beneficiary.middleName, beneficiary.lastName].filter(Boolean).join(' ')} />
+      <DetailRow label={t('Birth date', 'Petsa sa pagkatawo')} value={requestDate(beneficiary.birthDate)} />
+      <DetailRow label={t('House no. and street', 'Numero sa balay ug dalan')} value={beneficiary.address} />
+      <DetailRow label={t('Barangay and city', 'Barangay ug siyudad')} value={barangay ? `${barangay.barangayName}, ${barangay.city}` : '—'} />
+    </Card>
+    <Txt variant="small">{t('This is your official record at the barangay office. It changes only when staff approve a change.', 'Kini ang imong opisyal nga rekord sa barangay office. Mausab ra kini kung aprobahan sa staff ang kausaban.')}</Txt>
+    {mode === 'read_only' ? <>
+      <Notice persist>{t('To correct your official record, contact your barangay office. Bring a valid ID, or proof of your new address.', 'Aron matul-id ang imong opisyal nga rekord, kontaka ang imong barangay office. Dad-a ang valid ID, o pamatuod sa imong bag-ong adres.')}</Notice>
+      <Button variant="outline" onPress={() => go('support')}>{t('Talk to staff', 'Pakigsulti sa staff')}</Button>
+    </> : null}
+    {mode === 'pending' && open ? <Card style={{ gap: 10 }}>
+      <Badge tone="warning">{t('Waiting for staff review', 'Naghulat sa pagsusi sa staff')}</Badge>
+      <ProfileChangeLines changes={profileChangeOf(open).changes} current={profileChangeOf(open).current} areas={areas} t={t} />
+      <Button variant="outline" onPress={() => router.push('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button>
+    </Card> : null}
+    {mode === 'correction' && open ? <Card style={{ gap: 10 }}>
+      <Badge tone="error">{t('Correction requested', 'Gipangayo ang pagtul-id')}</Badge>
+      {open.correction?.note ? <Txt variant="small">{t('Staff: ', 'Staff: ')}{open.correction.note}</Txt> : null}
+      <Button onPress={() => router.push('/requests/profile')}>{t('Fix and resubmit', 'Tul-ira ug ipadala pag-usab')}</Button>
+    </Card> : null}
+    {mode === 'request' ? (loadFailed
+      ? <Notice tone="warning">{t('Your requests could not be checked. Pull down to try again.', 'Wala masusi ang imong mga request. I-drag paubos aron sulayan pag-usab.')}</Notice>
+      : <Button disabled={!intakes} onPress={() => router.push('/requests/profile')}>{t('Request a change', 'Pangayo og kausaban')}</Button>) : null}
+    <Button variant="outline" onPress={() => router.replace('/(tabs)/profile')}>{t('Back to Profile', 'Balik sa Profile')}</Button>
+  </>;
 }
 
 function profileFields(beneficiary: Beneficiary): ProfileUpdate {
