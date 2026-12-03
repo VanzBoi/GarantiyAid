@@ -6,11 +6,12 @@ import { logout, markIdleSignOut, uploadInProgress } from './api';
 import { ConfirmationModal } from './components';
 import { useDemo } from './state';
 
-// For the security of a shared or lost phone: after 1 minute without a tap or scroll the app asks whether the person is
-// still using it; after 2 minutes it logs out (also on the server). Time in the background counts too. An upload in
-// progress (a selfie or document the office is still checking) counts as use, so a slow face check is never cut off.
-export const IDLE_WARNING_MS = 60_000;
-export const IDLE_LOGOUT_MS = 120_000;
+// For the security of a shared or lost phone: after 19 minutes without a tap or scroll the app asks whether the person
+// is still using it, and after 20 minutes it logs out (also on the server). Reading a long page or waiting in line is
+// not cut short. Time in the background counts too. An upload in progress (a selfie or document the office is still
+// checking) and the open QR claim pass count as use, so a slow face check or a pickup line never logs the person out.
+export const IDLE_WARNING_MS = 19 * 60_000;
+export const IDLE_LOGOUT_MS = 20 * 60_000;
 
 let lastActivity = Date.now();
 /** Any touch on the app (the root view captures it) counts as use. */

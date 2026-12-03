@@ -7,19 +7,21 @@ const ts = require('typescript');
 
 const source = (file) => fs.readFileSync(path.join(__dirname, '../src', file), 'utf8');
 
-test('the app asks after 1 minute without use and logs out after 2 minutes', () => {
+test('the app asks after 19 minutes without use and logs out after 20 minutes', () => {
   const exports = {};
   const code = ts.transpileModule(source('idle-logout.tsx'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true } }).outputText;
   vm.runInNewContext(code, { exports, require: () => ({}) });
-  assert.equal(exports.IDLE_WARNING_MS, 60_000);
-  assert.equal(exports.IDLE_LOGOUT_MS, 120_000);
+  const minute = 60_000;
+  assert.equal(exports.IDLE_WARNING_MS, 19 * minute);
+  assert.equal(exports.IDLE_LOGOUT_MS, 20 * minute);
   assert.equal(exports.idleStep(0), 'active');
-  assert.equal(exports.idleStep(59_999), 'active');
-  assert.equal(exports.idleStep(60_000), 'warn');
-  assert.equal(exports.idleStep(119_999), 'warn');
-  assert.equal(exports.idleStep(120_000), 'logout');
-  // Time in the background counts: coming back after 5 minutes logs out at once.
-  assert.equal(exports.idleStep(300_000), 'logout');
+  assert.equal(exports.idleStep(2 * minute), 'active', 'Two minutes of reading no longer ask anything');
+  assert.equal(exports.idleStep(19 * minute - 1), 'active');
+  assert.equal(exports.idleStep(19 * minute), 'warn', 'One minute of countdown before the logout');
+  assert.equal(exports.idleStep(20 * minute - 1), 'warn');
+  assert.equal(exports.idleStep(20 * minute), 'logout');
+  // Time in the background counts: coming back after an hour logs out at once.
+  assert.equal(exports.idleStep(60 * minute), 'logout');
 });
 
 test('an upload counts as use while it runs, and the inactivity notice is cleared at the next sign-in', async () => {
