@@ -1724,6 +1724,52 @@ test('wallet empty history appears only after a successful load', () => {
   assert.ok(content().includes('No wallet history yet'));
 });
 
+test('My Assistance shows the Program and Distribution Location of the same pickup, a program picker, and fallbacks in EN and BS', () => {
+  const pickup = (id, name, location, slotStart) => ({ scheduleId: `s-${id}`, distributionId: `d-${id}`, title: id,
+    program: { id, code: id, name }, status: 'scheduled', mode: 'cash', amount: 1000, package: null,
+    slotStart, slotEnd: slotStart, location, queueNumber: 1, canShowQr: true });
+  const state = { t: en => en, walletLoading: false, walletError: false, overview: null, beneficiary: { linkStatus: 'LINKED' },
+    refreshWallet: async () => {}, refreshOverview: async () => {},
+    wallet: { wallet: null, currentClaim: null, claims: [], transactions: [], cashRemaining: 1000,
+      pickups: [pickup('edu', 'Educational Assistance', 'Barangay Covered Court', '2026-12-05T01:00:00Z')] } };
+  const components = new Proxy({}, { get: (_, key) => String(key) });
+  const source = loadSource('screens/main.tsx', {
+    react: { createElement: (type, props, ...children) => ({ type, props, children }), useState: initial => [initial, () => {}],
+      useRef: current => ({ current }), useCallback: fn => fn },
+    'react-native': { StyleSheet: { create: styles => styles } }, 'expo-router': {},
+    'lucide-react-native': components, '../components': components,
+    '../state': { useDemo: () => state, peso: String, signedPeso: String }, '../api': { isLinked: () => true },
+    '../format': loadSource('format.ts', {}), '../theme': { colors: {}, fonts: {} },
+  });
+  const render = () => JSON.stringify(source.WalletScreen());
+  let text = render();
+  for (const value of ['"Program"', 'Educational Assistance', '"Distribution Location"', 'Barangay Covered Court', 'ClipboardList', 'MapPin'])
+    assert.ok(text.includes(value), value);
+  for (const gone of ['Scheduled for pickup', 'Ready for cash pickup']) assert.ok(!text.includes(`"${gone}"`), gone);
+  assert.ok(!text.includes('Choose a program'), 'one program: no picker');
+  state.t = (en, bs) => bs;
+  text = render();
+  for (const value of ['"Programa"', '"Lugar sa Pag-apod-apod"', 'Educational Assistance', 'Barangay Covered Court']) assert.ok(text.includes(value), value);
+  // Two programs: a picker, and the total covers both.
+  state.t = en => en;
+  state.wallet.pickups.push(pickup('food', 'Food Packs', 'Purok 3 Chapel', '2026-12-07T01:00:00Z'));
+  text = render();
+  assert.ok(text.includes('Choose a program') && text.includes('Food Packs') && text.includes('The total covers all your programs.'));
+  // Nothing assigned: the fallbacks, never made-up values.
+  state.wallet.pickups = []; state.wallet.cashRemaining = 0;
+  text = render();
+  assert.ok(text.includes('No program assigned') && text.includes('Not yet assigned'));
+  state.t = (en, bs) => bs;
+  text = render();
+  assert.ok(text.includes('Walay programa nga gi-assign') && text.includes('Wala pa ma-assign'));
+  // Approved, but no pickup scheduled yet: the program shows, the venue waits.
+  state.t = en => en;
+  state.overview = { enrollments: [{ id: 'e', status: 'approved', enrollmentDate: '2026-11-01',
+    program: { id: 'senior', code: 'SP', name: 'Senior Citizen Pension', type: 'CASH', description: null, grantAmount: null } }] };
+  text = render();
+  assert.ok(text.includes('Senior Citizen Pension') && text.includes('Not yet assigned') && !text.includes('No program assigned'));
+});
+
 test('wallet distinguishes physical release evidence, pending verification, missing accounts and ledger reversals in EN and BS', () => {
   const { peso, signedPeso } = loadSource('state.tsx', {
     react: { createContext: () => ({}) }, './api': {}, './session-storage': {},

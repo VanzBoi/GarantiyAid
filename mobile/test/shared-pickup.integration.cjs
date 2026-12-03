@@ -116,6 +116,13 @@ test('one beneficiary with two cash and two goods pickups: the right QR per even
   assert.equal(summary.supported, true);
   assert.deepEqual([summary.cashRemaining, summary.scheduledCash, summary.readyCash], [2500, 2500, 0]);
   assert.deepEqual(summary.cash.map((pickup) => [pickup.scheduleId, pickup.amount, pickup.canShowQr]), [[cashA.scheduleId, 1000, true], [cashB.scheduleId, 1500, true]]);
+  // The blue card's Program and Distribution Location: one entry per approved program, each with its own event's venue,
+  // read from the same wallet and overview replies the screen uses.
+  const programs = aid.assistancePrograms(records, await api.getBeneficiaryOverview(token));
+  assert.deepEqual(Array.from(programs, (item) => [item.name, item.location, item.pickup.scheduleId]),
+    [cashA, cashB, foodC, kitD].map((item) => [item.program, `Hall ${item.key}`, item.scheduleId]));
+  assert.equal(aid.selectedProgram(programs, null).location, 'Hall A');
+  assert.equal(aid.selectedProgram(programs, programs[2].id).location, 'Hall C');
   // Staff backends with the per-pickup field (proposal 5) say how each pickup checks the beneficiary; older ones leave it out.
   for (const pickup of [...summary.cash, ...summary.goods]) if ('verificationRequirement' in pickup) assert.equal(pickup.verificationRequirement, 'QR');
   assert.deepEqual(summary.goods.map((pickup) => [pickup.scheduleId, aid.pickupWhat(pickup, en)]), [[foodC.scheduleId, '1 food pack'], [kitD.scheduleId, '2 hygiene kits']]);
@@ -221,4 +228,9 @@ test('one beneficiary with two cash and two goods pickups: the right QR per even
   records = await api.getWalletOverview(token);
   assert.equal(aid.findPickup(records, { scheduleId: kitD.scheduleId }), null);
   assert.equal(aid.assistanceSummary(records).cashRemaining, 1500, 'cancelling goods does not touch cash');
+  // Program D is still approved, but nothing is scheduled for it now: its venue reads "Not yet assigned".
+  const afterCancel = aid.assistancePrograms(records, await api.getBeneficiaryOverview(token));
+  const programD = afterCancel.find((item) => item.name === kitD.program);
+  assert.ok(programD, 'an approved program stays listed without a pickup');
+  assert.equal(programD.location, null);
 });

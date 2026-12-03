@@ -556,3 +556,40 @@ A second `--apply` finds nothing more to do.
 - `mobileClaims.integration.test.js` is updated to expect `APPROVED` after the selfie. It needs a real PostgreSQL database named `garantiyaid_mobile_test` and could not be run here.
 
 **Mobile side:** the app already shows "Identity verified" when the selfie answer is `APPROVED`. The texts that said "after the Admin approves your identity" now say "after your identity is verified". The app's integration tests accept both behaviours, so they pass before and after this patch.
+
+## 15. Live updates for the Program and Distribution Location on My Assistance
+
+**Status:** proposed 2026-12-04, as a prompt (no patch yet). Backend only. No migration, no change to existing API replies, no web change.
+
+**What the app does now** (mobile `src/assistance.ts`, `assistancePrograms`): the blue "Total cash remaining" card on My Assistance shows **Program** and **Distribution Location** instead of the two peso amounts. Both come from replies the server already sends:
+- `GET /beneficiaries/me/wallet` → `pickups[]`, each with `program {id, name}` and `location` (the slot venue) of the same allocation and schedule. For each program the app shows the venue of its soonest open pickup.
+- `GET /beneficiaries/me/overview` → `enrollments[]`: an `approved` or `active` program with no open pickup shows "Not yet assigned" for the venue.
+- With two or more programs, the beneficiary picks one, and the venue follows that program.
+- Nothing assigned: "No program assigned" and "Not yet assigned". No values are made up.
+
+**What already reaches the app live:**
+- A reschedule to another slot or venue sends `PICKUP_RESCHEDULED`, and a cancelled pickup sends `PICKUP_CANCELLED`. The app reads the wallet again.
+- Enrollment decisions send `ENROLLMENT_<STATUS>`. From this change, the app reads both the overview and the wallet, because pickups are listed only for `APPROVED` enrollments.
+- A slot's venue cannot be edited on an open event (`updateDistributionSlotSchema` accepts only `capacity`), so the venue changes only through a reschedule.
+
+**Gap 1, a program change has no live event.**
+- When staff rename a program, or change its status (paused, inactive), the wallet reply changes too: it filters `program.status = ACTIVE`.
+- No event is sent to the beneficiaries, so the app shows the old program until it is refreshed or the tab is reopened.
+
+**Gap 2, allocation cancellation.** Allocations are editable only on `DRAFT` events (`DISTRIBUTION_ALLOCATIONS_NOT_EDITABLE`), so there is no gap today. If cancelling an allocation on an `OPEN` event is ever allowed, call `notifyScheduleChange(distributionId, "CANCELLED", scheduleId)` for that person's schedule.
+
+**Prompt for Bryllando:**
+
+> In garantiyaid-backend, send a silent mobile update when a program changes, so the app's My Assistance card (Program and Distribution Location) refreshes by itself.
+>
+> 1. In `src/realtime/socket.js`, add `"PROGRAM_UPDATED"` to `MOBILE_UPDATE_TYPES`.
+> 2. After a successful `updateProgram` (PATCH `/programs/:programId`) and `updateProgramIntake` (pause or reopen), find the beneficiaries with an `APPROVED` enrollment in that program, and call `publishBeneficiaryEvent(beneficiaryId, { type: "PROGRAM_UPDATED" })` for each.
+>    - Send it only when the name, code or status changed.
+>    - Send it after the transaction commits, so the app reads the new values.
+>    - Do not create an inbox notification or a push for it: it is a refresh signal only, like `MOBILE_ACCOUNT_UPDATED`.
+> 3. Do not change any reply shape. The app already reads `pickups[].program` and `pickups[].location` from `GET /beneficiaries/me/wallet`, and `enrollments[]` from `GET /beneficiaries/me/overview`.
+> 4. Test: an integration test where a beneficiary with an approved enrollment has a mobile socket open. Rename the program and expect one `PROGRAM_UPDATED` event in the `beneficiary:<id>` room. Pause it and expect another. A beneficiary without an enrollment in that program gets nothing.
+
+**Mobile side:**
+- The app already treats every `PROGRAM_*` event as "read the wallet and overview again" (`recordsForUpdate` in `src/realtime.tsx`), so it works as soon as the backend sends it.
+- Until then, the card updates when the tab is opened (at most every 15 s), on pull-to-refresh, and on any pickup or enrollment event.

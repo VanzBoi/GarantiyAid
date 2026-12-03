@@ -34,11 +34,13 @@ export function recordsForUpdate(type: string) {
     'CASH_PICKUP_CREDITED', 'CASH_PICKUP_COMPLETED'].includes(type);
   // Pickups are listed in the assistance (wallet) reply, so a published, moved or cancelled pickup reads it again too.
   const schedule = type.startsWith('SCHEDULE_') || type.startsWith('PICKUP_');
+  // A program renamed, paused or closed by staff changes the Program shown on My Assistance (and which pickups are open).
+  const program = type.startsWith('PROGRAM_');
   const account = ['MOBILE_ACCOUNT_UPDATED', 'ACCOUNT_LINKED', 'REGISTRATION_RETURNED', 'IDENTITY_APPROVED', 'IDENTITY_RETURNED', 'BENEFICIARY_ACCESS_REMOVED'].includes(type);
   return {
     account,
-    wallet: claim || schedule || type === 'TRANSFER_RECEIVED_SIMULATED',
-    overview: claim || schedule || type.startsWith('ENROLLMENT_'),
+    wallet: claim || schedule || program || type.startsWith('ENROLLMENT_') || type === 'TRANSFER_RECEIVED_SIMULATED',
+    overview: claim || schedule || program || type.startsWith('ENROLLMENT_'),
     notifications: true,
   };
 }

@@ -14,6 +14,7 @@ import {
   ChevronRight,
   CircleAlert,
   CircleCheck,
+  ClipboardList,
   Clock3,
   FileText,
   History,
@@ -67,7 +68,7 @@ import {
 } from '../components';
 import { peso, signedPeso, useDemo } from '../state';
 import { BARCODE_SCANNER } from '../build';
-import { assistanceSummary } from '../assistance';
+import { assistancePrograms, assistanceSummary, selectedProgram } from '../assistance';
 import { accountStatus, accountStatusText, type AccountStatus } from '../account-state';
 import { applicationGuide, identityGuide, registrationGuide } from '../status-guide';
 import { AccountStatusCard } from './home';
@@ -223,7 +224,7 @@ function NotLinkedAssistance() {
 }
 
 export function WalletScreen() {
-  const { wallet, walletLoading, walletError, refreshWallet, refreshOverview, beneficiary, liveUpdates, t } = useDemo();
+  const { wallet, walletLoading, walletError, refreshWallet, refreshOverview, overview, beneficiary, liveUpdates, t } = useDemo();
   const [selected, setSelected] = useState<WalletTransaction | null>(null);
   // Claim records exist only once the office links the account; before that the server refuses them.
   const linked = isLinked(beneficiary);
@@ -245,6 +246,10 @@ export function WalletScreen() {
   const entries = wallet?.transactions ?? [];
   const currentClaim = wallet?.currentClaim;
   const aid = assistanceSummary(wallet);
+  // Program and venue come from the same pickup record; with several programs the person picks which one to see.
+  const programs = assistancePrograms(wallet, overview);
+  const [programId, setProgramId] = useState<string | null>(null);
+  const shownProgram = selectedProgram(programs, programId);
   // Pickups change within minutes on the day; the live connection and a 10-second fallback keep this screen current.
   usePickupRefresh(wallet, () => refresh.current(), liveUpdates);
   // On a pickup server the received pickups have their own history; the rest (older wallet-paid claims) stay listed.
@@ -299,16 +304,46 @@ export function WalletScreen() {
             <Txt variant="number" style={{ color: c.onPrimary, fontSize: 38 }} accessibilityLabel={`${t('Total cash remaining', 'Kinatibuk-ang cash nga nabilin')}: ${peso(aid.cashRemaining)}`}>
               {peso(aid.cashRemaining)}
             </Txt>
-            <View style={[styles.row, { gap: 10, alignItems: 'stretch' }]}>
-              <View style={s.split}>
-                <Txt variant="small" style={{ color: '#D9E6FF' }}>{t('Scheduled for pickup', 'Naka-iskedyul nga kuhaon')}</Txt>
-                <Txt variant="label" style={{ color: c.onPrimary }}>{peso(aid.scheduledCash)}</Txt>
+            {programs.length > 1 && (
+              <View accessibilityRole="tablist" accessibilityLabel={t('Choose a program', 'Pilia ang programa')} style={s.programPicker}>
+                {programs.map((program) => {
+                  const selected = program.id === shownProgram?.id;
+                  return (
+                    <Pressable key={program.id} accessibilityRole="tab" accessibilityState={{ selected }} onPress={() => setProgramId(program.id)}
+                      style={({ pressed }) => [s.programPill, selected && s.programPillSelected, pressed && { opacity: 0.85 }]}>
+                      <Txt variant="small" numberOfLines={1} style={{ color: selected ? c.primary : c.onPrimary, fontFamily: fonts.semibold }}>{program.name}</Txt>
+                    </Pressable>
+                  );
+                })}
               </View>
-              <View style={s.split}>
-                <Txt variant="small" style={{ color: '#D9E6FF' }}>{t('Ready for cash pickup', 'Andam na kuhaon ang cash')}</Txt>
-                <Txt variant="label" style={{ color: c.onPrimary }}>{peso(aid.readyCash)}</Txt>
+            )}
+            <View style={[styles.row, { gap: 10, alignItems: 'stretch', flexWrap: 'wrap' }]}>
+              <View style={[s.split, s.assistanceInfo]} accessible
+                accessibilityLabel={`${t('Program', 'Programa')}: ${shownProgram?.name ?? t('No program assigned', 'Walay programa nga gi-assign')}`}>
+                <View style={[styles.row, { gap: 6 }]}>
+                  <ClipboardList size={16} color="#D9E6FF" />
+                  <Txt variant="small" style={{ color: '#D9E6FF' }}>{t('Program', 'Programa')}</Txt>
+                </View>
+                <Txt variant="label" numberOfLines={2} style={{ color: c.onPrimary }}>
+                  {shownProgram?.name ?? t('No program assigned', 'Walay programa nga gi-assign')}
+                </Txt>
+              </View>
+              <View style={[s.split, s.assistanceInfo]} accessible
+                accessibilityLabel={`${t('Distribution Location', 'Lugar sa Pag-apod-apod')}: ${shownProgram?.location ?? t('Not yet assigned', 'Wala pa ma-assign')}`}>
+                <View style={[styles.row, { gap: 6 }]}>
+                  <MapPin size={16} color="#D9E6FF" />
+                  <Txt variant="small" style={{ color: '#D9E6FF' }}>{t('Distribution Location', 'Lugar sa Pag-apod-apod')}</Txt>
+                </View>
+                <Txt variant="label" numberOfLines={2} style={{ color: c.onPrimary }}>
+                  {shownProgram?.location ?? t('Not yet assigned', 'Wala pa ma-assign')}
+                </Txt>
               </View>
             </View>
+            {programs.length > 1 && (
+              <Txt variant="small" style={{ color: '#D9E6FF' }}>
+                {t('The total covers all your programs.', 'Ang total naglakip sa tanan nimong programa.')}
+              </Txt>
+            )}
           </GradientCard>
           <Notice>
             {t('Scheduled for pickup: cash assigned to an event that staff have not verified yet. Ready for cash pickup: staff verified your claim and DSWD authorized the cash, so collect it at the counter. The total goes down only after staff confirm the handover.',
@@ -652,6 +687,12 @@ export const s = StyleSheet.create({
   gridItem: { flexBasis: '30%', minWidth: 80 },
   gridItemWide: { flexBasis: '45%', minWidth: 120 },
   split: { flex: 1, gap: 2, padding: 10, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.12)' },
+  // Side by side on phones; one above the other on very narrow screens or with large text.
+  assistanceInfo: { flexGrow: 1, flexBasis: 140, gap: 6, padding: 14 },
+  programPicker: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  programPill: { maxWidth: '100%', minHeight: 36, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 999,
+    borderWidth: 1, borderColor: 'rgba(255,255,255,0.35)', backgroundColor: 'rgba(255,255,255,0.08)' },
+  programPillSelected: { backgroundColor: '#FFFFFF', borderColor: '#FFFFFF' },
   queueIcon: { width: 56, height: 56, borderRadius: 16, backgroundColor: c.card, alignItems: 'center', justifyContent: 'center' },
   botBubble: {
     width: 50,

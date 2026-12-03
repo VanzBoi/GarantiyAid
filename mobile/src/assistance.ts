@@ -1,4 +1,4 @@
-import type { BeneficiaryNotification, ClaimRecord, PickupAssignment, PickupPackage, WalletOverview } from './api';
+import type { BeneficiaryNotification, BeneficiaryOverview, ClaimRecord, PickupAssignment, PickupPackage, WalletOverview } from './api';
 
 type Translate = (en: string, bs: string) => string;
 
@@ -91,6 +91,46 @@ export function assistanceSummary(overview: WalletOverview | null | undefined): 
     readyCash: readyCents / 100,
     cash, goods, received,
   };
+}
+
+/** A program the beneficiary is assigned to, with where its next pickup is. */
+export type AssistanceProgram = {
+  id: string;
+  name: string;
+  /** The venue of the program's next open pickup (the same allocation and schedule), or null when none is scheduled. */
+  location: string | null;
+  pickup: PickupAssignment | null;
+};
+
+const ASSIGNED_ENROLLMENT = ['approved', 'active'];
+
+/**
+ * The programs to show on My Assistance: every program with an open pickup (the server lists pickups only for
+ * approved enrollments), then approved programs with nothing scheduled yet. Each program's location comes from its
+ * own soonest pickup, so the program and the venue always belong to the same assistance record.
+ */
+export function assistancePrograms(wallet: Pick<WalletOverview, 'pickups'> | null | undefined,
+  overview: Pick<BeneficiaryOverview, 'enrollments'> | null | undefined): AssistanceProgram[] {
+  const programs = new Map<string, AssistanceProgram>();
+  const pickups = [...(wallet?.pickups ?? [])].sort((a, b) => a.slotStart.localeCompare(b.slotStart) || a.scheduleId.localeCompare(b.scheduleId));
+  for (const pickup of pickups) {
+    if (!pickup.program?.id || programs.has(pickup.program.id)) continue;
+    programs.set(pickup.program.id, { id: pickup.program.id, name: pickup.program.name?.trim() || pickup.program.code,
+      location: pickup.location?.trim() || null, pickup });
+  }
+  const waiting = (overview?.enrollments ?? [])
+    .filter((item) => ASSIGNED_ENROLLMENT.includes(String(item.status).toLowerCase()) && item.program?.id && !programs.has(item.program.id))
+    .sort((a, b) => a.program.name.localeCompare(b.program.name));
+  for (const item of waiting) {
+    if (programs.has(item.program.id)) continue;
+    programs.set(item.program.id, { id: item.program.id, name: item.program.name?.trim() || item.program.code, location: null, pickup: null });
+  }
+  return [...programs.values()];
+}
+
+/** The chosen program, or the first one (the soonest pickup) when nothing is chosen or the choice is gone. */
+export function selectedProgram(programs: AssistanceProgram[], chosenId: string | null | undefined) {
+  return programs.find((program) => program.id === chosenId) ?? programs[0] ?? null;
 }
 
 type Match = { scheduleId?: string | null; distributionId?: string | null };

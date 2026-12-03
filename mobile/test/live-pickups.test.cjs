@@ -59,7 +59,10 @@ test('each pickup update reads the records it changes: assistance, schedule and 
   for (const type of ['CASH_PICKUP_CREDITED', 'CASH_PICKUP_COMPLETED', 'PICKUP_RESCHEDULED', 'PICKUP_CANCELLED', 'SCHEDULE_CHANGED', 'SCHEDULE_CANCELLED']) {
     assert.deepEqual({ ...realtime.recordsForUpdate(type) }, { account: false, wallet: true, overview: true, notifications: true }, type);
   }
-  assert.deepEqual({ ...realtime.recordsForUpdate('ENROLLMENT_APPROVED') }, { account: false, wallet: false, overview: true, notifications: true });
+  // An enrollment decision or a program change moves the Program and Distribution Location on My Assistance:
+  // pickups are listed only for approved enrollments in active programs.
+  for (const type of ['ENROLLMENT_APPROVED', 'ENROLLMENT_SUSPENDED', 'PROGRAM_UPDATED'])
+    assert.deepEqual({ ...realtime.recordsForUpdate(type) }, { account: false, wallet: true, overview: true, notifications: true }, type);
   // Decisions on the account itself read the profile again.
   assert.equal(realtime.recordsForUpdate('IDENTITY_APPROVED').account, true);
   assert.equal(realtime.recordsForUpdate('ACCOUNT_LINKED').account, true);
