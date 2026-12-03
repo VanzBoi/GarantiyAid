@@ -949,6 +949,7 @@ function provider(api = {}, storage = {}) {
       loadOfficeChats: async () => [],
       saveOfficeChats: async () => {},
       clearOfficeChats: async () => {},
+      markReturningDevice: async () => {},
       ...storage,
     },
   });

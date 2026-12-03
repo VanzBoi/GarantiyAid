@@ -33,7 +33,7 @@ import {
 } from './api';
 import type { DocumentPickerAsset } from 'expo-document-picker';
 import { accountStatus, type RegistrationStatus } from './account-state';
-import { clearStoredToken, getStoredSession, loadOfficeChats, saveOfficeChats, storeToken } from './session-storage';
+import { clearStoredToken, getStoredSession, loadOfficeChats, markReturningDevice, saveOfficeChats, storeToken } from './session-storage';
 import { clearConfirmedRecords, loadConfirmedRecords, saveConfirmedRecords } from './records-cache';
 
 type Language = 'en' | 'bs';
@@ -551,6 +551,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
   }, []);
   const startSession = async (token: string, beneficiary: Beneficiary) => {
     clearSessionEnded();
+    void markReturningDevice();
     const version = ++sessionVersion.current;
     cacheId.current = undefined;
     setBiometrics(null);

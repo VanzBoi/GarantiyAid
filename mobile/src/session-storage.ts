@@ -102,6 +102,16 @@ export async function clearOfficeChats() {
   try { await writeSecure(OFFICE_CHATS_KEY, null); } catch { /* Nothing saved. */ }
 }
 
+// Set after the first sign-in on this phone, and kept after logout: the app then opens on Log in instead of the
+// welcome tour. Only a flag; no number, name or password is kept.
+const RETURNING_KEY = 'garantiy-aid.returning-device';
+export async function isReturningDevice(): Promise<boolean> {
+  try { return (await readSecure(RETURNING_KEY)) === '1' || !!(await getFaceLoginDevice()); } catch { return false; }
+}
+export async function markReturningDevice() {
+  try { await writeSecure(RETURNING_KEY, '1'); } catch { /* The welcome tour shows again; nothing else depends on it. */ }
+}
+
 export async function clearFaceLoginDevice() {
   if (Platform.OS === 'web') return;
   try { await SecureStore.deleteItemAsync(FACE_LOGIN_KEY); } catch { /* Nothing saved. */ }

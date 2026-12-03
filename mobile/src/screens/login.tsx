@@ -27,7 +27,8 @@ function useFaceLoginDevice() {
 }
 
 /** Log in with mobile number and password. Face login is offered on phones where it was turned on. */
-export function LoginScreen() {
+/** `root`: the first screen of a returning phone, so there is nothing to go back to. */
+export function LoginScreen({ root = false }: { root?: boolean } = {}) {
   const { phone, setPhone, startSession, t } = useDemo();
   const [value, setValue] = useState(phone);
   const [password, setPassword] = useState('');
@@ -75,6 +76,7 @@ export function LoginScreen() {
   const faceReady = !!device;
   return (
     <Page
+      back={!root}
       footer={
         <>
           <Button icon={LogIn} loading={busy} onPress={() => void submit()}>{t('Log in', 'Log in')}</Button>

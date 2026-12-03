@@ -15,6 +15,8 @@ import { LoginScreen } from './login';
 import {
   CalendarDays,
   ArrowRight,
+  LogIn,
+  UserPlus,
   ContactRound,
   MapPin,
   MessageSquareText,
@@ -98,13 +100,13 @@ export function Onboarding() {
       header={false}
       footer={
         <>
-          <Button icon={ArrowRight} onPress={() => flow('valid-id')}>
-            {t('Create Account', 'Paghimo og Account')}
+          {/* Most people opening the app already have an account: Log in leads, Create account follows. */}
+          <Button icon={LogIn} onPress={() => flow('login')}>
+            {t('Log in', 'Log in')}
           </Button>
-          <View style={[styles.row, { justifyContent: 'center', gap: 2 }]}>
-            <Txt variant="small">{t('Already have an account?', 'Naa na kay account?')}</Txt>
-            <TextLink onPress={() => flow('login')}>{t('Log in', 'Log in')}</TextLink>
-          </View>
+          <Button variant="outline" icon={UserPlus} onPress={() => flow('valid-id')}>
+            {t('New here? Create account', 'Bag-o pa? Paghimo og account')}
+          </Button>
         </>
       }
     >
