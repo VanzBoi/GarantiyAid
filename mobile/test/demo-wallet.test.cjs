@@ -12,16 +12,18 @@ const loadApi = (env) => {
   return api;
 };
 
-test('the simulated wallet is hidden in the barangay office APK unless a demo build turns it on', () => {
+test('the wallet shows in every build unless a build turns it off, under the title "Wallet"', () => {
   const office = 'https://api-production-7b41.up.railway.app/api/v1/mobile';
-  assert.equal(loadApi({ EXPO_PUBLIC_API_URL: office }).DEMO_WALLET, false, 'Office APK: no wallet, transfer or wallet QR');
-  assert.equal(loadApi({ EXPO_PUBLIC_API_URL: office, EXPO_PUBLIC_DEMO_WALLET: '1' }).DEMO_WALLET, true, 'Demo build of the office APK');
+  assert.equal(loadApi({ EXPO_PUBLIC_API_URL: office }).DEMO_WALLET, true, 'Office APK: wallet, transfer and wallet QR');
+  assert.equal(loadApi({ EXPO_PUBLIC_API_URL: office, EXPO_PUBLIC_DEMO_WALLET: '0' }).DEMO_WALLET, false, 'A build can still hide it');
   assert.equal(loadApi({ EXPO_PUBLIC_API_URL: 'https://backend-production-9a4c012a.up.railway.app' }).DEMO_WALLET, true, 'Standalone demo server');
 
   const main = fs.readFileSync(path.join(__dirname, '../src/screens/main.tsx'), 'utf8');
   assert.match(main, /const canTransfer = DEMO_WALLET && /);
   assert.match(main, /const canCreateWallet = DEMO_WALLET && /);
-  assert.match(main, /aid\.supported && DEMO_WALLET && \(canTransfer \|\| entries\.length > 0\)/, 'The Demo wallet section needs the setting');
+  assert.match(main, /aid\.supported && DEMO_WALLET && \(canTransfer \|\| entries\.length > 0\)/, 'The wallet section follows the setting');
+  assert.match(main, /<SectionHeader title=\{t\('Wallet', 'Wallet'\)\} \/>/);
+  assert.doesNotMatch(main, /'Demo wallet'/);
   assert.match(fs.readFileSync(path.join(__dirname, '../src/screens/wallet-actions.tsx'), 'utf8'), /if \(!DEMO_WALLET\) \{/, 'Wallet actions refuse old links');
   assert.match(fs.readFileSync(path.join(__dirname, '../src/screens/scanner.tsx'), 'utf8'), /IS_SHARED_BACKEND && \(!BARCODE_SCANNER \|\| !DEMO_WALLET\)/, 'No wallet QR scanning');
 });

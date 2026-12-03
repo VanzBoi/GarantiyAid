@@ -405,8 +405,8 @@ export function WalletScreen() {
             </Card>) : <Notice>{t('No earlier claim records yet.', 'Wala pay miaging claim records.')}</Notice>}
           </> : null}
           {aid.supported && DEMO_WALLET && (canTransfer || entries.length > 0) && <>
-            {/* The demo wallet stays for simulated transfers; the pickups above never depend on it. */}
-            <SectionHeader title={t('Demo wallet', 'Demo wallet')} />
+            {/* The wallet stays for simulated transfers; the pickups above never depend on it. */}
+            <SectionHeader title={t('Wallet', 'Wallet')} />
             {wallet && !wallet.wallet && canCreateWallet ? (
               <Button variant="outline" icon={Plus} onPress={() => router.push('/wallet-action/create')}>
                 {t('Create wallet', 'Paghimo og wallet')}
