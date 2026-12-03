@@ -141,12 +141,16 @@ export function FaceSetupScreen() {
   // The selfie keeps failing against the ID photo, or that photo cannot be used: lead with the office.
   const officeFirst = problem === 'id_unreadable' || problem === 'office' || failedTries >= FACE_TRIES_BEFORE_OFFICE;
   return <Page title={title}>
-    <ScreenIntro icon={ScanFace} tone={kind === 'enrolled' ? 'green' : 'primary'}
-      title={kind === 'enrolled' ? t('Face setup complete', 'Kompleto na ang face setup') : kind === 'review' ? t('Pending review', 'Naghulat sa pagsusi') : t('Register your face', 'Irehistro ang imong nawong')}
-      subtitle={t('Staff check this face at pickups that use face verification. Only the camera is used here; you do not upload an ID.',
-        'Kini nga nawong ang susihon sa staff sa mga pickup nga naggamit og face verification. Camera ra ang gamiton dinhi; dili ka mag-upload og ID.')} />
+    <ScreenIntro icon={ScanFace} tone={kind === 'enrolled' ? 'green' : kind === 'office' ? 'amber' : 'primary'}
+      title={kind === 'enrolled' ? t('Face setup complete', 'Kompleto na ang face setup') : kind === 'review' ? t('Pending review', 'Naghulat sa pagsusi')
+        : kind === 'office' ? t('Face setup at your barangay office', 'Face setup sa imong barangay office') : t('Register your face', 'Irehistro ang imong nawong')}
+      subtitle={kind === 'office'
+        ? t('This phone cannot register your face yet. Staff register it in person, and it then shows here as complete.',
+          'Dili pa makarehistro niini nga phone ang imong nawong. Ang staff ang morehistro sa personal, ug unya makita dinhi nga kompleto na.')
+        : t('Staff check this face at pickups that use face verification. Only the camera is used here; you do not upload an ID.',
+          'Kini nga nawong ang susihon sa staff sa mga pickup nga naggamit og face verification. Camera ra ang gamiton dinhi; dili ka mag-upload og ID.')} />
 
-    {kind !== 'enrolled' && kind !== 'review' && kind !== 'blocked' ? (pickupNeedsFace(overview, wallet)
+    {kind !== 'enrolled' && kind !== 'review' && kind !== 'blocked' && kind !== 'office' ? (pickupNeedsFace(overview, wallet)
       ? <Notice tone="warning">{t('Your assigned pickup checks your face, so finish this before the pickup.', 'Ang imong gi-assign nga pickup mosusi sa imong nawong, busa humana kini sa dili pa ang pickup.')}</Notice>
       : <Txt variant="small">{t('Optional for now: pickups that use only your QR do not need it. You can set it up any time.', 'Opsyonal sa pagkakaron: ang mga pickup nga QR ra ang gamiton dili kinahanglan niini. Mahimo nimo kini i-set up bisan kanus-a.')}</Txt>) : null}
     {result === 'enrolled' ? <Notice tone="success">{t('Face setup complete. Staff match your face at your pickup.', 'Kompleto na ang face setup. Itugma sa staff ang imong nawong sa imong pickup.')}</Notice> : null}
@@ -167,7 +171,7 @@ export function FaceSetupScreen() {
       'Kinahanglan ma-verify una ang imong identity sa dili pa ka makarehistro sa imong nawong sa phone. O pangayo sa barangay facilitator nga irehistro ang imong nawong sa personal.')}
       action={{ label: t('Verify my identity', 'I-verify ang akong identity'), go: () => router.push('/identity') }} /> : null}
     {kind === 'inactive' ? <NextStep t={t} text={t('Your beneficiary record is not active. Contact your barangay office.', 'Dili aktibo ang imong rekord isip benepisyaryo. Kontaka ang imong barangay office.')} /> : null}
-    {kind === 'office' ? <OfficeStep t={t} tries={failedTries} /> : null}
+    {kind === 'office' ? <OfficeStep t={t} tries={failedTries} onRefresh={() => void refreshBiometrics()} refreshing={biometricsLoading} /> : null}
     {kind === 'service' ? <NextStep t={t} text={t('Face registration on the phone is not available right now. Try again later, or ask your barangay facilitator to register your face in person.',
       'Dili magamit karon ang pagrehistro sa nawong sa phone. Sulayi unya, o pangayo sa barangay facilitator nga irehistro ang imong nawong sa personal.')} /> : null}
     {kind === 'review' ? <NextStep t={t} text={t('Staff are checking your face setup because it looks like another saved profile. Wait for their decision; you get a notice.',
@@ -198,20 +202,25 @@ export function FaceSetupScreen() {
       <Txt variant="small">{t('A replacement must also pass the live check and match your verified identity.', 'Ang ilis kinahanglan usab mopasar sa live check ug motugma sa imong verified nga identity.')}</Txt>
     </> : null}
 
-    <Button variant="outline" loading={biometricsLoading} disabled={sending} onPress={() => void refreshBiometrics()}>{t('Refresh status', 'I-refresh ang kahimtang')}</Button>
+    {kind !== 'office' ? <Button variant="outline" loading={biometricsLoading} disabled={sending} onPress={() => void refreshBiometrics()}>{t('Refresh status', 'I-refresh ang kahimtang')}</Button> : null}
   </Page>;
 }
 
 /** Face registration with the barangay facilitator: what to bring, and a way to reach staff from the app. */
-function OfficeStep({ t, tries }: { t: Translate; tries: number }) {
+function OfficeStep({ t, tries, onRefresh, refreshing }: { t: Translate; tries: number; onRefresh?: () => void; refreshing?: boolean }) {
   return <Card style={{ gap: 10 }}>
     <Txt variant="label">{t('Register your face at your barangay office', 'Irehistro ang imong nawong sa imong barangay office')}</Txt>
     <Txt variant="small">{tries >= FACE_TRIES_BEFORE_OFFICE
       ? t('Your selfie did not match the photo on your ID after several tries. That ID photo may be small or unclear. Your barangay facilitator can register your face in person with a live photo.',
         'Wala motugma ang imong selfie sa litrato sa imong ID human sa pipila ka pagsulay. Basin gamay o dili klaro kana nga litrato sa ID. Ang barangay facilitator makarehistro sa imong nawong sa personal gamit ang live nga litrato.')
-      : t('Your barangay facilitator registers your face in person with a live photo.', 'Ang barangay facilitator morehistro sa imong nawong sa personal gamit ang live nga litrato.')}</Txt>
-    <Txt variant="small">{t('Bring a valid ID. It is the same face profile staff check at pickups.', 'Pagdala og valid ID. Kini ang parehas nga face profile nga susihon sa staff sa mga pickup.')}</Txt>
+      : t('Why: your phone selfie is checked against the photo on the ID used to verify you. That photo was never matched to your face, cannot be read, or too many tries failed, so a person has to confirm it is you.',
+        'Nganong: ang imong selfie sa phone gitandi sa litrato sa ID nga gigamit sa pag-verify nimo. Kana nga litrato wala pa matugma sa imong nawong, dili mabasa, o daghan na ang napakyas nga pagsulay, busa kinahanglan nga tawo ang mokumpirma nga ikaw kini.')}</Txt>
+    <Txt variant="label">{t('At the office', 'Sa opisina')}</Txt>
+    <Txt variant="small">{t('1. Bring a valid ID. 2. Staff take a live photo of you in Biometric records. 3. This screen then shows "Face setup complete". It is the same face profile staff check at pickups.',
+      '1. Pagdala og valid ID. 2. Kuhaan ka sa staff og live nga litrato sa Biometric records. 3. Unya kini nga screen magpakita og "Kompleto na ang face setup". Kini ang parehas nga face profile nga susihon sa staff sa mga pickup.')}</Txt>
+    <Txt variant="small">{t('Staff already see your phone attempts on their system, so you do not need to explain them.', 'Makita na sa staff sa ilang sistema ang imong mga pagsulay sa phone, busa dili na nimo kinahanglan ipasabot.')}</Txt>
     <Button onPress={() => go('support')}>{t('Talk to staff', 'Pakigsulti sa staff')}</Button>
+    {onRefresh ? <Button variant="outline" loading={refreshing} onPress={onRefresh}>{t('I registered at the office · Refresh', 'Nakarehistro na ko sa opisina · I-refresh')}</Button> : null}
   </Card>;
 }
 

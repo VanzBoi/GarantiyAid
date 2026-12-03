@@ -151,4 +151,7 @@ test('precise face setup failures: close match, unreadable ID photo, liveness, a
   assert.match(screen, /const officeFirst = problem === 'id_unreadable' \|\| problem === 'office' \|\| failedTries >= FACE_TRIES_BEFORE_OFFICE;/);
   assert.match(screen, /variant=\{officeFirst \? 'outline' : 'primary'\}/, 'After two failed tries Retry is secondary');
   assert.match(screen, /kind === 'office' \? <OfficeStep/);
+  assert.match(screen, /kind === 'office' \? t\('Face setup at your barangay office'/, 'The title does not say "Only the camera is used here" when the office must register the face');
+  assert.match(screen, /I registered at the office · Refresh/, 'After the office visit, one tap reads the saved profile');
+  assert.match(screen, /kind !== 'office' \? \(pickupNeedsFace/, 'No "optional" line when only the office can register the face');
 });
