@@ -128,7 +128,7 @@ test('a face registered on the phone is matched by the facilitator, the QR and r
     const { revision } = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: login.linkId } });
     await staffCall(`/mobile-account-requests/${login.linkId}/identity`, admin.token, { body: { decision: 'APPROVE', revision, note: 'Synthetic.' } });
   }
-  assert.deepEqual({ ...(await api.getBiometrics(token)).selfEnrollment }, { available: true, reason: null });
+  assert.deepEqual((({ available, reason }) => ({ available, reason }))((await api.getBiometrics(token)).selfEnrollment ), { available: true, reason: null }, 'Newer servers add what the selfie is compared with (reference)');
 
   // 2. A spoof (no live face) and another person's face are refused, and nothing is stored.
   await assert.rejects(api.registerFaceForPickup(token, file('spoof.jpg', photo(7, { spoof: true }))), { code: 'BIOMETRIC_LIVENESS_FAILED' });

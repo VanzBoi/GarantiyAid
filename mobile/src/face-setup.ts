@@ -39,13 +39,14 @@ export function faceProfileUsable(data: BiometricOverview | null | undefined) {
     && !data.profile.simulated && data.profile.processorCompatible;
 }
 
-export type FaceProblem = 'no_profile' | 'liveness' | 'mismatch' | 'near_match' | 'id_unreadable' | 'office' | 'capture' | 'consent' | 'identity' | 'review' | 'changed' | 'outage' | 'busy' | 'other';
+export type FaceProblem = 'no_profile' | 'liveness' | 'mismatch' | 'near_match' | 'profile_mismatch' | 'id_unreadable' | 'office' | 'capture' | 'consent' | 'identity' | 'review' | 'changed' | 'outage' | 'busy' | 'other';
 
 const problemCodes: Record<Exclude<FaceProblem, 'outage' | 'busy' | 'other' | 'near_match'>, string[]> = {
   no_profile: ['BIOMETRIC_PROFILE_NOT_FOUND', 'BIOMETRIC_NOT_ENROLLED', 'BIOMETRIC_PROFILE_REQUIRED', 'FACE_PROFILE_REQUIRED', 'BIOMETRIC_PROFILE_INACTIVE'],
   liveness: ['BIOMETRIC_LIVENESS_FAILED', 'LIVENESS_FAILED', 'BIOMETRIC_REPLAY_DETECTED', 'BIOMETRIC_SPOOF_DETECTED'],
   mismatch: ['FACE_ID_MISMATCH', 'FACE_MISMATCH', 'BIOMETRIC_NO_MATCH', 'BIOMETRIC_MATCH_FAILED', 'BIOMETRIC_VERIFICATION_FAILED'],
   id_unreadable: ['ID_PORTRAIT_UNREADABLE'],
+  profile_mismatch: ['FACE_PROFILE_MISMATCH'],
   office: ['STAFF_ENROLLMENT_REQUIRED', 'FACE_SETUP_STAFF_REQUIRED'],
   capture: ['BIOMETRIC_CAPTURE_REJECTED', 'BIOMETRIC_FACE_COUNT_INVALID', 'BIOMETRIC_CAPTURE_TOO_SMALL', 'INVALID_BIOMETRIC_CAPTURE_CONTENT',
     'BIOMETRIC_CAPTURE_REQUIRED', 'SELFIE_REQUIRED'],
@@ -55,7 +56,7 @@ const problemCodes: Record<Exclude<FaceProblem, 'outage' | 'busy' | 'other' | 'n
   changed: ['IDENTITY_REVIEW_CHANGED', 'BIOMETRIC_PROFILE_ALREADY_EXISTS'],
 };
 /** Problems after which the next try should change something, and repeated ones point to the office. */
-export const FACE_MATCH_PROBLEMS: FaceProblem[] = ['mismatch', 'near_match', 'id_unreadable', 'liveness', 'capture'];
+export const FACE_MATCH_PROBLEMS: FaceProblem[] = ['mismatch', 'near_match', 'profile_mismatch', 'id_unreadable', 'liveness', 'capture'];
 /** After this many failed tries, the office is the main way forward and Retry becomes secondary. */
 export const FACE_TRIES_BEFORE_OFFICE = 2;
 
@@ -110,6 +111,11 @@ export function faceProblemText(problem: FaceProblem, mode: 'setup' | 'verify', 
       title: t('Almost a match', 'Hapit na motugma'),
       next: t('Retake the selfie in brighter, even light, facing the camera straight, without glasses or a cap.',
         'Kuhai pag-usab ang selfie sa mas hayag ug patas nga suga, diretso sa camera, walay antipara o kalo.'),
+    };
+    case 'profile_mismatch': return {
+      title: t('Did not match your registered face', 'Wala motugma sa imong narehistro nga nawong'),
+      next: t('A replacement must be the same person as the face already registered. If your face changed a lot, your barangay facilitator can register it again in person.',
+        'Ang ilis kinahanglan parehas nga tawo sa narehistro na nga nawong. Kung dako ang kausaban sa imong nawong, ang barangay facilitator makarehistro niini pag-usab sa personal.'),
     };
     case 'id_unreadable': return {
       title: t('The photo on your ID cannot be read', 'Dili mabasa ang litrato sa imong ID'),

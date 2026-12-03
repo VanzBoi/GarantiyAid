@@ -64,7 +64,7 @@ test('each refused registration or check maps to one problem with its own next s
   assert.equal(faceProblem('SOMETHING_NEW', 502), 'outage');
   assert.equal(faceProblem('RATE_LIMITED', 429), 'busy');
   assert.equal(faceProblem('SOMETHING_NEW', 400), 'other');
-  const texts = ['no_profile', 'liveness', 'mismatch', 'near_match', 'id_unreadable', 'office', 'capture', 'consent', 'identity', 'review', 'changed', 'outage', 'busy', 'other']
+  const texts = ['no_profile', 'liveness', 'mismatch', 'near_match', 'profile_mismatch', 'id_unreadable', 'office', 'capture', 'consent', 'identity', 'review', 'changed', 'outage', 'busy', 'other']
     .map(problem => faceProblemText(problem, 'verify', en).title);
   assert.equal(new Set(texts).size, texts.length, 'Every problem has its own title');
   assert.match(faceProblemText('outage', 'setup', en).next, /Nothing was saved/);
@@ -136,6 +136,8 @@ test('precise face setup failures: close match, unreadable ID photo, liveness, a
   assert.equal(faceProblem('ID_PORTRAIT_UNREADABLE', 422), 'id_unreadable');
   assert.equal(faceProblem('BIOMETRIC_LIVENESS_FAILED', 422), 'liveness');
   assert.equal(faceProblem('STAFF_ENROLLMENT_REQUIRED', 409), 'office');
+  assert.equal(faceProblem('FACE_PROFILE_MISMATCH', 422), 'profile_mismatch', 'A replacement must be the registered person');
+  assert.match(faceProblemText('profile_mismatch', 'setup', en).title, /registered face/);
   assert.equal(faceSetupKind(overview({ selfEnrollment: { available: false, reason: 'STAFF_ENROLLMENT_REQUIRED' } }), true), 'office',
     'No camera when the server needs staff to register the face');
   assert.match(faceProblemText('office', 'setup', en).title, /office/);

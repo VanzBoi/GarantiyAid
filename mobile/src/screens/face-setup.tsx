@@ -45,7 +45,9 @@ function SavedFaceCard({ data, t }: { data: BiometricOverview; t: Translate }) {
       <Badge tone={label.tone}>{label.text}</Badge>
     </Row>
     {data.profile ? <>
-      <DetailRow label={t('Registered by', 'Nagrehistro')} value={data.profile.selfEnrolled ? t('You, on this app', 'Ikaw, niini nga app') : t('Barangay staff', 'Barangay staff')} />
+      <DetailRow label={t('Registered by', 'Nagrehistro')} value={data.profile.enrollmentSource === 'REGISTRATION' ? t('Your registration selfie', 'Imong selfie sa pagrehistro')
+        : data.profile.enrollmentSource === 'STAFF' || (!data.profile.enrollmentSource && !data.profile.selfEnrolled) ? t('Barangay staff', 'Barangay staff')
+          : t('You, on this app', 'Ikaw, niini nga app')} />
       <DetailRow label={t('Registered on', 'Petsa sa pagrehistro')} value={formatDateTime(data.profile.enrolledAt)} />
       <DetailRow label={t('Last successful check', 'Kataposang malampuson nga pagsusi')} value={data.profile.lastVerifiedAt ? formatDateTime(data.profile.lastVerifiedAt) : t('None yet', 'Wala pa')} />
     </> : null}

@@ -2,6 +2,7 @@ import { NotificationSettings } from './notification-settings';
 import { ProfileChangeLines } from './requests';
 import { editProfileMode, openProfileChange, profileChangeOf } from '../profile-change';
 import { requestDate } from '../my-requests';
+import { displayMobile } from '../contact';
 import { SupportContent } from './support';
 import { DocumentChecklist } from './document-checklist';
 import { DocumentPreview } from './document-preview';
@@ -1062,6 +1063,8 @@ function OfficialRecord({ beneficiary }: { beneficiary: Beneficiary }) {
       <DetailRow label={t('Birth date', 'Petsa sa pagkatawo')} value={requestDate(beneficiary.birthDate)} />
       <DetailRow label={t('House no. and street', 'Numero sa balay ug dalan')} value={beneficiary.address} />
       <DetailRow label={t('Barangay and city', 'Barangay ug siyudad')} value={barangay ? `${barangay.barangayName}, ${barangay.city}` : '—'} />
+      <DetailRow label={t('Mobile number', 'Numero sa cellphone')} value={displayMobile(beneficiary.contactNumber)} />
+      {beneficiary.email ? <DetailRow label={t('Email', 'Email')} value={beneficiary.email} /> : null}
     </Card>
     <Txt variant="small">{t('This is your official record at the barangay office. It changes only when staff approve a change.', 'Kini ang imong opisyal nga rekord sa barangay office. Mausab ra kini kung aprobahan sa staff ang kausaban.')}</Txt>
     {mode === 'read_only' ? <>
@@ -1201,7 +1204,9 @@ function ProfileForm({ beneficiary }: { beneficiary: Beneficiary }) {
       <Card>
         <DetailRow label={t('Birth date', 'Petsa sa pagkatawo')} value={birthDate} />
         <DetailRow label={t('Sex', 'Sekso')} value={sex} />
-        <DetailRow label={t('Mobile number', 'Numero sa cellphone')} value={beneficiary.contactNumber} />
+        <DetailRow label={t('Mobile number', 'Numero sa cellphone')} value={displayMobile(beneficiary.contactNumber)} />
+        <Txt variant="caption">{t('Verified by SMS and sent with your registration. To use another number, sign in with it.',
+          'Na-verify pinaagi sa SMS ug ipadala uban sa imong rehistro. Aron mogamit og laing numero, mag-sign in gamit kini.')}</Txt>
         <DetailRow
           label={t('Account status', 'Kahimtang sa account')}
           value={beneficiary.status.charAt(0).toUpperCase() + beneficiary.status.slice(1)}

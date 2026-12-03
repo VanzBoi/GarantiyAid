@@ -269,9 +269,11 @@ export type BiometricOverview = {
   consent: null | { id: string; version: string; status: string; consentedAt: string; revokedAt: string | null; retentionUntil: string };
   profile: null | { id: string; consentId: string; status: string; simulated: boolean; processorCompatible: boolean; livenessPassed?: boolean; enrolledAt: string; lastVerifiedAt: string | null;
     /** True when the beneficiary registered this face from the app (staff backends with face_enrollment). */
-    selfEnrolled?: boolean };
+    selfEnrolled?: boolean;
+    /** Where the profile came from: the registration selfie, a selfie in this app, or staff (newer office servers). */
+    enrollmentSource?: 'REGISTRATION' | 'MOBILE' | 'STAFF' | string };
   /** Staff backends with face_enrollment: whether this person may register their own face now, and why not. */
-  selfEnrollment?: { available: boolean; reason: string | null };
+  selfEnrollment?: { available: boolean; reason: string | null; /** What the selfie is compared with, e.g. PHOTO_ID. */ reference?: string };
 };
 export type BiometricConsentInput = { consentVersion: string; retentionUntil: string; expectedConsentId: string | null };
 
@@ -902,6 +904,8 @@ export type BurialReferral = {
 export type RegistrationDetails = {
   firstName: string; middleName: string | null; lastName: string; birthDate: string; sex: 'FEMALE' | 'MALE' | 'UNKNOWN';
   address: string; sitioPurok: string | null; barangayId?: string;
+  /** The account's SMS-verified mobile number (+639…), and its email only when verified; the server trusts the login. */
+  contactNumber?: string; email?: string;
 };
 export type BurialDetails = { deceasedName: string; deathDate: string; relationship: string; purpose: string };
 /** A document listed in a submission; the file itself is sent in the same order. */
@@ -1031,10 +1035,12 @@ export async function submitIntake(accessToken: string, input: IntakeSubmission,
   documents.forEach((item) => appendFile(body, 'documents', item.file));
   if (input.kind === 'REGISTRATION') appendFile(body, 'selfie', input.selfie);
   const url = `${API_URL}/intakes`;
-  type Reply = { data?: { intake: Intake }; error?: { code?: string; message?: string; details?: { fields?: { field: string; message: string }[] } } };
+  type Reply = { data?: { intake: Intake }; error?: { code?: string; message?: string; details?: { fields?: { field: string; message: string }[] } & Record<string, unknown> } };
+  // Field errors become `fields`; the rest of the details (such as nextAllowedAt or the open request) stay readable.
   const fail = (status: number, reply: Reply | null) => new ApiRequestError(reply?.error?.code ?? 'REQUEST_FAILED',
     reply?.error?.message ?? 'The request could not be sent.', status,
-    Array.isArray(reply?.error?.details?.fields) ? Object.fromEntries(reply.error.details.fields.map((item) => [item.field, item.message])) : undefined);
+    Array.isArray(reply?.error?.details?.fields) ? Object.fromEntries(reply.error.details.fields.map((item) => [item.field, item.message])) : undefined,
+    reply?.error?.details ?? undefined);
   // XMLHttpRequest reports upload progress on phones; fetch is used where it is not available.
   if (typeof XMLHttpRequest === 'undefined') {
     let response: Response;

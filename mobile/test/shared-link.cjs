@@ -12,7 +12,7 @@ const load = (file) => import(pathToFileURL(path.join(shared, file)).href);
  * backend: the app sends the registration request with a photo ID and a live selfie, the face check matches (a
  * local face-service fixture), and an administrator links the account. Returns the linked beneficiary id.
  */
-async function linkPhone({ t, base, api, token, contactNumber, person, identityAtLink = false, pickupFaceConsent }) {
+async function linkPhone({ t, base, api, token, contactNumber, person, identityAtLink = false, pickupFaceConsent, contact = {} }) {
   const [{ default: prisma }, { issueAccessToken }, { env }] = await Promise.all([
     load('src/lib/prisma.js'), load('src/modules/auth/auth.service.js'), load('src/config/env.js'),
   ]);
@@ -42,7 +42,7 @@ async function linkPhone({ t, base, api, token, contactNumber, person, identityA
     const photo = (name) => ({ uri: `blob:${name}`, name, type: 'image/jpeg', blob: new Blob([jpeg], { type: 'image/jpeg' }) });
     const sent = await api.submitIntake(token, { kind: 'REGISTRATION', photoIdIndex: 0, selfie: photo('selfie.jpg'), pickupFaceConsent,
       details: { firstName: person.firstName, middleName: null, lastName: person.lastName, birthDate: person.birthDate, sex: 'FEMALE',
-        address: person.address, sitioPurok: null, barangayId: person.barangayId },
+        address: person.address, sitioPurok: null, barangayId: person.barangayId, ...contact },
       documents: [{ documentType: 'VALID_ID', file: photo('id-front.jpg') }] });
     const check = await staffCall(`/mobile-account-requests/intakes/${sent.intakeId}/face-check`, { revision: sent.revision, beneficiaryId });
     assert.equal(check.result, 'MATCHED');

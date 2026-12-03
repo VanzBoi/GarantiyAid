@@ -125,7 +125,7 @@ test('face-only setup: enroll without an ID, one profile for phone and staff, an
 
   // 1. Face setup opens straight to the camera: no ID upload, consent then a live selfie.
   let overview = await api.getBiometrics(token);
-  assert.deepEqual({ ...overview.selfEnrollment }, { available: true, reason: null });
+  assert.deepEqual((({ available, reason }) => ({ available, reason }))(overview.selfEnrollment ), { available: true, reason: null }, 'Newer servers add what the selfie is compared with (reference)');
   assert.equal(face.faceSetupKind(overview, true), 'capture');
   const consent = await api.giveBiometricConsent(token, { consentVersion: overview.policy.version, retentionUntil: overview.policy.retentionUntil, expectedConsentId: null });
 
@@ -160,7 +160,9 @@ test('face-only setup: enroll without an ID, one profile for phone and staff, an
 
   // 4. A valid session alone cannot replace the face: another person's re-enrollment is refused and the profile is
   //    unchanged; a second first-enrollment is refused too.
-  await assert.rejects(api.registerFaceForPickup(token, file('swap.jpg', stranger()), { reenroll: true }), (error) => error.code === 'FACE_ID_MISMATCH');
+  // Newer servers compare a replacement with the registered face itself (FACE_PROFILE_MISMATCH); older ones with the ID.
+  await assert.rejects(api.registerFaceForPickup(token, file('swap.jpg', stranger()), { reenroll: true }),
+    (error) => ['FACE_PROFILE_MISMATCH', 'FACE_ID_MISMATCH'].includes(error.code) && ['profile_mismatch', 'mismatch'].includes(problem(error)));
   await assert.rejects(api.registerFaceForPickup(token, file('again.jpg', own())), (error) => error.code === 'BIOMETRIC_PROFILE_ALREADY_EXISTS' && problem(error) === 'changed');
   const afterSwap = await prisma.biometricData.findUniqueOrThrow({ where: { beneficiaryId } });
   assert.deepEqual(afterSwap, stored, 'The registered face is untouched');

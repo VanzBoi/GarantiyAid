@@ -17,6 +17,7 @@ import {
   intakeProgram, isLinked, newRequestId, offersRegistrationFaceSetup, submitIntake, type BurialReferral, type Intake, type IntakeDocument, type OpenProgram, type ProgramRequirement,
 } from '../api';
 import { burialReferralStep } from '../burial-referral';
+import { displayMobile, registrationContact } from '../contact';
 import { documentsNeeded, openProfileChange, PROFILE_FIELDS, profileChangeGroup, profileChangeOf, profileChangeProblems, profileChanges, profileValues, type ProfileChanges, type ProfileValues } from '../profile-change';
 import { burialGroup, burialPrefill, canRequestBurialAgain, programGroup, REQUEST_GROUPS, requestDate, type BurialPrefill, type RequestGroup } from '../my-requests';
 import { prepareDocumentFile } from '../document-file';
@@ -399,7 +400,9 @@ export function RegistrationRequestScreen() {
       const sent = await submitIntake(accessToken, {
         kind: 'REGISTRATION', ...(intake?.status === 'CORRECTION' ? { revision: intake.revision } : {}),
         details: { firstName: d.firstName.trim(), middleName: d.middleName.trim() || null, lastName: d.lastName.trim(), birthDate: d.birthDate,
-          sex: d.sex || 'UNKNOWN', address: d.address.trim(), sitioPurok: d.sitioPurok.trim() || null, barangayId: beneficiary.barangayId },
+          sex: d.sex || 'UNKNOWN', address: d.address.trim(), sitioPurok: d.sitioPurok.trim() || null, barangayId: beneficiary.barangayId,
+          // The number this account verified by SMS, so staff do not type it again.
+          ...registrationContact(beneficiary) },
         documents, photoIdIndex: draft.documents.indexOf(photoId), selfie: { uri: selfie, name: 'selfie.jpg', type: 'image/jpeg' },
         ...(program ? { programId: program.id } : {}),
         pickupFaceConsent: offersFaceSetup && !!draft.pickupFace,
@@ -459,6 +462,7 @@ export function RegistrationRequestScreen() {
           </View>
           <Field label={t('House no., street', 'Numero sa balay, dalan')} value={d.address} onChangeText={(v) => setDetail('address', v)} maxLength={500}
             error={missing.address ? t('Enter your complete address.', 'Isulod ang kompleto nimong adres.') : fieldError(targets.has('address'), t)} />
+          <ContactDetails t={t} account={beneficiary} />
           <Field label={t('Sitio / Purok (optional)', 'Sitio / Purok (opsyonal)')} value={d.sitioPurok} onChangeText={(v) => setDetail('sitioPurok', v)} maxLength={120} error={fieldError(targets.has('sitioPurok'), t)} />
         </Card>
       ) : null}
@@ -563,6 +567,7 @@ export function RegistrationRequestScreen() {
             <Txt>{[d.firstName, d.middleName, d.lastName].filter(Boolean).join(' ')}</Txt>
             <Txt variant="small">{d.birthDate} · {d.sex === 'FEMALE' ? t('Female', 'Babaye') : d.sex === 'MALE' ? t('Male', 'Lalaki') : t('Prefer not to say', 'Dili gusto isulti')}</Txt>
             <Txt variant="small">{[d.address, d.sitioPurok].filter(Boolean).join(', ')}</Txt>
+            <ContactDetails t={t} account={beneficiary} compact />
           </Card>
           <Card style={{ gap: 8 }}>
             <View style={s.row}><IdCard size={18} color={c.primary} /><Txt variant="label" style={{ flex: 1 }}>{t('Documents and ID', 'Mga dokumento ug ID')}</Txt><TextLink onPress={() => set({ step: 2 })}>{t('Edit', 'Usba')}</TextLink></View>
@@ -701,6 +706,22 @@ export function BurialRequestScreen() {
       {error ? <Notice tone="error">{error}</Notice> : null}
     </Page>
   );
+}
+
+/** The verified mobile number (and verified email) that goes with a registration; read-only, never typed. */
+function ContactDetails({ t, account, compact = false }: { t: Translate; account: { contactNumber?: string | null; email?: string | null } | null; compact?: boolean }) {
+  const contact = registrationContact(account);
+  if (!contact.contactNumber && !contact.email) return null;
+  return <View style={{ gap: 4, ...(compact ? {} : { paddingTop: 4 }) }}>
+    {!compact ? <Txt variant="label">{t('Contact details', 'Detalye sa kontak')}</Txt> : null}
+    {contact.contactNumber ? <View style={s.row}>
+      <Txt variant="small" style={{ flex: 1 }}>{t('Mobile number', 'Numero sa cellphone')}: {displayMobile(contact.contactNumber)}</Txt>
+      <Badge tone="success">{t('Verified', 'Verified')}</Badge>
+    </View> : null}
+    {contact.email ? <Txt variant="small">{t('Email', 'Email')}: {contact.email}</Txt> : null}
+    {!compact ? <Txt variant="caption">{t('Sent with your request so staff do not type it again. To use another number, sign in with it.',
+      'Ipadala uban sa imong request aron dili na i-type sa staff. Aron mogamit og laing numero, mag-sign in gamit kini.')}</Txt> : null}
+  </View>;
 }
 
 // ───────────── Profile change request (servers with profile_change_requests) ─────────────
