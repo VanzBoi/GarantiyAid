@@ -1,0 +1,166 @@
+diff --git a/src/modules/beneficiaries/mobileAccount.routes.js b/src/modules/beneficiaries/mobileAccount.routes.js
+index f30d7ef..2f3fa71 100644
+--- a/src/modules/beneficiaries/mobileAccount.routes.js
++++ b/src/modules/beneficiaries/mobileAccount.routes.js
+@@ -19,8 +19,9 @@ import { beneficiaryAccessScope, BENEFICIARY_CREATE_ROLES } from "./beneficiary.
+ import { assertNoPotentialDuplicateBeneficiary, beneficiarySelect, createBeneficiaryRecord } from "./beneficiary.service.js";
+ import { createBeneficiarySchema } from "./beneficiary.schemas.js";
+ import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
+-import { assertIntakeMatch, burialIntakeDecisionSchema, compareIntakeFace, completeRegistrationIntake, finishIntake, getStaffIntake, intakeCorrectionSchema, intakeDetailsSelect, intakeStaffScope, intakeToResponse, readIntakeSelfie, reviewBurialIntake } from "../mobile/mobileIntake.service.js";
++import { approveIdentityAtLink, assertIntakeMatch, burialIntakeDecisionSchema, compareIntakeFace, completeRegistrationIntake, finishIntake, getStaffIntake, intakeCorrectionSchema, intakeDetailsSelect, intakeStaffScope, intakeToResponse, readIntakeSelfie, reviewBurialIntake } from "../mobile/mobileIntake.service.js";
+ import { DELETED_MOBILE_LOGIN_ISSUER, lockMobileAccount } from "../mobile/mobile.service.js";
++import { notifyBeneficiaries } from "../mobile/mobileUpdates.service.js";
+ 
+ const requestSchema = createBeneficiarySchema.pick({ firstName: true, middleName: true, lastName: true, birthDate: true }).extend({
+   barangayId: z.uuid(), revision: z.number().int().positive().optional(),
+@@ -301,7 +302,7 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
+   const scope = beneficiaryAccessScope(req.staffUser);
+   const ipAddress = clientIpAddress(req);
+   try {
+-    const { account, registrationProgram, notifications, transferredSessions = [], mobileLoginId } = await prisma.$transaction(async tx => {
++    const { account, registrationProgram, notifications, transferredSessions = [], mobileLoginId, identityApproved } = await prisma.$transaction(async tx => {
+       let { beneficiaryId } = req.validatedBody;
+       const existing = await tx.mobileBeneficiaryAccount.findFirst({ where: { accountId, ...scope }, select: {
+         ...accountSelect, phoneLogin: { select: { accountId: true, verifiedAt: true } },
+@@ -355,18 +356,23 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
+       });
+       if (updated.count !== 1) throw conflict();
+       const completion = intake && linking ? await completeRegistrationIntake(tx, intake, beneficiaryId) : null;
++      const identityApproved = Boolean(completion) && !inPerson && await approveIdentityAtLink(tx, {
++        accountId, intake, photoIdDocumentId: completion.photoIdDocumentId, staffUserId: req.auth.userId });
+       if (intake && !linking) await finishIntake(tx, intake, "CORRECTION", { note: decision === "RECOVERY" ? "Contact the barangay office for account recovery." : note, targets: targets ?? [] });
+       await tx.auditLog.create({ data: {
+         userId: req.auth.userId, action: linking ? "MOBILE_ACCOUNT_LINKED" : decision === "RECOVERY" ? "MOBILE_ACCOUNT_RECOVERY_REFERRED" : "MOBILE_LINK_REJECTED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
+         ipAddress, details: { beneficiaryId: beneficiaryId ?? null, revision: revision + 1, note,
+-          ...(inPerson && { verificationMethod, intakeId: intake.intakeId, intakeRevision: evidenceRevision, faceCheckResult: intake.faceCheck.result }) },
++          ...(inPerson && { verificationMethod, intakeId: intake.intakeId, intakeRevision: evidenceRevision, faceCheckResult: intake.faceCheck.result }),
++          ...(identityApproved && { identityAutoApproved: true, faceCheckSource: intake.faceCheck.source, identityDocumentId: completion.photoIdDocumentId }) },
+       } });
+       const account = await tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId }, select: accountSelect });
+-      return { account, registrationProgram: completion?.registrationProgram, notifications: completion?.notifications ?? [], mobileLoginId: existing.phoneLogin?.accountId };
++      return { account, registrationProgram: completion?.registrationProgram, notifications: completion?.notifications ?? [], mobileLoginId: existing.phoneLogin?.accountId,
++        identityApproved: identityApproved ? { beneficiaryId } : null };
+     }, { isolationLevel: "Serializable" });
+     for (const session of transferredSessions) closeMobileSessionSockets(session.sessionId);
+     publishMobileAccountUpdated(mobileLoginId);
+     for (const notice of notifications) publishStaffNotificationCreated(notice);
++    if (identityApproved) await notifyBeneficiaries([{ beneficiaryId: identityApproved.beneficiaryId, type: "IDENTITY_APPROVED", key: `identity:${accountId}:link` }]);
+     res.json({ success: true, data: { account: { ...account, registrationProgram } } });
+   } catch (error) {
+     if (error.code === "P2034" || (decision === "TRANSFER" && error.code === "P2002")) throw conflict();
+diff --git a/src/modules/mobile/mobileIntake.service.js b/src/modules/mobile/mobileIntake.service.js
+index e9f6ae2..de462d3 100644
+--- a/src/modules/mobile/mobileIntake.service.js
++++ b/src/modules/mobile/mobileIntake.service.js
+@@ -237,13 +237,15 @@ export async function assertIntakeMatch(database, intake, beneficiaryId) {
+ 
+ async function attachIntakeFiles(tx, intake, beneficiaryId) {
+   const attachments = [];
+-  for (const { fileId: _fileId, isPhotoId: _photoId, ...metadata } of intake.files) {
++  let photoIdDocumentId = null;
++  for (const { fileId: _fileId, isPhotoId, ...metadata } of intake.files) {
+     const existing = await tx.beneficiaryDocument.findFirst({ where: { beneficiaryId, checksum: metadata.checksum,
+       documentType: metadata.documentType, documentName: metadata.documentName, reviewStatus: { in: ["SUBMITTED", "ACCEPTED"] } }, select: { documentId: true } });
+     const { documentId } = existing ?? await tx.beneficiaryDocument.create({ data: { ...metadata, beneficiaryId, uploadedByBeneficiaryId: beneficiaryId }, select: { documentId: true } });
++    if (isPhotoId) photoIdDocumentId = documentId;
+     if (!attachments.some(item => item.documentId === documentId)) attachments.push({ documentId, label: (metadata.documentName || metadata.documentType.replaceAll("_", " ")).slice(0, 100) });
+   }
+-  return attachments;
++  return { attachments, photoIdDocumentId };
+ }
+ 
+ export async function finishIntake(tx, intake, status, correction = {}, referralId, details) {
+@@ -260,7 +262,7 @@ export async function finishIntake(tx, intake, status, correction = {}, referral
+ }
+ 
+ export async function completeRegistrationIntake(tx, intake, beneficiaryId) {
+-  await attachIntakeFiles(tx, intake, beneficiaryId);
++  const { photoIdDocumentId } = await attachIntakeFiles(tx, intake, beneficiaryId);
+   const program = intake.details.program;
+   let details;
+   let notifications = [];
+@@ -277,7 +279,28 @@ export async function completeRegistrationIntake(tx, intake, beneficiaryId) {
+     details = { ...intake.details, program: { ...program, application } };
+   }
+   await finishIntake(tx, intake, "COMPLETED", {}, undefined, details);
+-  return { registrationProgram: details?.program ?? null, notifications };
++  return { registrationProgram: details?.program ?? null, notifications, photoIdDocumentId };
++}
++
++const portraitTypes = ["VALID_ID", "PWD_ID", "SENIOR_CITIZEN_ID"];
++
++/**
++ * A link made on a MATCHED face check (live selfie vs the photo ID, or vs the saved face profile) already proves
++ * who the person is, and the linking staff confirmed it. Asking for another ID and selfie after the link repeats
++ * that check, so the identity is approved with the registration's photo ID. In-person links (no face check) keep
++ * identityStatus REQUIRED and the app still asks for the ID and selfie.
++ */
++export async function approveIdentityAtLink(tx, { accountId, intake, photoIdDocumentId, staffUserId, now = new Date() }) {
++  if (intake?.faceCheck?.result !== "MATCHED" || !photoIdDocumentId) return false;
++  const document = await tx.beneficiaryDocument.findUnique({ where: { documentId: photoIdDocumentId }, select: { documentType: true, reviewStatus: true } });
++  if (!document || !portraitTypes.includes(document.documentType) || !["SUBMITTED", "ACCEPTED"].includes(document.reviewStatus)) return false;
++  if (document.reviewStatus === "SUBMITTED") {
++    await tx.beneficiaryDocument.update({ where: { documentId: photoIdDocumentId },
++      data: { reviewStatus: "ACCEPTED", reviewedById: staffUserId, reviewedAt: now, reviewNotes: "Accepted at mobile account linking (face check matched)." } });
++  }
++  await tx.mobileBeneficiaryAccount.update({ where: { accountId },
++    data: { identityStatus: "APPROVED", identityDocumentId: photoIdDocumentId, identityNote: null } });
++  return true;
+ }
+ 
+ export async function reviewBurialIntake(intakeId, staff, input) {
+@@ -293,7 +316,7 @@ export async function reviewBurialIntake(intakeId, staff, input) {
+         const { beneficiaryId, status } = intake.account;
+         const active = status === "LINKED" && await tx.beneficiary.findFirst({ where: { beneficiaryId, status: "ACTIVE", ...beneficiaryAccessScope(staff) }, select: { beneficiaryId: true } });
+         if (!active) throw new AppError(409, "LINK_REQUIRED", "Link the applicant to an active beneficiary record before creating or updating a referral.");
+-        const attachments = await attachIntakeFiles(tx, intake, beneficiaryId);
++        const { attachments } = await attachIntakeFiles(tx, intake, beneficiaryId);
+         if (input.decision === "CREATE") {
+           const data = createBurialSchema.parse({ ...intake.details, ...input.office, beneficiaryId, attachments });
+           ({ referralId } = await tx.burialReferral.create({ data: { ...data, deathDate: new Date(`${data.deathDate}T00:00:00Z`), createdById: staff.userId }, select: { referralId: true } }));
+diff --git a/test/mobileIntake.integration.test.js b/test/mobileIntake.integration.test.js
+index 371d73b..b9b8bfd 100644
+--- a/test/mobileIntake.integration.test.js
++++ b/test/mobileIntake.integration.test.js
+@@ -180,6 +180,24 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
+   assert.equal(download.status, 200);
+   assert.deepEqual(download.data, await image.arrayBuffer());
+ 
++  // The link was made on a MATCHED face check: the identity is approved with the registration's photo ID,
++  // so the beneficiary is not asked for a second ID and selfie.
++  const linkedAccount = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: waiting.accountId } });
++  assert.equal(linkedAccount.identityStatus, "APPROVED");
++  assert.equal(linkedAccount.identityDocumentId, photoId.documentId);
++  const acceptedAtLink = await prisma.beneficiaryDocument.findUniqueOrThrow({ where: { documentId: photoId.documentId } });
++  assert.equal(acceptedAtLink.reviewStatus, "ACCEPTED");
++  assert.equal(acceptedAtLink.reviewedById, admin.user.userId);
++  const autoApprovalAudit = await prisma.auditLog.findFirst({ where: { action: "MOBILE_ACCOUNT_LINKED", recordId: waiting.accountId } });
++  assert.equal(autoApprovalAudit.details.identityAutoApproved, true);
++  assert.equal(autoApprovalAudit.details.identityDocumentId, photoId.documentId);
++  const profileAfterLink = (await request("/mobile/beneficiaries/me", mobile)).data;
++  assert.equal(profileAfterLink.identityStatus, "APPROVED");
++  assert.equal(profileAfterLink.isVerified, true);
++  // The ID-and-selfie review below is still how an in-person link (no face check) is verified; start it from there.
++  await prisma.mobileBeneficiaryAccount.update({ where: { accountId: waiting.accountId }, data: { identityStatus: "REQUIRED", identityDocumentId: null } });
++  await prisma.beneficiaryDocument.update({ where: { documentId: photoId.documentId }, data: { reviewStatus: "SUBMITTED", reviewedById: null, reviewedAt: null, reviewNotes: null } });
++
+   const identityCapture = new FormData();
+   identityCapture.append("documentId", photoId.documentId);
+   identityCapture.append("consentId", consentId);
+@@ -217,11 +235,14 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
+   const identityTitles = ["Identity approved", "Identity check returned"];
+   const inbox = (await request("/mobile/beneficiaries/me/notifications", mobile)).data;
+   const identityNotices = inbox.filter(notice => identityTitles.includes(notice.title));
+-  assert.deepEqual(identityNotices.map(notice => notice.title).sort(), identityTitles);
++  // One "Identity approved" from the link (face check matched), then the returned and approved ID-and-selfie review.
++  assert.deepEqual(identityNotices.map(notice => notice.title).sort(), ["Identity approved", "Identity approved", "Identity check returned"]);
+   assert.ok(identityNotices.every(notice => notice.notificationType === "account" && notice.titleBs && notice.messageBs));
+   const { dispatchMobilePushes } = await import("../src/modules/mobile/mobilePush.dispatcher.js");
+   const deliveries = await dispatchMobilePushes({ sender: async messages => {
+-    assert.deepEqual(messages.map(message => message.data.notificationId).sort(), identityNotices.map(notice => notice.id).sort());
++    // The link-time notice came before this phone registered for push, so only the two review notices are pushed.
++    assert.equal(messages.length, 2);
++    assert.ok(messages.every(message => identityNotices.some(notice => notice.id === message.data.notificationId)));
+     assert.ok(messages.every(message => message.to === pushToken && message.body.includes("bag-ong update sa imong account")));
+     return messages.map((_, index) => ({ ok: true, ticketId: `fixture-identity-${index}` }));
+   } });

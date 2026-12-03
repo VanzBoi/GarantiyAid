@@ -71,7 +71,7 @@ test('Home progress counts a released claim for the scheduled event even before 
   const matched = linkedMatched[1];
   assert.deepEqual([matched.label, matched.state], ['ID and selfie sent · Waiting for Admin approval', 'current']);
   assert.deepEqual([...exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED', identityStatus: 'APPROVED' }, overview, null).slice(0, 2).map((step) => step.label)],
-    ['Account linked', 'Identity approved']);
+    ['Account linked', 'Identity verified']);
   assert.match(matched.caption, /Next step: Admin/);
   // Before the barangay office links the account, the first step is that link, shown as needing a correction when sent back.
   const unlinked = exports.claimProgress(t, { id: 'me', linkStatus: 'REJECTED' }, { enrollments: [], nextSchedule: null }, null);

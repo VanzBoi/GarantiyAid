@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { startAtSelfieReview } = require('./shared-link.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -78,6 +79,7 @@ test('the identity check in the app and the face setup on the web do not undo ea
     const { revision } = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId } });
     const linked = await staffCall(`/mobile-account-requests/${accountId}/decision`, admin, { decision: 'LINK', revision, intakeRevision: check.data.revision, beneficiaryId, confirmedIdentity: true, note: 'Synthetic record.' });
     assert.equal(linked.status, 200, linked.code);
+    await startAtSelfieReview(prisma, { accountId });
     return { token, beneficiaryId, accountId, face };
   };
   const sendIdentity = async (person, consentId) => {

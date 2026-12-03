@@ -12,7 +12,7 @@ const load = (file) => import(pathToFileURL(path.join(shared, file)).href);
  * backend: the app sends the registration request with a photo ID and a live selfie, the face check matches (a
  * local face-service fixture), and an administrator links the account. Returns the linked beneficiary id.
  */
-async function linkPhone({ t, base, api, token, contactNumber, person }) {
+async function linkPhone({ t, base, api, token, contactNumber, person, identityAtLink = false }) {
   const [{ default: prisma }, { issueAccessToken }, { env }] = await Promise.all([
     load('src/lib/prisma.js'), load('src/modules/auth/auth.service.js'), load('src/config/env.js'),
   ]);
@@ -55,7 +55,27 @@ async function linkPhone({ t, base, api, token, contactNumber, person }) {
     env.biometricProcessorMode = mode.processor; env.biometricRemoteEngine = mode.engine; env.biometricServiceUrl = mode.url;
   }
   assert.equal((await api.getOfficeLink(token)).status, 'linked');
+  // A backend with "identity approved at linking" approves the identity here (the face check matched). Most tests
+  // exercise the ID-and-selfie review that still follows an in-person link, so they start from REQUIRED unless
+  // they ask to keep the link's result.
+  if (!identityAtLink) await startAtSelfieReview(prisma, { beneficiaryId });
   return beneficiaryId;
 }
 
-module.exports = { linkPhone };
+/**
+ * A backend with "identity approved at linking" (proposal 12) approves the identity when the link's face check
+ * matched. Tests of the ID-and-selfie review, which still follows an in-person link, call this right after their
+ * link so they start from REQUIRED on either backend. Returns whether the link had approved the identity.
+ */
+async function startAtSelfieReview(prisma, where) {
+  const linked = await prisma.mobileBeneficiaryAccount.findFirstOrThrow({ where });
+  if (linked.identityStatus !== 'APPROVED') return false;
+  await prisma.mobileBeneficiaryAccount.update({ where: { accountId: linked.accountId }, data: { identityStatus: 'REQUIRED', identityDocumentId: null } });
+  if (linked.identityDocumentId) {
+    await prisma.beneficiaryDocument.update({ where: { documentId: linked.identityDocumentId },
+      data: { reviewStatus: 'SUBMITTED', reviewedById: null, reviewedAt: null, reviewNotes: null } });
+  }
+  return true;
+}
+
+module.exports = { linkPhone, startAtSelfieReview };

@@ -51,7 +51,7 @@ export function claimProgress(
       state: linkedNow ? 'done' : status.kind === 'correction' || status.kind === 'recovery' ? 'blocked' : 'current',
     } as TimelineStep, {
       label: linkedNow ? identityGuide(beneficiary.identityStatus, t).status : t('Verify your identity', 'I-verify ang imong identity'),
-      caption: identityDone ? t('The Admin confirmed you are the person on your photo ID', 'Nakumpirma sa Admin nga ikaw ang tawo sa imong photo ID')
+      caption: identityDone ? t('Your face matched your photo ID; no more selfies needed', 'Nagtugma ang imong nawong sa photo ID; wala nay laing selfie')
         : identity === 'review' ? t('Next step: Admin. Your Claim QR opens after approval.', 'Sunod nga lakang: Admin. Maablihan ang Claim QR human sa pag-aprobar.')
         : identity === 'correction' ? t('Send your photo ID and a live selfie again', 'Ipadala pag-usab ang photo ID ug live selfie')
         : linkedNow ? t('Send a photo ID and a live selfie; your Claim QR needs it', 'Ipadala ang photo ID ug live selfie; kinahanglan kini sa Claim QR')

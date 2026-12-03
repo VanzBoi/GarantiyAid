@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { startAtSelfieReview } = require('./shared-link.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -123,6 +124,7 @@ test('reinstalling or moving to a new number restores the same record and saved 
   const check = await ok(`/mobile-account-requests/intakes/${sent.intakeId}/face-check`, admin.token, { revision: sent.revision, beneficiaryId });
   link = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: linkId } });
   await ok(`/mobile-account-requests/${linkId}/decision`, admin.token, { decision: 'LINK', revision: link.revision, intakeRevision: check.revision, beneficiaryId, confirmedIdentity: true, note: 'Synthetic record.' });
+  await startAtSelfieReview(prisma, { accountId: linkId });
   await accountUpdated(waitingPhone);
   assert.equal((await api.getCurrentBeneficiary(token)).linkStatus, 'LINKED');
   assert.equal((await api.getIntakes(token)).find((item) => item.kind === 'REGISTRATION').status, 'COMPLETED');

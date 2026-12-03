@@ -8,6 +8,7 @@ const { randomUUID, randomInt } = require('node:crypto');
 const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
 const { tmpdir } = require('node:os');
+const { startAtSelfieReview } = require('./shared-link.cjs');
 
 // Runs this app's real API client against a local checkout of the staff backend (../../shared-backend) and its own
 // disposable database, following a beneficiary from sign-up to a QR pass that the staff web app scans.
@@ -109,6 +110,7 @@ test('a phone sign-up becomes a linked, identity-approved beneficiary whose QR p
   assert.equal(check.result, 'MATCHED');
   const { revision } = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: account.linkId } });
   await staffCall(`${review}/decision`, admin.token, { decision: 'LINK', revision, intakeRevision: check.revision, beneficiaryId, confirmedIdentity: true, note: 'Compared the fixture record.' });
+  await startAtSelfieReview(prisma, { accountId: account.linkId });
   link = await api.getOfficeLink(token);
   assert.equal(link.status, 'linked');
   assert.equal(link.profile.id, beneficiaryId);

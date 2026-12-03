@@ -456,3 +456,31 @@ Revert the commit.
 **Tests:** backend 560 tests, 547 pass, 0 fail (the rest are skipped). New: `test/simgateOtpDelivery.test.js`, and a status test in `test/simgateSms.test.js`.
 
 **Mobile side (already in the app):** after a minute without a code, the code screen now says what to do. It says the sign-up is already saved, gives a "Wrong number? Change it" link, and after two resends says the office's SMS phone may be offline and how to finish later with Log in.
+
+## 12. The identity is approved at linking, so there is no second selfie
+
+**Status:** proposed 2026-12-03. Patch: `identity-at-link.patch` (backend only, applies on `ac304b1`). No migration and no API change.
+
+**Problem:** a beneficiary registers in the app with a photo ID and a live selfie. Staff can LINK only after the face check is `MATCHED` (liveness, plus the selfie against the photo ID or the saved face profile), and they also confirm the identity (`confirmedIdentity: true`). After the link, `identityStatus` stays `REQUIRED`. The app then has to ask for the ID and a selfie again, and the Admin approves a second time. That repeats the check the link already passed.
+
+**What the patch does:**
+- In `LINK` or `REGISTER_AND_LINK`, when the link is not in-person and the intake face check is `MATCHED`, the same transaction:
+  - sets `identityStatus = APPROVED`, with `identityDocumentId` set to the registration's photo ID document;
+  - marks that document `ACCEPTED`, reviewed by the linking staff user, with the note "Accepted at mobile account linking (face check matched)".
+- It adds `identityAutoApproved`, `faceCheckSource` and `identityDocumentId` to the `MOBILE_ACCOUNT_LINKED` audit row.
+- It sends the existing `IDENTITY_APPROVED` notice to the beneficiary.
+- Only portrait IDs qualify (`VALID_ID`, `PWD_ID`, `SENIOR_CITIZEN_ID`).
+- What stays the same:
+  - In-person links (no face check) keep `REQUIRED`, and the app still asks for the ID and selfie.
+  - A face profile for pickups still needs its own biometric consent. No consent is created automatically.
+- `attachIntakeFiles` now also returns the photo ID's document ID. The burial path uses `{ attachments }`.
+
+**Tests:**
+- Backend: 556 tests, 543 pass, 0 fail, 13 skipped. `mobileIntake.integration.test.js` passes 5/5. It now checks the approval at link, the accepted ID, the audit row and the app profile (`isVerified: true`), and still covers the selfie review that follows an in-person link.
+- Mobile: all 15 integration tests pass against this patch when run one at a time; one more is skipped as before.
+  - New: `shared-identity-at-link.integration.cjs`. It checks that the app shows "Identity verified" and opens the QR pass with no selfie. On a backend without this patch it is skipped.
+  - In one long local run, some tests hit Prisma's 5-second transaction limit on the slow local test database. Unmodified `ac304b1` hits the same limit (3 of 4 failed in the same run), so it is not caused by this patch.
+
+**Mobile side (in the app):** the verified status now reads "Identity verified · Your face matched your photo ID and the office confirmed it. You do not need to send another selfie." The app already skips the selfie screen when `identityStatus` is `APPROVED`.
+
+**Accounts linked before this patch** stay `REQUIRED`. Approving them too would need a one-time script for links whose registration face check was `MATCHED`. That is not included.

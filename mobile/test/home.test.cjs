@@ -83,7 +83,7 @@ test('Home names the one account state and its single action, and hides record f
 test('a linked account with no enrollment says so, and never shows an approved enrollment', () => {
   const linked = person({ linkStatus: 'LINKED', identityStatus: 'APPROVED', isVerified: true });
   const none = home(baseState({ beneficiary: linked })).text;
-  assert.ok(none.includes('Account linked') && none.includes('Identity approved'), 'the hero shows the separate saved staff decisions');
+  assert.ok(none.includes('Account linked') && none.includes('Identity verified'), 'the hero shows the separate saved staff decisions');
   assert.ok(none.includes('You are not currently enrolled in an assistance program.') && none.includes('Browse programs'));
   assert.ok(!none.includes('Enrollment approved') && !none.includes('Application approved') && !none.includes('Link my account'));
   const unavailable = home(baseState({ beneficiary: linked, overview: null, overviewError: true })).text;

@@ -60,7 +60,8 @@ test('verify your identity: the matched selfie waits for the Admin; approval onl
   assert.deepEqual([matched.status, matched.actor, matched.yourTurn], ['ID and selfie sent · Waiting for Admin approval', 'Admin', false]);
   assert.equal(matched.action.target, 'refresh');
   assert.equal(g.identityGuide('MATCHED', bs).status, 'Napadala ang ID ug selfie · Naghulat sa pag-aprobar sa Admin');
-  assert.equal(g.identityGuide('APPROVED', en).status, 'Identity approved');
+  assert.equal(g.identityGuide('APPROVED', en).status, 'Identity verified');
+  assert.match(g.identityGuide('APPROVED', en).next, /do not need to send another selfie/);
   assert.equal(g.identityGuide('CORRECTION', en).actor, 'You');
   assert.equal(g.identityGuide(undefined, en).status, 'Not verified yet');
 });
