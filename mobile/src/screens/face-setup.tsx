@@ -3,18 +3,18 @@ import { Modal } from 'react-native';
 import { router } from 'expo-router';
 import { Camera, ScanFace, ShieldCheck } from 'lucide-react-native';
 import {
-  Badge, Button, Card, Checklist, DetailRow, Notice, Page, Row, ScreenIntro, SectionHeader, Txt,
+  Badge, Button, Card, Checklist, DetailRow, go, Notice, Page, Row, ScreenIntro, SectionHeader, Txt,
 } from '../components';
 import {
   ApiRequestError, getBiometrics, hasServerFeature, isLinked, registerFaceForPickup, verifyEnrolledFace, type BiometricOverview,
 } from '../api';
 import { useDemo } from '../state';
 import { formatDateTime, type Translate } from '../format';
-import { faceProblem, faceProblemText, faceProfileUsable, faceSetupKind, verifyOutcome, type FaceProblem } from '../face-setup';
+import { FACE_MATCH_PROBLEMS, FACE_TRIES_BEFORE_OFFICE, faceProblem, faceProblemText, faceProfileUsable, faceSetupKind, verifyOutcome, type FaceProblem } from '../face-setup';
 import { SelfieCamera } from './identity';
 import { pickupNeedsFace } from '../status-guide';
 
-const problemOf = (cause: unknown): FaceProblem => cause instanceof ApiRequestError ? faceProblem(cause.code, cause.status) : 'other';
+const problemOf = (cause: unknown): FaceProblem => cause instanceof ApiRequestError ? faceProblem(cause.code, cause.status, cause.details) : 'other';
 
 const captureTips = (t: Translate) => [
   { icon: 'light' as const, text: t('Stand in a well-lit area', 'Barog sa hayag nga lugar') },
@@ -69,6 +69,8 @@ export function FaceSetupScreen() {
   const [replacing, setReplacing] = useState(false);
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<FaceProblem | null>(null);
+  // Failed tries on this visit: after a few, the office is the way forward, not another selfie.
+  const [failedTries, setFailedTries] = useState(0);
   const [result, setResult] = useState<'enrolled' | 'review' | null>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; void refreshBiometrics(); return () => { mounted.current = false; }; }, []);
@@ -119,8 +121,10 @@ export function FaceSetupScreen() {
       }
       if (!mounted.current) return;
       setCamera(false);
-      setProblem(problemOf(cause));
-      if (problemOf(cause) === 'changed') void refreshBiometrics();
+      const found = problemOf(cause);
+      setProblem(found);
+      if (FACE_MATCH_PROBLEMS.includes(found)) setFailedTries((count) => count + 1);
+      if (found === 'changed' || found === 'office') void refreshBiometrics();
     } finally { if (mounted.current) setSending(false); }
   };
 
@@ -132,6 +136,8 @@ export function FaceSetupScreen() {
   }
 
   const shown = problem ? faceProblemText(problem, 'setup', t) : null;
+  // The selfie keeps failing against the ID photo, or that photo cannot be used: lead with the office.
+  const officeFirst = problem === 'id_unreadable' || problem === 'office' || failedTries >= FACE_TRIES_BEFORE_OFFICE;
   return <Page title={title}>
     <ScreenIntro icon={ScanFace} tone={kind === 'enrolled' ? 'green' : 'primary'}
       title={kind === 'enrolled' ? t('Face setup complete', 'Kompleto na ang face setup') : kind === 'review' ? t('Pending review', 'Naghulat sa pagsusi') : t('Register your face', 'Irehistro ang imong nawong')}
@@ -145,9 +151,10 @@ export function FaceSetupScreen() {
     {result === 'review' ? <Notice tone="warning">{t('Pending review: your face looks like another saved profile, so staff will check it. You get a notice when they decide.',
       'Naghulat sa pagsusi: susama ang imong nawong sa laing natipig nga profile, busa susihon kini sa staff. Makadawat ka og pahibalo inig desisyon nila.')}</Notice> : null}
     {shown ? <Card style={{ gap: 8 }}>
-      <Badge tone="error">{shown.title}</Badge>
+      <Badge tone={problem === 'near_match' || problem === 'outage' || problem === 'busy' ? 'warning' : 'error'}>{shown.title}</Badge>
       <Txt variant="small">{shown.next}</Txt>
     </Card> : null}
+    {officeFirst && kind !== 'office' ? <OfficeStep t={t} tries={failedTries} /> : null}
 
     <SavedFaceCard data={data} t={t} />
 
@@ -158,6 +165,7 @@ export function FaceSetupScreen() {
       'Kinahanglan ma-verify una ang imong identity sa dili pa ka makarehistro sa imong nawong sa phone. O pangayo sa barangay facilitator nga irehistro ang imong nawong sa personal.')}
       action={{ label: t('Verify my identity', 'I-verify ang akong identity'), go: () => router.push('/identity') }} /> : null}
     {kind === 'inactive' ? <NextStep t={t} text={t('Your beneficiary record is not active. Contact your barangay office.', 'Dili aktibo ang imong rekord isip benepisyaryo. Kontaka ang imong barangay office.')} /> : null}
+    {kind === 'office' ? <OfficeStep t={t} tries={failedTries} /> : null}
     {kind === 'service' ? <NextStep t={t} text={t('Face registration on the phone is not available right now. Try again later, or ask your barangay facilitator to register your face in person.',
       'Dili magamit karon ang pagrehistro sa nawong sa phone. Sulayi unya, o pangayo sa barangay facilitator nga irehistro ang imong nawong sa personal.')} /> : null}
     {kind === 'review' ? <NextStep t={t} text={t('Staff are checking your face setup because it looks like another saved profile. Wait for their decision; you get a notice.',
@@ -175,7 +183,8 @@ export function FaceSetupScreen() {
           : `${t('By continuing you agree. Kept until', 'Kung mopadayon ka, mouyon ka. Itipig hangtod')} ${formatDateTime(data.policy.retentionUntil)}. ${t('You can withdraw it in Security & Privacy.', 'Mabawi nimo kini sa Seguridad ug Privacy.')}`}</Txt>
         <Checklist items={captureTips(t)} />
       </Card>
-      <Button icon={Camera} loading={biometricsSaving} disabled={sending} onPress={() => void start()}>
+      <Txt variant="small">{t('Your selfie is compared with the photo on the ID used to verify you.', 'Ang imong selfie gitandi sa litrato sa ID nga gigamit sa pag-verify nimo.')}</Txt>
+      <Button icon={Camera} variant={officeFirst ? 'outline' : 'primary'} loading={biometricsSaving} disabled={sending} onPress={() => void start()}>
         {problem && consentActive ? t('Retry', 'Sulayi pag-usab') : reenroll ? t('Take a new live selfie', 'Pagkuha og bag-ong live selfie') : consentActive ? t('Take a live selfie', 'Pagkuha og live selfie') : t('Agree and take a live selfie', 'Mouyon ug pagkuha og live selfie')}
       </Button>
       {replacing ? <Button variant="ghost" onPress={() => { setReplacing(false); setProblem(null); }}>{t('Keep my registered face', 'Ipabilin ang akong narehistro nga nawong')}</Button> : null}
@@ -189,6 +198,19 @@ export function FaceSetupScreen() {
 
     <Button variant="outline" loading={biometricsLoading} disabled={sending} onPress={() => void refreshBiometrics()}>{t('Refresh status', 'I-refresh ang kahimtang')}</Button>
   </Page>;
+}
+
+/** Face registration with the barangay facilitator: what to bring, and a way to reach staff from the app. */
+function OfficeStep({ t, tries }: { t: Translate; tries: number }) {
+  return <Card style={{ gap: 10 }}>
+    <Txt variant="label">{t('Register your face at your barangay office', 'Irehistro ang imong nawong sa imong barangay office')}</Txt>
+    <Txt variant="small">{tries >= FACE_TRIES_BEFORE_OFFICE
+      ? t('Your selfie did not match the photo on your ID after several tries. That ID photo may be small or unclear. Your barangay facilitator can register your face in person with a live photo.',
+        'Wala motugma ang imong selfie sa litrato sa imong ID human sa pipila ka pagsulay. Basin gamay o dili klaro kana nga litrato sa ID. Ang barangay facilitator makarehistro sa imong nawong sa personal gamit ang live nga litrato.')
+      : t('Your barangay facilitator registers your face in person with a live photo.', 'Ang barangay facilitator morehistro sa imong nawong sa personal gamit ang live nga litrato.')}</Txt>
+    <Txt variant="small">{t('Bring a valid ID. It is the same face profile staff check at pickups.', 'Pagdala og valid ID. Kini ang parehas nga face profile nga susihon sa staff sa mga pickup.')}</Txt>
+    <Button onPress={() => go('support')}>{t('Talk to staff', 'Pakigsulti sa staff')}</Button>
+  </Card>;
 }
 
 function NextStep({ t, text, action }: { t: Translate; text: string; action?: { label: string; go: () => void } }) {

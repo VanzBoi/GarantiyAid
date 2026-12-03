@@ -11,6 +11,7 @@ export type FaceSetupKind =
   | 'identity' // the identity is not verified yet, so the server cannot trust a first face
   | 'inactive' // the beneficiary record is not active
   | 'service' // the live face service is off
+  | 'office' // the server needs staff to register this face (no trusted face evidence, or too many failed tries)
   | 'review' // staff are checking a possible duplicate
   | 'blocked' // staff blocked this enrollment
   | 'capture' // ready for a first live capture
@@ -27,6 +28,7 @@ export function faceSetupKind(data: BiometricOverview, linked: boolean): FaceSet
   if (reason === 'LINK_REQUIRED') return 'link';
   if (reason === 'IDENTITY_APPROVAL_REQUIRED') return 'identity';
   if (reason === 'BENEFICIARY_NOT_ACTIVE') return 'inactive';
+  if (reason === 'STAFF_ENROLLMENT_REQUIRED') return 'office';
   if (reason) return 'service';
   return data.profile ? 'renew' : 'capture';
 }
@@ -37,12 +39,14 @@ export function faceProfileUsable(data: BiometricOverview | null | undefined) {
     && !data.profile.simulated && data.profile.processorCompatible;
 }
 
-export type FaceProblem = 'no_profile' | 'liveness' | 'mismatch' | 'capture' | 'consent' | 'identity' | 'review' | 'changed' | 'outage' | 'busy' | 'other';
+export type FaceProblem = 'no_profile' | 'liveness' | 'mismatch' | 'near_match' | 'id_unreadable' | 'office' | 'capture' | 'consent' | 'identity' | 'review' | 'changed' | 'outage' | 'busy' | 'other';
 
-const problemCodes: Record<Exclude<FaceProblem, 'outage' | 'busy' | 'other'>, string[]> = {
+const problemCodes: Record<Exclude<FaceProblem, 'outage' | 'busy' | 'other' | 'near_match'>, string[]> = {
   no_profile: ['BIOMETRIC_PROFILE_NOT_FOUND', 'BIOMETRIC_NOT_ENROLLED', 'BIOMETRIC_PROFILE_REQUIRED', 'FACE_PROFILE_REQUIRED', 'BIOMETRIC_PROFILE_INACTIVE'],
   liveness: ['BIOMETRIC_LIVENESS_FAILED', 'LIVENESS_FAILED', 'BIOMETRIC_REPLAY_DETECTED', 'BIOMETRIC_SPOOF_DETECTED'],
   mismatch: ['FACE_ID_MISMATCH', 'FACE_MISMATCH', 'BIOMETRIC_NO_MATCH', 'BIOMETRIC_MATCH_FAILED', 'BIOMETRIC_VERIFICATION_FAILED'],
+  id_unreadable: ['ID_PORTRAIT_UNREADABLE'],
+  office: ['STAFF_ENROLLMENT_REQUIRED', 'FACE_SETUP_STAFF_REQUIRED'],
   capture: ['BIOMETRIC_CAPTURE_REJECTED', 'BIOMETRIC_FACE_COUNT_INVALID', 'BIOMETRIC_CAPTURE_TOO_SMALL', 'INVALID_BIOMETRIC_CAPTURE_CONTENT',
     'BIOMETRIC_CAPTURE_REQUIRED', 'SELFIE_REQUIRED'],
   consent: ['CONSENT_REQUIRED', 'BIOMETRIC_CONSENT_REQUIRED', 'BIOMETRIC_CONSENT_INVALID', 'BIOMETRIC_CONSENT_NOT_FOUND', 'BIOMETRIC_CONSENT_CHANGED', 'BIOMETRIC_POLICY_CHANGED'],
@@ -50,10 +54,19 @@ const problemCodes: Record<Exclude<FaceProblem, 'outage' | 'busy' | 'other'>, st
   review: ['BIOMETRIC_DUPLICATE_REVIEW_UNRESOLVED'],
   changed: ['IDENTITY_REVIEW_CHANGED', 'BIOMETRIC_PROFILE_ALREADY_EXISTS'],
 };
+/** Problems after which the next try should change something, and repeated ones point to the office. */
+export const FACE_MATCH_PROBLEMS: FaceProblem[] = ['mismatch', 'near_match', 'id_unreadable', 'liveness', 'capture'];
+/** After this many failed tries, the office is the main way forward and Retry becomes secondary. */
+export const FACE_TRIES_BEFORE_OFFICE = 2;
+
 const outageCodes = ['REAL_FACE_SERVICE_REQUIRED', 'BIOMETRIC_SERVICE_UNAVAILABLE', 'INVALID_BIOMETRIC_PROCESSOR_RESPONSE', 'TIMEOUT', 'NETWORK_ERROR'];
 
-/** What went wrong with a face registration or check, from the server's error code and HTTP status. */
-export function faceProblem(code: string | undefined, status?: number): FaceProblem {
+/**
+ * What went wrong with a face registration or check, from the server's error code, HTTP status and details. A
+ * mismatch the server marks as close (details.band "NEAR") is worth one more careful try.
+ */
+export function faceProblem(code: string | undefined, status?: number, details?: Record<string, unknown>): FaceProblem {
+  if (code === 'FACE_ID_MISMATCH' && details?.band === 'NEAR') return 'near_match';
   const known = (Object.keys(problemCodes) as (keyof typeof problemCodes)[]).find(problem => problemCodes[problem].includes(code ?? ''));
   if (known) return known;
   if (outageCodes.includes(code ?? '') || (status !== undefined && status >= 500)) return 'outage';
@@ -89,9 +102,24 @@ export function faceProblemText(problem: FaceProblem, mode: 'setup' | 'verify', 
       next: t('Try again in good light, looking straight at the camera. If it keeps failing, ask your barangay facilitator to check your registered face.',
         'Sulayi pag-usab sa hayag nga lugar, diretso nga nagtan-aw sa camera. Kung mapakyas gihapon, pangayo sa barangay facilitator nga susihon ang imong narehistro nga nawong.'),
     } : {
-      title: t('Your face did not match your verified identity', 'Wala motugma ang imong nawong sa imong verified nga identity'),
-      next: t('Retake the selfie in good light. If it keeps failing, your barangay facilitator can register your face in person.',
-        'Kuhai pag-usab ang selfie sa hayag nga lugar. Kung mapakyas gihapon, ang barangay facilitator makarehistro sa imong nawong sa personal.'),
+      title: t('Did not match the photo on your ID', 'Wala motugma sa litrato sa imong ID'),
+      next: t('Your selfie is compared with the photo on the ID you registered with. Retake it in good light. If it keeps failing, that ID photo may be unclear: your barangay facilitator can register your face in person.',
+        'Ang imong selfie gitandi sa litrato sa ID nga imong gigamit sa pagrehistro. Kuhai pag-usab sa hayag nga lugar. Kung mapakyas gihapon, basin dili klaro ang litrato sa ID: ang barangay facilitator makarehistro sa imong nawong sa personal.'),
+    };
+    case 'near_match': return {
+      title: t('Almost a match', 'Hapit na motugma'),
+      next: t('Retake the selfie in brighter, even light, facing the camera straight, without glasses or a cap.',
+        'Kuhai pag-usab ang selfie sa mas hayag ug patas nga suga, diretso sa camera, walay antipara o kalo.'),
+    };
+    case 'id_unreadable': return {
+      title: t('The photo on your ID cannot be read', 'Dili mabasa ang litrato sa imong ID'),
+      next: t('Your face is compared with the photo on the ID you registered with, and that photo is unclear. Your barangay facilitator can register your face in person.',
+        'Ang imong nawong gitandi sa litrato sa ID nga imong gigamit sa pagrehistro, ug dili klaro kana nga litrato. Ang barangay facilitator makarehistro sa imong nawong sa personal.'),
+    };
+    case 'office': return {
+      title: t('Register your face at the office', 'Irehistro ang imong nawong sa opisina'),
+      next: t('Your face needs to be registered by your barangay facilitator in person. Bring a valid ID.',
+        'Kinahanglan irehistro sa barangay facilitator ang imong nawong sa personal. Pagdala og valid ID.'),
     };
     case 'capture': return {
       title: t('No clear face in the photo', 'Walay klaro nga nawong sa litrato'),

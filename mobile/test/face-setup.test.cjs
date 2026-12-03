@@ -64,12 +64,13 @@ test('each refused registration or check maps to one problem with its own next s
   assert.equal(faceProblem('SOMETHING_NEW', 502), 'outage');
   assert.equal(faceProblem('RATE_LIMITED', 429), 'busy');
   assert.equal(faceProblem('SOMETHING_NEW', 400), 'other');
-  const texts = ['no_profile', 'liveness', 'mismatch', 'capture', 'consent', 'identity', 'review', 'changed', 'outage', 'busy', 'other']
+  const texts = ['no_profile', 'liveness', 'mismatch', 'near_match', 'id_unreadable', 'office', 'capture', 'consent', 'identity', 'review', 'changed', 'outage', 'busy', 'other']
     .map(problem => faceProblemText(problem, 'verify', en).title);
   assert.equal(new Set(texts).size, texts.length, 'Every problem has its own title');
   assert.match(faceProblemText('outage', 'setup', en).next, /Nothing was saved/);
   assert.match(faceProblemText('outage', 'verify', en).next, /Nothing was changed/);
   assert.match(faceProblemText('mismatch', 'setup', en).next, /facilitator can register your face in person/);
+  assert.match(faceProblemText('mismatch', 'setup', en).next, /compared with the photo on the ID/, 'Says what the selfie is compared with');
 });
 
 test('a face check counts only when the server says it matched', () => {
@@ -125,4 +126,27 @@ test('the registration sends the separate pickup face choice only to a server th
   assert.deepEqual(sent[1].pickupFace, { consentGiven: true, consentVersion: 'v1.0' });
   assert.deepEqual(sent[2].pickupFace, { consentGiven: false, consentVersion: 'v1.0' }, 'Saying no is sent as no; the registration still goes through');
   assert.equal(sent[1].consentGiven, true, 'The selfie check consent stays separate');
+});
+
+test('precise face setup failures: close match, unreadable ID photo, liveness, and the office when staff must enroll', () => {
+  const { FACE_MATCH_PROBLEMS, FACE_TRIES_BEFORE_OFFICE } = load('face-setup.ts');
+  assert.equal(faceProblem('FACE_ID_MISMATCH', 422, { band: 'NEAR' }), 'near_match');
+  assert.equal(faceProblem('FACE_ID_MISMATCH', 422, { band: 'LOW' }), 'mismatch');
+  assert.equal(faceProblem('FACE_ID_MISMATCH', 422), 'mismatch', "Today's server sends no band");
+  assert.equal(faceProblem('ID_PORTRAIT_UNREADABLE', 422), 'id_unreadable');
+  assert.equal(faceProblem('BIOMETRIC_LIVENESS_FAILED', 422), 'liveness');
+  assert.equal(faceProblem('STAFF_ENROLLMENT_REQUIRED', 409), 'office');
+  assert.equal(faceSetupKind(overview({ selfEnrollment: { available: false, reason: 'STAFF_ENROLLMENT_REQUIRED' } }), true), 'office',
+    'No camera when the server needs staff to register the face');
+  assert.match(faceProblemText('office', 'setup', en).title, /office/);
+  assert.match(faceProblemText('id_unreadable', 'setup', en).next, /facilitator can register your face in person/);
+  assert.match(faceProblemText('near_match', 'setup', en).next, /brighter/);
+  for (const problem of ['mismatch', 'near_match', 'id_unreadable', 'liveness', 'capture']) assert.ok(FACE_MATCH_PROBLEMS.includes(problem), problem);
+  for (const problem of ['outage', 'busy', 'consent', 'changed']) assert.equal(FACE_MATCH_PROBLEMS.includes(problem), false, problem);
+  assert.equal(FACE_TRIES_BEFORE_OFFICE, 2);
+
+  const screen = fs.readFileSync(path.join(__dirname, '../src/screens/face-setup.tsx'), 'utf8');
+  assert.match(screen, /const officeFirst = problem === 'id_unreadable' \|\| problem === 'office' \|\| failedTries >= FACE_TRIES_BEFORE_OFFICE;/);
+  assert.match(screen, /variant=\{officeFirst \? 'outline' : 'primary'\}/, 'After two failed tries Retry is secondary');
+  assert.match(screen, /kind === 'office' \? <OfficeStep/);
 });
