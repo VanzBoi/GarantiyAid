@@ -425,3 +425,34 @@ Revert the commit.
 | Mobile integration suite against the patched backend | 14 pass, 1 skipped |
 
 **Deploy.** Redeploy the API and the web app. There is no migration or environment variable.
+
+## 11. Verification codes that SimGate accepted but the phone never sent
+
+**Status:** proposed 2026-12-03. Patch: `simgate-otp-delivery.patch` (backend only, applies on `ac304b1`). No migration and no API change.
+
+**What happened:** new beneficiaries registered on 2026-12-03 but got no verification code. In the API logs, `/auth/register` and `/auth/otp/request` returned 202 (accepted) at about 05:00 UTC, and the retries returned 409 PHONE_ALREADY_REGISTERED and 429 OTP_TOO_SOON, as designed. So the server handed every code to SimGate, and SimGate accepted it. The text was lost after that, between SimGate and the gateway phone (`SIMGATE_DEVICE_ID`).
+
+**Why the server did not notice:** SimGate answers `202` with `queued: true` when the gateway phone is reconnecting. A queued text waits up to 10 minutes and then expires unsent (SimGate docs, "Message status"). The backend treats any 200/202 as sent and logs nothing about the SMS, so neither the app nor the logs could tell.
+
+**Check now (no code change):**
+1. Open the SimGateway app on the gateway phone. It must show as connected, with mobile data or Wi-Fi.
+2. The SIM must have load or an SMS promo, and must be able to send a normal text.
+3. Turn off battery optimization for SimGateway, and allow its SMS permission.
+4. In the simgate.app dashboard, look at today's messages. If they show `expired` or `failed`, the phone was offline or rejected them.
+
+**What the patch does:**
+- `simgateSms.provider.js` returns SimGate's `queued` flag. It adds `status(messageId)`, which reads `GET /v1/messages/{id}` (the reply masks the recipient and never holds the text).
+- `simgateOtpDelivery.js` asks for the status for up to `MOBILE_SMS_TIMEOUT_MS` (8 s), once a second, and decides:
+
+  | Status from SimGate | Treated as |
+  |---|---|
+  | `accepted` or `dispatching` | Sent. |
+  | `failed`, `expired`, or still `queued` when the time is up | `503 OTP_DELIVERY_FAILED`. The app already explains it: "the office's SMS service is not working right now; your number is fine; try again in a minute". |
+  | Status cannot be read | Sent, as before. |
+
+- Every outcome is logged as `MOBILE_OTP_SMS`, with messageId, status, errorCode and wait time, and never the number or the code. After this, `railway logs` shows why codes are not arriving.
+- The notification worker is unchanged. It only gets the extra `queued` field in the send result.
+
+**Tests:** backend 560 tests, 547 pass, 0 fail (the rest are skipped). New: `test/simgateOtpDelivery.test.js`, and a status test in `test/simgateSms.test.js`.
+
+**Mobile side (already in the app):** after a minute without a code, the code screen now says what to do. It says the sign-up is already saved, gives a "Wrong number? Change it" link, and after two resends says the office's SMS phone may be offline and how to finish later with Log in.

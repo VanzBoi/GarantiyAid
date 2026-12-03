@@ -9,6 +9,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { BiometricConsentScreen, BiometricEnrollmentScreen } from './biometrics';
 import { IdCameraScreen, REGISTRATION_STEPS, registrationStepLabel, saveRegistrationId, ValidIdStep } from './valid-id';
 import type { Translate } from '../format';
+import { codeHelp } from '../otp-help';
 import { ProgramStep, saveRegistrationProgram } from './program-step';
 import { LoginScreen } from './login';
 import {
@@ -825,10 +826,12 @@ function OTP() {
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [seconds, setSeconds] = useState(60);
+  const [resends, setResends] = useState(0);
   const [loading, setLoading] = useState(false);
   const [developmentOtp, setDevelopmentOtp] = useState(initialDevelopmentOtp);
   const [shake, setShake] = useState(0);
   const purpose = intent === 'login' ? 'login' : 'register';
+  const help = codeHelp({ purpose, resends, waiting: seconds > 0 }, t);
   useEffect(() => {
     const interval = setInterval(
       () => setSeconds((value) => Math.max(0, value - 1)),
@@ -971,6 +974,7 @@ function OTP() {
             const result = await requestOtp(phone, purpose);
             setDevelopmentOtp(result.developmentOtp);
             setSeconds(60);
+            setResends((count) => count + 1);
             setCode('');
           } catch (requestError) {
             if (isCodeWaitError(requestError)) setSeconds(CODE_RESEND_WAIT_SECONDS);
@@ -995,17 +999,14 @@ function OTP() {
             : t('Resend code', 'Ipadala pag-usab ang code')}
         </Txt>
       </Pressable>
-      <Notice tone={developmentOtp ? 'warning' : 'info'}>
-        {developmentOtp
-          ? t(
-              `Development code: ${developmentOtp}. No SMS was sent.`,
-              `Development code: ${developmentOtp}. Walay SMS nga gipadala.`,
-            )
-          : t(
-              'Check your messages for the verification code.',
-              'Tan-awa ang imong messages alang sa verification code.',
-            )}
-      </Notice>
+      {developmentOtp ? (
+        <Notice tone="warning">
+          {t(`Development code: ${developmentOtp}. No SMS was sent.`, `Development code: ${developmentOtp}. Walay SMS nga gipadala.`)}
+        </Notice>
+      ) : (
+        <Notice tone={help.tone}>{help.text}</Notice>
+      )}
+      <TextLink onPress={() => router.back()}>{t('Wrong number? Change it', 'Sayop ang numero? Usba')}</TextLink>
     </Page>
   );
 }

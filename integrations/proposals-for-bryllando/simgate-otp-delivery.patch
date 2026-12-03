@@ -1,0 +1,172 @@
+diff --git a/src/modules/mobile/mobileSms.service.js b/src/modules/mobile/mobileSms.service.js
+index 76c00ac..9c1ca63 100644
+--- a/src/modules/mobile/mobileSms.service.js
++++ b/src/modules/mobile/mobileSms.service.js
+@@ -3,6 +3,7 @@ import { AppError } from "../../utils/AppError.js";
+ 
+ import { createSimgateSmsProvider } from "../notifications/simgateSms.provider.js";
+ import { sendSmsGateOtp } from "./smsGateOtp.provider.js";
++import { confirmSimgateOtp } from "./simgateOtpDelivery.js";
+ 
+ export function mobileSmsConfigured() {
+   if (env.mobileSmsProvider === "SMSGATE") return Boolean(env.smsGateUsername && env.smsGatePassword && env.smsGateDeviceId);
+@@ -21,8 +22,15 @@ export async function sendMobileOtpSms(contactNumber, code) {
+     return;
+   }
+   if (!env.mobileSmsSemaphoreApiKey) {
+-    const result = await createSimgateSmsProvider().send({ recipient: contactNumber, message });
+-    if (!result.success) throw new AppError(503, "OTP_DELIVERY_FAILED", "The phone gateway could not confirm acceptance. Request a new code after one minute.");
++    const provider = createSimgateSmsProvider();
++    const result = await provider.send({ recipient: contactNumber, message });
++    if (!result.success) {
++      console.info({ event: "MOBILE_OTP_SMS", provider: "SIMGATE", status: "rejected", errorCode: result.errorCode, delivered: false });
++      throw new AppError(503, "OTP_DELIVERY_FAILED", "The phone gateway could not confirm acceptance. Request a new code after one minute.");
++    }
++    if (!await confirmSimgateOtp(provider, result, { timeoutMs: env.mobileSmsTimeoutMs })) {
++      throw new AppError(503, "OTP_DELIVERY_FAILED", "The office's SMS phone did not send the code. Request a new code after one minute.");
++    }
+     return;
+   }
+   const body = new URLSearchParams({ apikey: env.mobileSmsSemaphoreApiKey, number, message });
+diff --git a/src/modules/mobile/simgateOtpDelivery.js b/src/modules/mobile/simgateOtpDelivery.js
+new file mode 100644
+index 0000000..23d7f99
+--- /dev/null
++++ b/src/modules/mobile/simgateOtpDelivery.js
+@@ -0,0 +1,27 @@
++const sleepFor = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
++
++/**
++ * SimGate answers 200/202 as soon as its cloud takes a text; the gateway phone sends it afterwards. A phone that is
++ * reconnecting gets the text queued, and the text expires unsent after 10 minutes if the phone stays away, so a
++ * beneficiary waits for a code that never comes. Ask SimGate what the phone did for a few seconds:
++ * - accepted, or handed to the phone (dispatching): sent;
++ * - failed or expired, or still waiting for the phone when the time is up: not sent (the app says the office's SMS
++ *   service is not working and offers a retry after one minute);
++ * - the status cannot be read: keep the old behaviour and treat the text as sent.
++ * Every outcome is logged without the number or the code, so staff can see in the logs why codes do not arrive.
++ */
++export async function confirmSimgateOtp(provider, sent, { timeoutMs, intervalMs = 1_000, sleep = sleepFor, log = (entry) => console.info(entry), now = Date.now } = {}) {
++  const started = now();
++  let last = null;
++  for (;;) {
++    last = await provider.status(sent.providerReference) ?? last;
++    if (last?.status === "accepted" || last?.status === "dispatching" || last?.terminal) break;
++    if (now() - started + intervalMs > timeoutMs) break;
++    await sleep(intervalMs);
++  }
++  const status = last?.status ?? "unknown";
++  const delivered = status === "accepted" || status === "dispatching" || status === "unknown";
++  log({ event: "MOBILE_OTP_SMS", provider: "SIMGATE", messageId: sent.providerReference, queuedAtSend: sent.queued === true,
++    status, errorCode: last?.errorCode ?? null, delivered, waitedMs: now() - started });
++  return delivered;
++}
+diff --git a/src/modules/notifications/simgateSms.provider.js b/src/modules/notifications/simgateSms.provider.js
+index f4753e2..7bbaa00 100644
+--- a/src/modules/notifications/simgateSms.provider.js
++++ b/src/modules/notifications/simgateSms.provider.js
+@@ -28,7 +28,7 @@ export function createSimgateSmsProvider({
+         if ([200, 202].includes(response.status) && body?.success === true
+           && typeof body.messageId === "string" && /^[A-Za-z0-9._-]{1,120}$/.test(body.messageId)
+           && typeof body.queued === "boolean") {
+-          return { success: true, simulated: false, retryable: false, providerReference: body.messageId };
++          return { success: true, simulated: false, retryable: false, providerReference: body.messageId, queued: body.queued };
+         }
+         // No documented idempotency guarantee: an uncertain response must not trigger a second SMS.
+         return failure("SIMGATE_DELIVERY_UNCONFIRMED");
+@@ -36,6 +36,23 @@ export function createSimgateSmsProvider({
+         return failure("SIMGATE_DELIVERY_UNCONFIRMED");
+       }
+     },
++    // GET /v1/messages/{messageId}: queued, dispatching, accepted (final), failed (final) or expired (final).
++    // The reply masks the recipient and never contains the text. Null when the status cannot be read.
++    async status(messageId) {
++      if (!apiKey || typeof messageId !== "string" || !/^[A-Za-z0-9._-]{1,120}$/.test(messageId)) return null;
++      try {
++        const response = await fetchImpl(`https://api.simgate.app/v1/messages/${encodeURIComponent(messageId)}`, {
++          method: "GET", headers: { "x-api-key": apiKey, Accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(timeoutMs),
++        });
++        if (response.status !== 200) return null;
++        const body = await response.json().catch(() => null);
++        const data = body?.data ?? body;
++        if (!["queued", "dispatching", "accepted", "failed", "expired"].includes(data?.status)) return null;
++        return { status: data.status, terminal: data.terminal === true, errorCode: typeof data.errorCode === "string" ? data.errorCode.slice(0, 40) : null };
++      } catch {
++        return null;
++      }
++    },
+   };
+ }
+ 
+diff --git a/test/simgateOtpDelivery.test.js b/test/simgateOtpDelivery.test.js
+new file mode 100644
+index 0000000..2249f47
+--- /dev/null
++++ b/test/simgateOtpDelivery.test.js
+@@ -0,0 +1,35 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { confirmSimgateOtp } from "../src/modules/mobile/simgateOtpDelivery.js";
++
++// A fake clock: each sleep moves time forward, so the test runs instantly.
++function run(statuses, sent = { providerReference: "m-1", queued: false }) {
++  let clock = 0;
++  const logs = [];
++  const provider = { status: async (id) => { assert.equal(id, sent.providerReference); return statuses.length > 1 ? statuses.shift() : statuses[0]; } };
++  return confirmSimgateOtp(provider, sent, { timeoutMs: 8_000, intervalMs: 1_000, sleep: async (ms) => { clock += ms; }, now: () => clock, log: (entry) => logs.push(entry) })
++    .then((delivered) => ({ delivered, log: logs[0], waited: clock }));
++}
++
++test("a code the gateway phone accepted, or has in hand, counts as sent", async () => {
++  assert.equal((await run([{ status: "dispatching", terminal: false }])).delivered, true);
++  const { delivered, log } = await run([{ status: "queued", terminal: false }, { status: "accepted", terminal: true }], { providerReference: "m-1", queued: true });
++  assert.equal(delivered, true);
++  assert.equal(log.queuedAtSend, true);
++  assert.equal(log.status, "accepted");
++});
++
++test("a code the phone rejected, that expired, or that still waits for the phone after the wait is not sent", async () => {
++  assert.equal((await run([{ status: "failed", terminal: true, errorCode: "device_rejected" }])).delivered, false);
++  assert.equal((await run([{ status: "expired", terminal: true, errorCode: "expired" }])).delivered, false);
++  const waiting = await run([{ status: "queued", terminal: false }], { providerReference: "m-1", queued: true });
++  assert.equal(waiting.delivered, false);
++  assert.ok(waiting.waited <= 8_000, "it stops within the gateway timeout, so the app's 20 s request does not time out");
++});
++
++test("when SimGate cannot say, the code is treated as sent (as before), and the log never holds the number or code", async () => {
++  const { delivered, log } = await run([null]);
++  assert.equal(delivered, true);
++  assert.equal(log.status, "unknown");
++  assert.deepEqual(Object.keys(log).sort(), ["delivered", "errorCode", "event", "messageId", "provider", "queuedAtSend", "status", "waitedMs"]);
++});
+diff --git a/test/simgateSms.test.js b/test/simgateSms.test.js
+index 839ddb7..da1341d 100644
+--- a/test/simgateSms.test.js
++++ b/test/simgateSms.test.js
+@@ -19,7 +19,7 @@ test("SimGate uses the documented endpoint, backend header and E.164 payload for
+       return Response.json({ success: true, queued, messageId: "test-message-id" }, { status });
+     } });
+     const result = await provider.send(input);
+-    assert.deepEqual(result, { success: true, simulated: false, retryable: false, providerReference: "test-message-id" });
++    assert.deepEqual(result, { success: true, simulated: false, retryable: false, providerReference: "test-message-id", queued });
+     assert.equal(calls, 1);
+   }
+ });
+@@ -62,3 +62,17 @@ test("SimGate mode requires both secrets, while simulation remains available wit
+   assert.equal(run({ SMS_PROVIDER_MODE: "SIMULATED" }).status, 0);
+   assert.equal(run({ SIMGATE_API_KEY: "test-key", SIMGATE_DEVICE_ID: "test-device" }).status, 0);
+ });
++
++test("SimGate reads a message status by id, without the recipient or text, and returns null when unreadable", async () => {
++  const provider = createSimgateSmsProvider({ ...options, fetchImpl: async (url, request) => {
++    assert.equal(url, "https://api.simgate.app/v1/messages/test-message-id");
++    assert.equal(request.method, "GET");
++    assert.equal(request.headers["x-api-key"], "test-key");
++    return Response.json({ status: "expired", terminal: true, errorCode: "expired", recipient: "****4567" });
++  } });
++  assert.deepEqual(await provider.status("test-message-id"), { status: "expired", terminal: true, errorCode: "expired" });
++  for (const fetchImpl of [async () => Response.json({}, { status: 404 }), async () => Response.json({ status: "weird" }), async () => { throw new Error("down"); }]) {
++    assert.equal(await createSimgateSmsProvider({ ...options, fetchImpl }).status("test-message-id"), null);
++  }
++  assert.equal(await provider.status("../bad id"), null);
++});
