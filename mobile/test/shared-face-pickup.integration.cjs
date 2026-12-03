@@ -116,15 +116,18 @@ test('a face registered on the phone is matched by the facilitator, the QR and r
   const document = await api.uploadDocument(token, { uri: 'blob:id', name: 'id.jpg', size: idPhoto.length, file: new Blob([idPhoto], { type: 'image/jpeg' }) }, 'valid_id');
   const policy = (await api.getBiometrics(token)).policy;
   const consent = await api.giveBiometricConsent(token, { consentVersion: policy.version, retentionUntil: policy.retentionUntil, expectedConsentId: null });
-  assert.equal((await api.submitIdentity(token, { documentId: document.id, consentId: consent.consent.id, selfie: file('selfie.jpg', photo(7)) })).identityStatus, 'MATCHED');
-
-  // 1. Before the Admin approves the identity, the phone cannot register a face.
+  // 1. Before the identity is approved, the phone cannot register a face.
   assert.deepEqual({ ...(await api.getBiometrics(token)).selfEnrollment }, { available: false, reason: 'IDENTITY_APPROVAL_REQUIRED' });
   await assert.rejects(api.registerFaceForPickup(token, file('face.jpg', photo(7))), { code: 'IDENTITY_APPROVAL_REQUIRED' });
-  await staffCall(`/beneficiaries/${beneficiaryId}/documents/${document.id}/review`, admin.token, { body: { decision: 'ACCEPTED' } });
+  // Backends with proposal 14 verify a matching selfie at once; older ones wait for the Admin.
+  const selfieResult = (await api.submitIdentity(token, { documentId: document.id, consentId: consent.consent.id, selfie: file('selfie.jpg', photo(7)) })).identityStatus;
+  assert.ok(['MATCHED', 'APPROVED'].includes(selfieResult), selfieResult);
   const login = await prisma.beneficiaryMobileAccount.findUniqueOrThrow({ where: { contactNumber } });
-  const { revision } = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: login.linkId } });
-  await staffCall(`/mobile-account-requests/${login.linkId}/identity`, admin.token, { body: { decision: 'APPROVE', revision, note: 'Synthetic.' } });
+  if (selfieResult === 'MATCHED') {
+    await staffCall(`/beneficiaries/${beneficiaryId}/documents/${document.id}/review`, admin.token, { body: { decision: 'ACCEPTED' } });
+    const { revision } = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: login.linkId } });
+    await staffCall(`/mobile-account-requests/${login.linkId}/identity`, admin.token, { body: { decision: 'APPROVE', revision, note: 'Synthetic.' } });
+  }
   assert.deepEqual({ ...(await api.getBiometrics(token)).selfEnrollment }, { available: true, reason: null });
 
   // 2. A spoof (no live face) and another person's face are refused, and nothing is stored.

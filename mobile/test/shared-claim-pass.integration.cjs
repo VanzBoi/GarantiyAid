@@ -125,13 +125,16 @@ test('a phone sign-up becomes a linked, identity-approved beneficiary whose QR p
   const consented = await api.giveBiometricConsent(token, { consentVersion: biometrics.policy.version, retentionUntil: biometrics.policy.retentionUntil, expectedConsentId: null });
   const identity = await api.submitIdentity(token, { documentId: document.id, consentId: consented.consent.id,
     selfie: { uri: 'blob:selfie', name: 'selfie.jpg', type: 'image/jpeg', blob: new Blob([jpeg], { type: 'image/jpeg' }) } });
-  assert.equal(identity.identityStatus, 'MATCHED');
-  assert.equal((await api.getCurrentBeneficiary(token)).identityStatus, 'MATCHED');
+  assert.ok(['MATCHED', 'APPROVED'].includes(identity.identityStatus), identity.identityStatus);
+  assert.equal((await api.getCurrentBeneficiary(token)).identityStatus, identity.identityStatus);
 
-  // Staff accept the ID and an administrator approves the identity.
-  await staffCall(`/beneficiaries/${beneficiaryId}/documents/${document.id}/review`, admin.token, { decision: 'ACCEPTED' });
-  const approved = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: account.linkId } });
-  await staffCall(`${review}/identity`, admin.token, { decision: 'APPROVE', revision: approved.revision, note: 'Reviewed the matching fixture ID.' });
+  // Older backends: staff accept the ID and an administrator approves the identity. With proposal 14 the
+  // matching selfie has already verified it.
+  if (identity.identityStatus === 'MATCHED') {
+    await staffCall(`/beneficiaries/${beneficiaryId}/documents/${document.id}/review`, admin.token, { decision: 'ACCEPTED' });
+    const approved = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: account.linkId } });
+    await staffCall(`${review}/identity`, admin.token, { decision: 'APPROVE', revision: approved.revision, note: 'Reviewed the matching fixture ID.' });
+  }
   const me = await api.getCurrentBeneficiary(token);
   assert.equal(me.identityStatus, 'APPROVED');
   assert.equal(me.isVerified, true);

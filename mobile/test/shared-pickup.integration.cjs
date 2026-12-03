@@ -75,13 +75,16 @@ test('one beneficiary with two cash and two goods pickups: the right QR per even
   const document = await api.uploadDocument(token, { uri: 'blob:id', name: 'id.jpg', size: jpeg.length, file: new Blob([jpeg], { type: 'image/jpeg' }) }, 'valid_id');
   const policy = (await api.getBiometrics(token)).policy;
   const consent = await api.giveBiometricConsent(token, { consentVersion: policy.version, retentionUntil: policy.retentionUntil, expectedConsentId: null });
-  await api.submitIdentity(token, { documentId: document.id, consentId: consent.consent.id,
+  // Backends with proposal 14 verify a matching selfie at once; older ones wait for the Admin.
+  const selfie = await api.submitIdentity(token, { documentId: document.id, consentId: consent.consent.id,
     selfie: { uri: 'blob:selfie', name: 'selfie.jpg', type: 'image/jpeg', blob: new Blob([jpeg], { type: 'image/jpeg' }) } });
   face.mock.restore();
-  await staffCall(`/beneficiaries/${beneficiaryId}/documents/${document.id}/review`, admin.token, { body: { decision: 'ACCEPTED' } });
   const account = await prisma.beneficiaryMobileAccount.findUniqueOrThrow({ where: { contactNumber } });
-  const { revision } = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: account.linkId } });
-  await staffCall(`/mobile-account-requests/${account.linkId}/identity`, admin.token, { body: { decision: 'APPROVE', revision, note: 'Synthetic.' } });
+  if (selfie.identityStatus === 'MATCHED') {
+    await staffCall(`/beneficiaries/${beneficiaryId}/documents/${document.id}/review`, admin.token, { body: { decision: 'ACCEPTED' } });
+    const { revision } = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: account.linkId } });
+    await staffCall(`/mobile-account-requests/${account.linkId}/identity`, admin.token, { body: { decision: 'APPROVE', revision, note: 'Synthetic.' } });
+  }
 
   // Four events for four approved programs, each with this person's allocation and appointment, opened by the admin.
   const now = Date.now();

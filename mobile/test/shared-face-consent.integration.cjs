@@ -82,11 +82,15 @@ test('the identity check in the app and the face setup on the web do not undo ea
     await startAtSelfieReview(prisma, { accountId });
     return { token, beneficiaryId, accountId, face };
   };
+  const selfieOk = (status) => ['MATCHED', 'APPROVED'].includes(status);
   const sendIdentity = async (person, consentId) => {
     const document = await api.uploadDocument(person.token, { uri: 'blob:id', name: 'id-front.jpg', size: 4096, file: photo(person.face, 'id.jpg').blob }, 'valid_id');
     return { document, result: await api.submitIdentity(person.token, { documentId: document.id, consentId, selfie: photo(person.face, 'selfie.jpg') }).catch((error) => error) };
   };
+  // Backends with proposal 14 verify a matching selfie at once, so there is nothing left for the Admin.
   const approve = async (person, document) => {
+    const current = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: person.accountId } });
+    if (current.identityStatus === 'APPROVED') return { status: 200 };
     assert.equal((await staffCall(`/beneficiaries/${person.beneficiaryId}/documents/${document.id}/review`, admin, { decision: 'ACCEPTED' })).status, 200);
     const { revision } = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: person.accountId } });
     return staffCall(`/mobile-account-requests/${person.accountId}/identity`, admin, { decision: 'APPROVE', revision, note: 'Synthetic approval.' });
@@ -104,7 +108,7 @@ test('the identity check in the app and the face setup on the web do not undo ea
   let biometrics = await api.getBiometrics(first.token);
   biometrics = await api.giveBiometricConsent(first.token, { consentVersion: biometrics.policy.version, retentionUntil: biometrics.policy.retentionUntil, expectedConsentId: null });
   const firstIdentity = await sendIdentity(first, biometrics.consent.id);
-  assert.equal(firstIdentity.result.identityStatus, 'MATCHED');
+  assert.ok(selfieOk(firstIdentity.result.identityStatus));
   assert.equal((await approve(first, firstIdentity.document)).status, 200);
   assert.equal((await api.getBiometrics(first.token)).profile, null, 'The identity selfie is not a pickup face profile');
   assert.equal(await webEnroll(first, biometrics.consent.id), 201);
@@ -123,7 +127,7 @@ test('the identity check in the app and the face setup on the web do not undo ea
     t.diagnostic('This server takes only consents given in the app (proposal 7 not applied); the app asks for agreement, with a warning.');
     return;
   }
-  assert.equal(secondIdentity.result.identityStatus, 'MATCHED', 'The consent the facilitator recorded serves the identity check');
+  assert.ok(selfieOk(secondIdentity.result.identityStatus), 'The consent the facilitator recorded serves the identity check');
   biometrics = await api.giveBiometricConsent(second.token, { consentVersion: biometrics.policy.version, retentionUntil: biometrics.policy.retentionUntil, expectedConsentId: biometrics.consent.id });
   assert.equal(biometrics.profile.status, 'enrolled', 'Agreeing in the app keeps the face the facilitator saved');
   assert.equal((await approve(second, secondIdentity.document)).status, 200);
@@ -134,7 +138,7 @@ test('the identity check in the app and the face setup on the web do not undo ea
   biometrics = await api.getBiometrics(third.token);
   biometrics = await api.giveBiometricConsent(third.token, { consentVersion: biometrics.policy.version, retentionUntil: biometrics.policy.retentionUntil, expectedConsentId: null });
   const thirdIdentity = await sendIdentity(third, biometrics.consent.id);
-  assert.equal(thirdIdentity.result.identityStatus, 'MATCHED');
+  assert.ok(selfieOk(thirdIdentity.result.identityStatus));
   await webConsent(third);
   assert.equal((await approve(third, thirdIdentity.document)).status, 200, 'A consent renewed on the web does not block the approval');
   assert.equal((await api.getCurrentBeneficiary(third.token)).identityStatus, 'APPROVED');
@@ -144,5 +148,8 @@ test('the identity check in the app and the face setup on the web do not undo ea
   biometrics = await api.giveBiometricConsent(fourth.token, { consentVersion: biometrics.policy.version, retentionUntil: biometrics.policy.retentionUntil, expectedConsentId: null });
   const fourthIdentity = await sendIdentity(fourth, biometrics.consent.id);
   await api.revokeBiometricConsent(fourth.token, biometrics.consent.id);
-  assert.equal((await approve(fourth, fourthIdentity.document)).code, 'IDENTITY_REVIEW_CHANGED');
+  // With proposal 14 the matching selfie was verified while the consent was active; there is no later approval to stop.
+  if (fourthIdentity.result.identityStatus === 'MATCHED') {
+    assert.equal((await approve(fourth, fourthIdentity.document)).code, 'IDENTITY_REVIEW_CHANGED');
+  }
 });

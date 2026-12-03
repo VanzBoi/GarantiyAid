@@ -133,11 +133,15 @@ test('reinstalling or moving to a new number restores the same record and saved 
   const idDocument = await api.uploadDocument(token, { uri: 'blob:id', name: 'id-front.jpg', size: 4096, file: photo(7, 'id.jpg').blob }, 'valid_id');
   let biometrics = await api.getBiometrics(token);
   biometrics = await api.giveBiometricConsent(token, { consentVersion: biometrics.policy.version, retentionUntil: biometrics.policy.retentionUntil, expectedConsentId: null });
-  assert.equal((await api.submitIdentity(token, { documentId: idDocument.id, consentId: biometrics.consent.id, selfie: photo(7, 'selfie.jpg') })).identityStatus, 'MATCHED');
-  await ok(`/beneficiaries/${beneficiaryId}/documents/${idDocument.id}/review`, admin.token, { decision: 'ACCEPTED' });
-  link = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: linkId } });
-  const decided = await staffCall(`/mobile-account-requests/${linkId}/identity`, admin.token, { decision: 'APPROVE', revision: link.revision, note: 'Synthetic approval.' });
-  assert.equal(decided.status, 200, decided.code);
+  // Backends with proposal 14 verify a matching selfie at once; older ones wait for the Admin.
+  const selfieResult = (await api.submitIdentity(token, { documentId: idDocument.id, consentId: biometrics.consent.id, selfie: photo(7, 'selfie.jpg') })).identityStatus;
+  assert.ok(['MATCHED', 'APPROVED'].includes(selfieResult), selfieResult);
+  if (selfieResult === 'MATCHED') {
+    await ok(`/beneficiaries/${beneficiaryId}/documents/${idDocument.id}/review`, admin.token, { decision: 'ACCEPTED' });
+    link = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: linkId } });
+    const decided = await staffCall(`/mobile-account-requests/${linkId}/identity`, admin.token, { decision: 'APPROVE', revision: link.revision, note: 'Synthetic approval.' });
+    assert.equal(decided.status, 200, decided.code);
+  }
   await accountUpdated(linkedPhone);
   assert.equal((await api.getCurrentBeneficiary(token)).identityStatus, 'APPROVED');
   // The facilitator saves the pickup face profile. Staff release cash and issue a receipt.

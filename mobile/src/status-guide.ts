@@ -199,8 +199,8 @@ export function identityGuide(identityStatus: string | null | undefined, t: Tran
   switch (identityStatus) {
     case 'APPROVED': return {
       status: t('Identity verified', 'Verified na ang identity'), tone: 'success', actor: you(t), yourTurn: true,
-      next: t('The office confirmed your identity with your photo ID when it linked your account. You do not need to send another selfie.',
-        'Gikumpirma sa opisina ang imong identity gamit ang imong photo ID sa pag-link sa imong account. Dili na nimo kinahanglan mopadala og laing selfie.'),
+      next: t('Your identity is confirmed with your photo ID. You do not need to send another selfie.',
+        'Kumpirmado na ang imong identity gamit ang imong photo ID. Dili na nimo kinahanglan mopadala og laing selfie.'),
     };
     case 'MATCHED': return {
       status: t('ID and selfie sent · Waiting for Admin approval', 'Napadala ang ID ug selfie · Naghulat sa pag-aprobar sa Admin'), tone: 'info', actor: admin(t), yourTurn: false,
@@ -214,8 +214,8 @@ export function identityGuide(identityStatus: string | null | undefined, t: Tran
     };
     default: return {
       status: t('Not verified yet', 'Wala pa ma-verify'), tone: 'warning', actor: you(t), yourTurn: true,
-      next: t('Choose a photo ID and send a live selfie. Your QR claim pass opens after the Admin approves your identity.',
-        'Pagpili og photo ID ug ipadala ang live selfie. Maablihan ang imong QR claim pass human aprobahan sa Admin ang imong identity.'),
+      next: t('Choose a photo ID and send a live selfie. When the selfie matches your photo ID, your identity is verified right away.',
+        'Pagpili og photo ID ug ipadala ang live selfie. Kung motugma ang selfie sa imong photo ID, ma-verify dayon ang imong identity.'),
     };
   }
 }

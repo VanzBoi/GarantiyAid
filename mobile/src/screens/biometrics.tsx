@@ -219,7 +219,7 @@ function registrationError(cause: unknown, t: Translate) {
       'Wala makumpirma nga buhi nga nawong. Atubangi mismo ang camera sa hayag nga lugar; dili modawat og litrato sa litrato o screen.');
     case 'BIOMETRIC_CAPTURE_REJECTED': case 'BIOMETRIC_FACE_COUNT_INVALID': return t('Show exactly one face, centered and uncovered, then try again.',
       'Usa ra ka nawong ang ipakita, sa tunga ug walay tabon, unya sulayi pag-usab.');
-    case 'IDENTITY_APPROVAL_REQUIRED': return t('You can register your face after the Admin approves your identity.', 'Makarehistro ka sa imong nawong human aprobahan sa Admin ang imong identity.');
+    case 'IDENTITY_APPROVAL_REQUIRED': return t('You can register your face after your identity is verified.', 'Makarehistro ka sa imong nawong human ma-verify ang imong identity.');
     case 'ACCEPTED_PHOTO_ID_REQUIRED': return t('Your accepted photo ID is needed. Contact your barangay office.', 'Kinahanglan ang imong accepted nga photo ID. Kontaka ang imong barangay office.');
     case 'BIOMETRIC_DUPLICATE_REVIEW_UNRESOLVED': return t('Staff are reviewing your face setup. Wait for their decision.', 'Gisusi sa staff ang imong face setup. Hulata ang ilang desisyon.');
     case 'REAL_FACE_SERVICE_REQUIRED': case 'BIOMETRIC_SERVICE_UNAVAILABLE': return t('The face service is unavailable right now. Try again later, or visit your barangay facilitator.',
@@ -245,7 +245,7 @@ function SelfFaceRegistration({ data, required }: { data: BiometricOverview; req
   const consentActive = data.consent?.status === 'active';
   if (!data.selfEnrollment?.available || reviewing) {
     return data.selfEnrollment?.reason === 'IDENTITY_APPROVAL_REQUIRED' && required && !faceProfileSaved(data) ? (
-      <Notice>{t('You can also register your face on this phone after the Admin approves your identity.', 'Makarehistro usab ka sa imong nawong niini nga phone human aprobahan sa Admin ang imong identity.')}</Notice>
+      <Notice>{t('You can also register your face on this phone after your identity is verified.', 'Makarehistro usab ka sa imong nawong niini nga phone human ma-verify ang imong identity.')}</Notice>
     ) : null;
   }
   const start = async () => {
@@ -299,8 +299,8 @@ function SelfFaceRegistration({ data, required }: { data: BiometricOverview; req
       { icon: 'glasses', text: t('Remove eyeglasses, hat or mask', 'Tanggala ang antipara, kalo o mask') },
       { icon: 'face', text: t('Center your face and look straight at the camera', 'Isentro ang imong nawong ug tan-aw diretso sa camera') },
     ]} />
-    <Txt variant="small">{t('Liveness check: the face service confirms the selfie is a live person, then matches it with the photo ID the Admin approved. Only an encrypted face template is kept; the photo is not stored.',
-      'Liveness check: kumpirmahon sa face service nga buhi nga tawo ang selfie, dayon itugma kini sa photo ID nga giaprobahan sa Admin. Encrypted nga face template ra ang itipig; dili itipig ang litrato.')}</Txt>
+    <Txt variant="small">{t('Liveness check: the face service confirms the selfie is a live person, then matches it with your verified photo ID. Only an encrypted face template is kept; the photo is not stored.',
+      'Liveness check: kumpirmahon sa face service nga buhi nga tawo ang selfie, dayon itugma kini sa imong verified nga photo ID. Encrypted nga face template ra ang itipig; dili itipig ang litrato.')}</Txt>
     {!consentActive ? <Txt variant="small">{t(`By continuing you agree to the face consent above. It is kept until ${formatDateTime(data.policy.retentionUntil)}, and you can withdraw it in Security & Privacy.`,
       `Kung mopadayon ka, mouyon ka sa pagtugot sa nawong sa ibabaw. Itipig kini hangtod ${formatDateTime(data.policy.retentionUntil)}, ug mabawi nimo kini sa Seguridad ug Privacy.`)}</Txt> : null}
     {error ? <Notice tone="error">{error}</Notice> : null}

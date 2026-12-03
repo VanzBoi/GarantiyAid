@@ -69,9 +69,11 @@ test('approved beneficiaries open wallets, are credited by a verified claim, tra
     const document = await api.uploadDocument(owner.token, { uri: 'blob:id', name: 'id.jpg', size: jpeg.length, file: new Blob([jpeg], { type: 'image/jpeg' }) }, 'valid_id');
     const policy = (await api.getBiometrics(owner.token)).policy;
     const consent = await api.giveBiometricConsent(owner.token, { consentVersion: policy.version, retentionUntil: policy.retentionUntil, expectedConsentId: null });
-    await api.submitIdentity(owner.token, { documentId: document.id, consentId: consent.consent.id,
+    // Backends with proposal 14 verify a matching selfie at once; older ones wait for the Admin.
+    const selfie = await api.submitIdentity(owner.token, { documentId: document.id, consentId: consent.consent.id,
       selfie: { uri: 'blob:selfie', name: 'selfie.jpg', type: 'image/jpeg', blob: new Blob([jpeg], { type: 'image/jpeg' }) } });
     face.mock.restore();
+    if (selfie.identityStatus !== 'MATCHED') return;
     await staffCall(`/beneficiaries/${owner.beneficiaryId}/documents/${document.id}/review`, admin.token, { decision: 'ACCEPTED' });
     const account = await prisma.beneficiaryMobileAccount.findUniqueOrThrow({ where: { contactNumber: owner.contactNumber } });
     const { revision } = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: account.linkId } });

@@ -529,3 +529,30 @@ A second `--apply` finds nothing more to do.
 - `--apply` approves a face-matched account that was in `CORRECTION`, exactly once.
 
 **Mobile side:** the verified status now reads "Identity verified · The office confirmed your identity with your photo ID when it linked your account. You do not need to send another selfie."
+
+---
+
+## 14. A matching selfie verifies the identity at once
+
+**Status:** proposed 2026-12-03. Patch: `identity-on-matching-selfie.patch` (backend only). It applies on top of proposal 13 (`identity-at-link-in-person.patch` on `cb4ba67`). No migration, no API change and no web change.
+
+**Problem:** on "Verify your identity" in the app, a linked beneficiary sends a photo ID and a live selfie. The face service compares them. If they match, the account only reaches `MATCHED`. A System Administrator must then accept the photo ID and approve the identity before the QR pass opens. The beneficiary waits for a second, manual check of something the face service already confirmed.
+
+**What the patch does** (`submitIdentity` in `mobileIdentity.service.js`):
+- **When the selfie matches** (liveness and match passed, not simulated), the account is LINKED to an `ACTIVE` record, and the consent and photo ID are valid, the same transaction:
+  - sets `identityStatus = APPROVED` directly, not `MATCHED`;
+  - marks the photo ID `ACCEPTED`, with the note "Accepted automatically: the beneficiary's live selfie matched this photo ID";
+  - adds `identityAutoApproved: true` to the `MOBILE_IDENTITY_COMPARED` audit row.
+- After the transaction, it sends the `IDENTITY_APPROVED` notice and the realtime `MOBILE_ACCOUNT_UPDATED` event.
+- **When the selfie does not match,** nothing changes: `CORRECTION` with the reason, and the beneficiary retakes the selfie or visits the office.
+- **What stays the same:** the Admin's identity review (`POST /mobile-account-requests/:id/identity`) still works for accounts already waiting at `MATCHED` from before this change.
+
+**Tests:**
+- `mobileIntake.integration.test.js` passes 8/8 on the local test database. It checks:
+  - a matching selfie gives `APPROVED` and `isVerified: true`, accepts the ID and writes the audit field;
+  - sending the selfie again is refused, and the Admin queue no longer lists the account;
+  - an account waiting at `MATCHED` can still be returned by the Admin, and its retaken selfie verifies it at once;
+  - three notices are sent and pushed.
+- `mobileClaims.integration.test.js` is updated to expect `APPROVED` after the selfie. It needs a real PostgreSQL database named `garantiyaid_mobile_test` and could not be run here.
+
+**Mobile side:** the app already shows "Identity verified" when the selfie answer is `APPROVED`. The texts that said "after the Admin approves your identity" now say "after your identity is verified". The app's integration tests accept both behaviours, so they pass before and after this patch.

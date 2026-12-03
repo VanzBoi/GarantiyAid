@@ -40,7 +40,8 @@ function errorText(cause: unknown, t: Translate) {
 
 /**
  * Shared staff backend: before a claim pass, the person proves who they are with their photo ID and a live selfie.
- * The office's face service compares them (MATCHED), then an administrator approves the identity (APPROVED).
+ * The office's face service compares them; a match verifies the identity at once (APPROVED). Accounts that were
+ * waiting for an administrator before that change show MATCHED until the Admin decides.
  */
 export function IdentityScreen() {
   const {
@@ -82,7 +83,7 @@ export function IdentityScreen() {
     catch (cause) { setError(errorText(cause, t)); }
     finally { setChecking(false); }
   };
-  // The Admin approves on the web app: read the saved status when this screen opens and when the app comes back to
+  // Staff decide some steps on the web app: read the saved status when this screen opens and when the app comes back to
   // the front, and the pickups that decide the QR step once the identity is approved.
   const refreshNow = useRef(checkStatus);
   refreshNow.current = checkStatus;
@@ -205,8 +206,8 @@ export function IdentityScreen() {
           subtitle={t('Your QR pass opens after your barangay office confirms you are the person on your photo ID.', 'Maablihan ang imong QR pass human makumpirma sa barangay office nga ikaw ang tawo sa imong photo ID.')} />
       ) : (
         <StatusCard guide={identityGuide(status, t)} t={t} extra={status !== 'CORRECTION' ? (faceProfileSaved(biometrics) ? <Notice>
-          {t('Your face setup for pickup is complete. This identity check is separate: the Admin compares your live selfie with your photo ID before your QR claim pass opens.',
-            'Kompleto na ang imong face setup para sa pickup. Lahi kini nga identity check: ikumpara sa Admin ang imong live selfie sa imong photo ID sa dili pa maablihan ang imong QR claim pass.')}
+          {t('Your face setup for pickup is complete. This identity check is separate: when your live selfie matches your photo ID, your identity is verified right away.',
+            'Kompleto na ang imong face setup para sa pickup. Lahi kini nga identity check: kung motugma ang imong live selfie sa imong photo ID, ma-verify dayon ang imong identity.')}
         </Notice> : null) : <>
           {beneficiary.identityNote ? <Notice tone="warning">{t('Reason: ', 'Rason: ')}{beneficiary.identityNote}</Notice> : null}
           <Notice>{t('Resubmit: a clear photo of the front of your photo ID and a new live selfie, in good light, without a mask, cap or sunglasses.',
