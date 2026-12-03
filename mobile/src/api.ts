@@ -16,7 +16,7 @@ let serverFeatures = new Set<string>();
 export function setServerFeatures(features: readonly string[] | undefined) {
   serverFeatures = new Set(features ?? []);
 }
-export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history' | 'pickup_updates' | 'face_enrollment' | 'account_updates') {
+export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history' | 'pickup_updates' | 'face_enrollment' | 'account_updates' | 'burial_referrals') {
   return !IS_SHARED_BACKEND || serverFeatures.has(feature);
 }
 
@@ -56,7 +56,7 @@ const SHARED_BACKEND_ROUTES: [method: string, path: RegExp][] = [
   ['POST', /^\/beneficiaries\/me\/wallet(\/simulated-transfers)?$/],
   ['GET', /^\/beneficiaries\/me\/wallet\/recipients\/[^/]+$/],
 ];
-const FEATURE_ROUTES: [feature: 'push_device' | 'chat_history' | 'face_enrollment', method: string, path: RegExp][] = [
+const FEATURE_ROUTES: [feature: 'push_device' | 'chat_history' | 'face_enrollment' | 'burial_referrals', method: string, path: RegExp][] = [
   ['push_device', 'GET', /^\/beneficiaries\/me\/push-device$/],
   ['push_device', 'PUT', /^\/beneficiaries\/me\/push-device$/],
   ['push_device', 'DELETE', /^\/beneficiaries\/me\/push-device$/],
@@ -64,6 +64,7 @@ const FEATURE_ROUTES: [feature: 'push_device' | 'chat_history' | 'face_enrollmen
   ['chat_history', 'POST', /^\/beneficiaries\/me\/chat\/sessions(\/[^/]+\/(messages|escalate))?$/],
   ['chat_history', 'DELETE', /^\/beneficiaries\/me\/chat\/sessions$/],
   ['face_enrollment', 'POST', /^\/beneficiaries\/me\/biometrics\/(enroll|re-enroll)$/],
+  ['burial_referrals', 'GET', /^\/beneficiaries\/me\/burial-referrals$/],
 ];
 
 export function isSharedBackendRoute(method: string, path: string) {
@@ -878,6 +879,16 @@ export type Intake = {
   faceCheck: { result: string; source: string } | null;
   submittedAt: string;
   referralId: string | null;
+  /** Burial requests on servers with "burial_referrals": the referral the barangay filed, and whether its letter can be downloaded. */
+  referral?: { referralId: string; status: BurialReferralStatus; letterAvailable: boolean } | null;
+};
+export type BurialReferralStatus = 'DRAFT' | 'IN_REVIEW' | 'NEEDS_CORRECTION' | 'READY' | 'ISSUED' | 'CLOSED';
+export type BurialReferralOutcome = 'APPROVED_BY_OFFICE' | 'DECLINED_BY_OFFICE' | 'WITHDRAWN' | 'OTHER';
+/** A burial referral as its applicant sees it (no staff notes or names). */
+export type BurialReferral = {
+  referralId: string; status: BurialReferralStatus; deceasedName: string; deathDate: string; relationship: string;
+  receivingOffice: string; createdAt: string; issuedAt: string | null; closedAt: string | null;
+  letterReference: string | null; letterAvailable: boolean; outcome?: BurialReferralOutcome; intakeId?: string;
 };
 export type RegistrationDetails = {
   firstName: string; middleName: string | null; lastName: string; birthDate: string; sex: 'FEMALE' | 'MALE' | 'UNKNOWN';
@@ -937,6 +948,42 @@ export function intakeProgram(intake: Pick<Intake, 'details'>) {
 
 export async function getIntakes(accessToken: string) {
   return (await request<{ data: { intakes: Intake[] } }>('/intakes', { headers: auth(accessToken) })).data.intakes;
+}
+
+/** The linked beneficiary's burial referrals, including ones the office filed at a walk-in. Empty on older servers. */
+export async function getBurialReferrals(accessToken: string): Promise<BurialReferral[]> {
+  if (!hasServerFeature('burial_referrals')) return [];
+  return (await request<{ data: { referrals: BurialReferral[] } }>('/beneficiaries/me/burial-referrals', { headers: auth(accessToken) })).data.referrals;
+}
+
+const MAX_LETTER_BYTES = 10 * 1024 * 1024;
+/**
+ * The applicant copy of an issued burial referral letter (PDF), made by the server from the reviewed letter, with its
+ * reference, QR and verification code. Only offered while `letterAvailable` is true.
+ */
+export async function downloadBurialLetter(accessToken: string, referral: Pick<BurialReferral, 'referralId' | 'letterReference'>): Promise<DownloadedDocument> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 60_000);
+  try {
+    const response = await fetch(`${API_URL}/beneficiaries/me/burial-referrals/${encodeURIComponent(referral.referralId)}/letter.pdf`, {
+      headers: { Authorization: `Bearer ${accessToken}` }, signal: controller.signal, cache: 'no-store', redirect: 'error',
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new ApiRequestError(body?.error?.code ?? 'LETTER_DOWNLOAD_FAILED', body?.error?.message ?? 'The referral letter could not be downloaded.', response.status);
+    }
+    const mimeType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (mimeType !== 'application/pdf' || !bytes.length || bytes.length > MAX_LETTER_BYTES || ![37, 80, 68, 70, 45].every((byte, index) => bytes[index] === byte)) {
+      throw new ApiRequestError('LETTER_DOWNLOAD_FAILED', 'The referral letter could not be read. Try again.');
+    }
+    return { bytes, mimeType, name: `garantiyaid-${referral.letterReference ?? 'burial-referral'}.pdf` };
+  } catch (cause) {
+    if (cause instanceof ApiRequestError) throw cause;
+    throw new ApiRequestError('LETTER_DOWNLOAD_FAILED', 'The referral letter could not be downloaded. Check your connection and try again.');
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 const appendFile = (body: FormData, field: string, file: IntakeDocument['file']) => {

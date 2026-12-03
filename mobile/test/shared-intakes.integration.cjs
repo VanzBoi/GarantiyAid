@@ -129,4 +129,45 @@ test('registration and burial requests are submitted, returned with exact target
   const filed = (await api.getIntakes(token)).find((item) => item.intakeId === burialId);
   assert.equal(filed.status, 'COMPLETED');
   assert.ok(filed.referralId);
+
+  // Referral tracking (backends with "burial_referrals"): the app follows the referral the request became, and can
+  // download the applicant copy once the letter is issued, never before.
+  const linkedProfile = await api.getCurrentBeneficiary(token);
+  api.setServerFeatures(linkedProfile.serverFeatures);
+  if (!linkedProfile.serverFeatures?.includes('burial_referrals')) { t.diagnostic('This backend has no burial referral tracking.'); return; }
+  assert.deepEqual({ ...filed.referral }, { referralId: filed.referralId, status: 'DRAFT', letterAvailable: false });
+  const referralAction = async (token, action, body) => {
+    const response = await fetch(`${base}/burial-referrals/${filed.referralId}/actions`, { method: 'POST', body: JSON.stringify({ action, ...body }),
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() } });
+    const payload = await response.json();
+    assert.ok(response.ok, `${action}: ${JSON.stringify(payload.error)}`);
+    return payload.data.referral;
+  };
+  let referral = (await staffCall(`/burial-referrals/${filed.referralId}`, facilitator)).referral;
+  for (const attachment of referral.attachments) {
+    await staffCall(`/beneficiaries/${referral.beneficiaryId}/documents/${attachment.documentId}/review`, admin, { decision: 'ACCEPTED' });
+  }
+  referral = await referralAction(facilitator, 'submit', { version: referral.version });
+  const reviewerUser = await prisma.user.create({ data: { role: 'DSWD_STAFF', employeeId: `D${suffix}`, fullName: 'Synthetic DSWD reviewer',
+    email: `dswd${suffix}@example.invalid`, passwordHash: 'fixture-only' } });
+  const reviewer = (await issueAccessToken(reviewerUser, { ipAddress: '127.0.0.1' })).accessToken;
+  referral = await referralAction(reviewer, 'prepare', { version: referral.version, confirmed: true });
+  const ready = (await api.getBurialReferrals(token)).find((item) => item.referralId === filed.referralId);
+  assert.equal(ready.status, 'READY');
+  assert.equal(ready.letterAvailable, false, 'An unsigned letter is never offered.');
+  await assert.rejects(api.downloadBurialLetter(token, ready), (error) => error.status === 409);
+  referral = await referralAction(facilitator, 'issue', { version: referral.version, confirmed: true, reference: 'Signed original 001' });
+  const issued = (await api.getBurialReferrals(token)).find((item) => item.referralId === filed.referralId);
+  assert.equal(issued.status, 'ISSUED');
+  assert.equal(issued.letterAvailable, true);
+  assert.equal(issued.intakeId, burialId);
+  assert.match(issued.letterReference, /^BR-/);
+  assert.equal(issued.reviewNote, undefined, 'Staff notes stay internal.');
+  assert.equal((await api.getIntakes(token)).find((item) => item.intakeId === burialId).referral.letterAvailable, true);
+  const letter = await api.downloadBurialLetter(token, issued);
+  assert.equal(letter.mimeType, 'application/pdf');
+  assert.equal(Buffer.from(letter.bytes.slice(0, 5)).toString(), '%PDF-');
+  assert.equal(letter.name, `garantiyaid-${issued.letterReference}.pdf`);
+  // The issued letter's notice reaches the app's inbox.
+  assert.ok((await api.getNotifications(token)).some((notice) => notice.notificationType === 'burial_referral'));
 });

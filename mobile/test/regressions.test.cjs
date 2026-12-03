@@ -50,7 +50,7 @@ function loadSource(file, mocks, globals = {}) {
       if (name === '../updates' && !(name in mocks)) return { runningVersion: () => ({ enabled: false }), UpdateBanner: () => null };
       // Pickup cards and receipts are their own screen; the screens that show them get stand-ins.
       if (name === './pickup' && !(name in mocks)) return { PickupCard: 'PickupCard', ReceivedCard: 'ReceivedCard', openPickupReceipt: () => {}, openPickupQr: () => {}, usePickupRefresh: () => {} };
-      if (name === '../records-notice' && !(name in mocks)) return { RecordsNotice: () => null }; if (name === '../idle-logout' && !(name in mocks)) return { useIdleHold: () => {} }; if (name === '../signed-out-notice' && !(name in mocks)) return { SignedOutNotice: () => null }; if (name === '../otp-help' && !(name in mocks)) return { codeHelp: () => ({ tone: 'info', text: '' }) }; if (name === '../app-help' && !(name in mocks)) return { answerAppQuestion: () => null }; if (name === './records-cache' && !(name in mocks)) return { loadConfirmedRecords: async () => null, saveConfirmedRecords: async () => {}, clearConfirmedRecords: async () => {} }; assert.ok(name in mocks, `Unexpected import: ${name}`);
+      if (name === '../records-notice' && !(name in mocks)) return { RecordsNotice: () => null }; if (name === '../idle-logout' && !(name in mocks)) return { useIdleHold: () => {} }; if (name === '../signed-out-notice' && !(name in mocks)) return { SignedOutNotice: () => null }; if (name === '../otp-help' && !(name in mocks)) return { codeHelp: () => ({ tone: 'info', text: '' }) }; if (name === '../burial-referral' && !(name in mocks)) return loadSource('burial-referral.ts', {}); if (name === '../document-file' && !(name in mocks)) return { prepareDocumentFile: async () => ({}) }; if (name === '../app-help' && !(name in mocks)) return { answerAppQuestion: () => null }; if (name === './records-cache' && !(name in mocks)) return { loadConfirmedRecords: async () => null, saveConfirmedRecords: async () => {}, clearConfirmedRecords: async () => {} }; assert.ok(name in mocks, `Unexpected import: ${name}`);
       // Screens may memoize callbacks or refresh on focus; tests render once, so these are no-ops.
       if (name === 'react') return { useCallback: (callback) => callback, ...mocks.react };
       if (name === 'expo-router') return { useFocusEffect: () => {}, ...mocks['expo-router'] };
@@ -2157,7 +2157,8 @@ test('My requests names each status and the exact fields, files or selfie staff 
   const status = (value, t) => { const { label, tone } = requests.intakeStatus(value, t); return { label, tone }; };
   assert.deepEqual(status('SUBMITTED', en), { label: 'Waiting for review', tone: 'warning' });
   assert.deepEqual(status('CORRECTION', en), { label: 'Correction requested', tone: 'error' });
-  assert.deepEqual(status('COMPLETED', en), { label: 'Approved', tone: 'success' });
+  // A filed burial request is accepted, not approved: only the receiving office's answer approves it.
+  assert.deepEqual(status('COMPLETED', en), { label: 'Accepted by barangay', tone: 'info' });
   assert.equal(requests.intakeStatus('CORRECTION', bs).label, 'Gipangayo ang pagtul-id');
   // A registration reads as the link status: waiting for the barangay, account linked, or a correction.
   assert.equal(requests.intakeStatus('SUBMITTED', en, 'REGISTRATION').label, 'Waiting for barangay review');
@@ -2217,8 +2218,8 @@ test('a staff recovery referral offers the original login or submission of evide
   const statuses = new Map([[referral, { kind: 'recovery' }], [ordinary, { kind: 'correction', note: ordinary.correction.note, targets: ordinary.correction.targets }]]);
   for (const [item, label] of [[referral, 'Account recovery'], [ordinary, 'Correction requested']]) {
     const { RequestsScreen } = loadSource('screens/requests.tsx', {
-      ...mocks, react: { ...react, useState: (initial) => [initial === null ? [item] : initial, () => {}] },
-      '../state': { useDemo: () => ({ accessToken: 'session', beneficiary: {}, t, refreshAccountStatus: async () => {} }), useAccountStatus: () => statuses.get(item) },
+      ...mocks, react: { ...react, useEffect: () => {}, useState: (initial) => [initial === null ? [item] : initial, () => {}] },
+      '../state': { useDemo: () => ({ accessToken: 'session', beneficiary: {}, notifications: [], t, refreshAccountStatus: async () => {} }), useAccountStatus: () => statuses.get(item) },
     });
     const screen = RequestsScreen();
     assert.match(JSON.stringify(screen), new RegExp(label));

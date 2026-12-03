@@ -1,18 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Image, Pressable, StyleSheet, View } from 'react-native';
+import { Image, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
 import {
-  BookOpen, Camera, Check, CircleAlert, FileText, FolderOpen, HeartHandshake, IdCard, Plus, RefreshCw, ScanFace, Send, Trash2, UserRound,
+  BookOpen, Camera, Check, CircleAlert, Download, FileText, FolderOpen, HeartHandshake, IdCard, Plus, RefreshCw, ScanFace, Send, Trash2, UserRound,
 } from 'lucide-react-native';
 import {
   Badge, Button, Card, Chip, EmptyState, Field, LoadingSkeleton, Notice, Page, ScreenIntro, StepProgress, TextLink, Txt, flow, usePullRefresh,
 } from '../components';
 import { BirthDatePicker } from '../birth-date-picker';
 import {
-  ApiRequestError, IS_SHARED_BACKEND, MAX_DOCUMENT_BYTES, getCurrentBeneficiary, getIntakes, getOpenPrograms, intakeProgram, isLinked, newRequestId,
-  submitIntake, type Intake, type IntakeDocument, type OpenProgram, type ProgramRequirement,
+  ApiRequestError, IS_SHARED_BACKEND, MAX_DOCUMENT_BYTES, downloadBurialLetter, getBurialReferrals, getCurrentBeneficiary, getIntakes, getOpenPrograms,
+  intakeProgram, isLinked, newRequestId, submitIntake, type BurialReferral, type Intake, type IntakeDocument, type OpenProgram, type ProgramRequirement,
 } from '../api';
+import { burialReferralStep } from '../burial-referral';
+import { prepareDocumentFile } from '../document-file';
 import { enrollmentStatus } from './program-apply';
 import { clearDraft, listSavedFiles, loadDraft, rememberSentFiles, saveDraft, saveFile, sentFiles, type SavedFile } from '../intake-files';
 import { SelfieCamera } from './identity';
@@ -31,8 +33,9 @@ import { friendlyError } from '../errors';
 export function intakeStatus(status: Intake['status'], t: Translate, kind: Intake['kind'] = 'BURIAL') {
   const registration = kind === 'REGISTRATION';
   if (status === 'CORRECTION') return { label: t('Correction requested', 'Gipangayo ang pagtul-id'), tone: 'error' as const };
+  // A completed burial request was accepted and filed as a referral; only the receiving office's answer approves it.
   if (status === 'COMPLETED') return registration ? { label: t('Account linked', 'Na-link na ang account'), tone: 'success' as const }
-    : { label: t('Approved', 'Naaprobahan'), tone: 'success' as const };
+    : { label: t('Accepted by barangay', 'Gidawat sa barangay'), tone: 'info' as const };
   return registration ? { label: t('Waiting for barangay review', 'Naghulat sa pagsusi sa barangay'), tone: 'warning' as const }
     : { label: t('Waiting for review', 'Naghulat sa pagsusi'), tone: 'warning' as const };
 }
@@ -666,22 +669,63 @@ export function BurialRequestScreen() {
 
 // ───────────── My requests ─────────────
 
+/** Downloads the applicant copy of an issued referral letter and opens the phone's share sheet (save, print, send). */
+function BurialLetterButton({ referral, t }: { referral: Pick<BurialReferral, 'referralId' | 'letterReference'>; t: (en: string, bs: string) => string }) {
+  const { accessToken } = useDemo();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
+  const save = async () => {
+    if (!accessToken || busy) return;
+    setBusy(true); setFailure('');
+    try {
+      const file = await prepareDocumentFile(await downloadBurialLetter(accessToken, referral));
+      try { await file.save(t('Save or print the referral letter', 'I-save o i-print ang referral letter')); }
+      finally { if (Platform.OS === 'web') setTimeout(file.dispose, 60_000); }
+    } catch (cause) {
+      setFailure(cause instanceof ApiRequestError && cause.code === 'LETTER_NOT_AVAILABLE'
+        ? t('The letter is not available right now. Pull down to refresh.', 'Dili pa makuha ang sulat karon. I-drag paubos aron i-refresh.')
+        : cause instanceof ApiRequestError && cause.status === 429
+          ? t('Too many downloads. Try again in a few minutes.', 'Daghan kaayo nga download. Sulayi pag-usab human sa pipila ka minuto.')
+          : t('The letter could not be downloaded. Check your connection and try again.', 'Wala ma-download ang sulat. Susiha ang koneksyon ug sulayi pag-usab.'));
+    } finally { setBusy(false); }
+  };
+  return (
+    <>
+      <Button icon={Download} loading={busy} onPress={() => void save()}>{t('Download referral letter (PDF)', 'I-download ang referral letter (PDF)')}</Button>
+      {referral.letterReference ? <Txt variant="small">{t('Reference: ', 'Reference: ')}{referral.letterReference}</Txt> : null}
+      {failure ? <Notice tone="error">{failure}</Notice> : null}
+    </>
+  );
+}
+
 export function RequestsScreen() {
-  const { accessToken, beneficiary, overview, refreshAccountStatus, t } = useDemo();
+  const { accessToken, beneficiary, overview, notifications, refreshAccountStatus, t } = useDemo();
   const account = useAccountStatus();
   const [intakes, setIntakes] = useState<Intake[] | null>(null);
+  const [referrals, setReferrals] = useState<BurialReferral[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const load = async () => {
     if (!accessToken) return;
     setLoading(true);
     setError('');
-    try { setIntakes(await getIntakes(accessToken)); }
+    try {
+      const [requests, filed] = await Promise.all([
+        getIntakes(accessToken),
+        // Referral details are extra: without a link (409) or on an older server the requests still show.
+        isLinked(beneficiary) ? getBurialReferrals(accessToken).catch(() => null) : Promise.resolve([]),
+      ]);
+      setIntakes(requests);
+      if (filed) setReferrals(filed);
+    }
     catch (cause) { setError(errorText(cause, t)); }
     finally { setLoading(false); }
   };
   // Staff decide on the web app: opening this screen reads both the request and the account link again.
   useFocusEffect(React.useCallback(() => { void load(); void refreshAccountStatus(); }, [accessToken]));
+  // A referral that moves (prepared, issued, closed) arrives as a notice; read the requests again when one comes in.
+  const latestReferralNotice = notifications.find((notice) => notice.notificationType === 'burial_referral')?.id;
+  useEffect(() => { if (latestReferralNotice) void load(); }, [latestReferralNotice]);
   usePullRefresh(() => Promise.all([load(), refreshAccountStatus()]));
 
   const title = t('My requests', 'Akong mga request');
@@ -722,8 +766,12 @@ export function RequestsScreen() {
       {intakes?.map((item) => {
         if (account.kind === 'linked' && item.kind === 'REGISTRATION' && item.status === 'CORRECTION') return null;
         const recovery = isRegistrationRecovery(item);
-        const status = recovery ? { label: t('Account recovery', 'Pagbawi sa account'), tone: 'warning' as const } : intakeStatus(item.status, t, item.kind);
         const burial = item.kind === 'BURIAL';
+        // A filed burial request shows where its referral is: checked, prepared, issued, or the receiving office's answer.
+        const filed = burial ? referrals.find((referral) => referral.referralId === (item.referral?.referralId ?? item.referralId)) : undefined;
+        const step = burial && item.status === 'COMPLETED' ? burialReferralStep(filed ?? item.referral, t) : null;
+        const status = recovery ? { label: t('Account recovery', 'Pagbawi sa account'), tone: 'warning' as const }
+          : step ? { label: step.label, tone: step.tone } : intakeStatus(item.status, t, item.kind);
         if (!burial && !recovery && guide) {
           // The status card above already gives this registration's status, reason and next step.
           return (
@@ -764,11 +812,34 @@ export function RequestsScreen() {
               </>
             ) : null}
             {item.status === 'SUBMITTED' ? <Txt variant="small">{t('Staff will review it. You will see their decision here.', 'Susihon kini sa staff. Makita nimo dinhi ang ilang desisyon.')}</Txt> : null}
-            {item.status === 'COMPLETED' ? (
-              <Txt variant="small">{burial
-                ? t('Approved: your barangay filed it as a burial assistance referral.', 'Naaprobahan: gi-file kini sa imong barangay isip burial assistance referral.')
-                : t('Approved: your account is connected to your beneficiary record.', 'Naaprobahan: konektado na ang imong account sa imong rekord.')}</Txt>
+            {step ? (() => {
+              const letter = filed?.letterAvailable ?? item.referral?.letterAvailable;
+              const referralId = filed?.referralId ?? item.referral?.referralId;
+              return <>
+                <Txt variant="small">{step.next}</Txt>
+                {letter && referralId ? <BurialLetterButton t={t} referral={{ referralId, letterReference: filed?.letterReference ?? null }} /> : null}
+              </>;
+            })() : item.status === 'COMPLETED' ? (
+              <Txt variant="small">{t('Approved: your account is connected to your beneficiary record.', 'Naaprobahan: konektado na ang imong account sa imong rekord.')}</Txt>
             ) : null}
+          </Card>
+        );
+      })}
+      {/* Referrals the office filed without an app request (a walk-in), or whose request is no longer listed. */}
+      {referrals.filter((referral) => !intakes?.some((item) => (item.referral?.referralId ?? item.referralId) === referral.referralId)).map((referral) => {
+        const step = burialReferralStep(referral, t);
+        return (
+          <Card key={referral.referralId} style={{ gap: 10 }}>
+            <View style={s.row}>
+              <HeartHandshake size={22} color={c.primary} />
+              <View style={{ flex: 1 }}>
+                <Txt variant="label">{t('Burial assistance referral', 'Burial assistance referral')}</Txt>
+                <Txt variant="small">{referral.deceasedName} · {new Date(referral.createdAt).toLocaleDateString()}</Txt>
+              </View>
+            </View>
+            <Badge tone={step.tone}>{step.label}</Badge>
+            <Txt variant="small">{step.next}</Txt>
+            {referral.letterAvailable ? <BurialLetterButton t={t} referral={referral} /> : null}
           </Card>
         );
       })}

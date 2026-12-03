@@ -842,7 +842,7 @@ function Notifications() {
 }
 function NotificationDetails() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { accessToken, notifications, notificationsLoading, notificationsError, refreshNotifications, markRead, wallet, t } = useDemo();
+  const { accessToken, beneficiary, notifications, notificationsLoading, notificationsError, refreshNotifications, markRead, wallet, t } = useDemo();
   const notice = notifications.find((item) => item.id === id);
   const pickup = notice ? pickupNotice(notice, wallet, t) : null;
   const [saving, setSaving] = useState(false);
@@ -924,6 +924,16 @@ function NotificationDetails() {
       )}
       {notice.notificationType === 'office_link' && (
         <Button onPress={() => router.push('/office-link')}>{t('Open registration status', 'Ablihi ang status sa rehistro')}</Button>
+      )}
+      {notice.notificationType === 'burial_referral' && (
+        <Button onPress={() => router.push('/requests')}>{t('Open My requests', 'Ablihi ang Akong mga request')}</Button>
+      )}
+      {notice.notificationType === 'face_setup' && (
+        // Staff asked for face setup: first the identity check if it is not approved yet, then the pickup face.
+        <Button onPress={() => beneficiary?.identityStatus !== 'APPROVED'
+          ? router.push('/identity') : router.push({ pathname: '/flow/[step]', params: { step: 'capture' } })}>
+          {beneficiary?.identityStatus !== 'APPROVED' ? t('Verify my identity', 'I-verify ang akong identity') : t('Open face setup', 'Ablihi ang face setup')}
+        </Button>
       )}
     </>
   );
