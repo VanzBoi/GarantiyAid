@@ -223,6 +223,19 @@ function NotLinkedAssistance() {
   );
 }
 
+/** A line on the blue assistance card: an icon, a small label, and the full value under it (wrapped, never cut off). */
+function AssistanceInfoRow({ icon: Icon, label, value, muted }: { icon: typeof MapPin; label: string; value: string; muted?: boolean }) {
+  return (
+    <View style={s.assistanceRow} accessible accessibilityLabel={`${label}: ${value}`}>
+      <View style={s.assistanceIcon}><Icon size={20} color={c.onPrimary} /></View>
+      <View style={{ flex: 1, gap: 2 }}>
+        <Txt variant="small" style={{ color: '#D9E6FF' }}>{label}</Txt>
+        <Txt variant="label" style={[s.assistanceValue, muted && { color: '#D9E6FF', fontFamily: fonts.medium }]}>{value}</Txt>
+      </View>
+    </View>
+  );
+}
+
 export function WalletScreen() {
   const { wallet, walletLoading, walletError, refreshWallet, refreshOverview, overview, beneficiary, liveUpdates, t } = useDemo();
   const [selected, setSelected] = useState<WalletTransaction | null>(null);
@@ -317,27 +330,13 @@ export function WalletScreen() {
                 })}
               </View>
             )}
-            <View style={[styles.row, { gap: 10, alignItems: 'stretch', flexWrap: 'wrap' }]}>
-              <View style={[s.split, s.assistanceInfo]} accessible
-                accessibilityLabel={`${t('Program', 'Programa')}: ${shownProgram?.name ?? t('No program assigned', 'Walay programa nga gi-assign')}`}>
-                <View style={[styles.row, { gap: 6 }]}>
-                  <ClipboardList size={16} color="#D9E6FF" />
-                  <Txt variant="small" style={{ color: '#D9E6FF' }}>{t('Program', 'Programa')}</Txt>
-                </View>
-                <Txt variant="label" numberOfLines={2} style={{ color: c.onPrimary }}>
-                  {shownProgram?.name ?? t('No program assigned', 'Walay programa nga gi-assign')}
-                </Txt>
-              </View>
-              <View style={[s.split, s.assistanceInfo]} accessible
-                accessibilityLabel={`${t('Distribution Location', 'Lugar sa Pag-apod-apod')}: ${shownProgram?.location ?? t('Not yet assigned', 'Wala pa ma-assign')}`}>
-                <View style={[styles.row, { gap: 6 }]}>
-                  <MapPin size={16} color="#D9E6FF" />
-                  <Txt variant="small" style={{ color: '#D9E6FF' }}>{t('Distribution Location', 'Lugar sa Pag-apod-apod')}</Txt>
-                </View>
-                <Txt variant="label" numberOfLines={2} style={{ color: c.onPrimary }}>
-                  {shownProgram?.location ?? t('Not yet assigned', 'Wala pa ma-assign')}
-                </Txt>
-              </View>
+            {/* One panel, one full-width line each: long program names and venues show in full instead of being cut off. */}
+            <View style={s.assistancePanel}>
+              <AssistanceInfoRow icon={ClipboardList} label={t('Program', 'Programa')}
+                value={shownProgram?.name ?? t('No program assigned', 'Walay programa nga gi-assign')} muted={!shownProgram} />
+              <View style={s.assistanceDivider} />
+              <AssistanceInfoRow icon={MapPin} label={t('Distribution Location', 'Lugar sa Pag-apod-apod')}
+                value={shownProgram?.location ?? t('Not yet assigned', 'Wala pa ma-assign')} muted={!shownProgram?.location} />
             </View>
             {programs.length > 1 && (
               <Txt variant="small" style={{ color: '#D9E6FF' }}>
@@ -687,8 +686,11 @@ export const s = StyleSheet.create({
   gridItem: { flexBasis: '30%', minWidth: 80 },
   gridItemWide: { flexBasis: '45%', minWidth: 120 },
   split: { flex: 1, gap: 2, padding: 10, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.12)' },
-  // Side by side on phones; one above the other on very narrow screens or with large text.
-  assistanceInfo: { flexGrow: 1, flexBasis: 140, gap: 6, padding: 14 },
+  assistancePanel: { borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.12)', paddingHorizontal: 14, paddingVertical: 4 },
+  assistanceRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },
+  assistanceIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.16)' },
+  assistanceValue: { color: c.onPrimary, fontSize: 16, lineHeight: 22 },
+  assistanceDivider: { height: StyleSheet.hairlineWidth, backgroundColor: 'rgba(255,255,255,0.25)' },
   programPicker: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   programPill: { maxWidth: '100%', minHeight: 36, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 999,
     borderWidth: 1, borderColor: 'rgba(255,255,255,0.35)', backgroundColor: 'rgba(255,255,255,0.08)' },
