@@ -183,6 +183,26 @@ test('staff decisions reach the app as notices, phone alerts and live updates', 
   assert.equal(JSON.stringify(mine[0]).includes('1500'), false);
   assert.ok(outcome.sent >= 1);
 
+  // Since team commit b6ee09e, a program change (here: staff pause its applications) tells the people approved in it
+  // with a silent refresh, no notice. Active programs cannot be renamed (PROGRAM_NOT_EDITABLE), and a paused one keeps
+  // its approved members and pickups, so the card still shows it after reading again.
+  if (fs.readFileSync(path.join(shared, 'src/realtime/socket.js'), 'utf8').includes('PROGRAM_UPDATED')) {
+    const before = { ana: anaLive.updates.length, ben: benLive.updates.length };
+    const noticesBefore = (await api.getNotifications(ana.token)).length;
+    const response = await fetch(`${base}/programs/${program.programId}/intake`, { method: 'PATCH', body: JSON.stringify({ action: 'PAUSE' }),
+      headers: { Authorization: `Bearer ${admin.token}`, 'Content-Type': 'application/json' } });
+    assert.ok(response.ok, JSON.stringify(await response.clone().json()));
+    await until(() => anaLive.updates.length > before.ana);
+    assert.deepEqual(anaLive.updates.slice(before.ana).map((update) => update.type), ['PROGRAM_UPDATED']);
+    assert.equal(benLive.updates.slice(before.ben).some((update) => update.type === 'PROGRAM_UPDATED'), false, 'Ben is not approved in it');
+    assert.equal((await api.getNotifications(ana.token)).length, noticesBefore, 'a refresh signal, not a notice');
+    const aid = {};
+    vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/assistance.ts'), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports: aid, require: () => ({}) });
+    const shown = aid.assistancePrograms(await api.getWalletOverview(ana.token), await api.getBeneficiaryOverview(ana.token));
+    assert.ok(shown.some((item) => item.id === program.programId), 'the card still shows the paused program');
+  }
+
   // Logout ends the live connection and stops phone alerts for that session.
   const closed = once(anaLive.socket, 'disconnect');
   await api.logout(ana.token);
