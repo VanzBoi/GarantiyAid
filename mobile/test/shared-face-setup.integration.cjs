@@ -143,6 +143,20 @@ test('face-only setup: enroll without an ID, one profile for phone and staff, an
   const stored = await prisma.biometricData.findUniqueOrThrow({ where: { beneficiaryId } });
   assert.equal(stored.consentId, consent.consent.id);
   assert.ok(await prisma.auditLog.findFirst({ where: { action: 'BIOMETRIC_PROFILE_ENROLLED', recordId: stored.biometricId, actorType: 'BENEFICIARY' } }));
+  // The staff web's Biometric records reads the same profile under this beneficiary: enrolled, from the mobile app,
+  // a live capture, with its date; and no face setup reminder is offered any more.
+  const staffView = await staffCall(`/beneficiaries/${beneficiaryId}/biometrics/mobile-face`, facilitator.token);
+  assert.equal(staffView.mobileLinked, true);
+  assert.equal(staffView.pickupProfile.status, 'ENROLLED');
+  assert.equal(staffView.pickupProfile.source, 'MOBILE');
+  assert.equal(staffView.pickupProfile.liveCapture, true);
+  assert.equal(new Date(staffView.pickupProfile.recordedAt).toISOString(), enrolled.biometrics.profile.enrolledAt);
+  assert.equal(staffView.canRequestSetup, false);
+  const otherBarangay = await prisma.barangay.create({ data: { barangayName: `Other face fixture ${suffix}`, city: 'Cebu City', province: 'Cebu' } });
+  const outsiderUser = await prisma.user.create({ data: { role: 'BARANGAY_FACILITATOR', username: `outsiderf${suffix}`, employeeId: `FOUT${suffix}`,
+    fullName: 'Synthetic outside staff', email: `fout${suffix}@example.invalid`, passwordHash: 'fixture-only', barangayId: otherBarangay.barangayId } });
+  const outsider = (await issueAccessToken(outsiderUser, { ipAddress: '127.0.0.1' })).accessToken;
+  assert.equal((await staffRequest(`/beneficiaries/${beneficiaryId}/biometrics/mobile-face`, outsider)).ok, false, 'Staff of another barangay cannot see it');
 
   // 4. A valid session alone cannot replace the face: another person's re-enrollment is refused and the profile is
   //    unchanged; a second first-enrollment is refused too.

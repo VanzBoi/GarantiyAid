@@ -16,7 +16,7 @@ let serverFeatures = new Set<string>();
 export function setServerFeatures(features: readonly string[] | undefined) {
   serverFeatures = new Set(features ?? []);
 }
-export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history' | 'pickup_updates' | 'face_enrollment' | 'face_verification' | 'account_updates' | 'burial_referrals') {
+export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history' | 'pickup_updates' | 'face_enrollment' | 'face_verification' | 'registration_face_enrollment' | 'account_updates' | 'burial_referrals') {
   return !IS_SHARED_BACKEND || serverFeatures.has(feature);
 }
 
@@ -902,10 +902,19 @@ export type IntakeDocument = { documentType: string; documentName?: string | nul
 export type IntakeSubmission =
   | { kind: 'REGISTRATION'; revision?: number; details: RegistrationDetails; documents: IntakeDocument[]; photoIdIndex: number; selfie: PhotoFile;
       /** The program applied for; it goes to enrollment review once the office links the account. */
-      programId?: string }
+      programId?: string;
+      /** A separate, optional consent to use this same live selfie for the pickup face profile once the office links
+       * the account and the registration face check passed. Sent only to servers offering `registration_face_enrollment`. */
+      pickupFaceConsent?: boolean }
   | { kind: 'BURIAL'; intakeId: string; revision?: number; details: BurialDetails; documents: IntakeDocument[] };
 
 export const INTAKE_SELFIE_CONSENT_VERSION = 'mobile-intake-selfie-v1';
+/** The pickup face consent version: the same biometric consent the app gives in Face setup. */
+export const PICKUP_FACE_CONSENT_VERSION = 'v1.0';
+/** Whether this office server can turn the registration selfie into the pickup face profile (with its own consent). */
+export function offersRegistrationFaceSetup() {
+  return IS_SHARED_BACKEND && serverFeatures.has('registration_face_enrollment');
+}
 
 /** A document a program requires, as the document checklist names it. */
 export type ProgramRequirement = { docType: string; documentName: string | null };
@@ -1003,7 +1012,9 @@ export async function submitIntake(accessToken: string, input: IntakeSubmission,
     ? { kind: input.kind, ...(input.revision ? { revision: input.revision } : {}), details: input.details,
         documents: documents.map(({ documentType, documentName }) => ({ documentType, ...(documentName ? { documentName } : {}) })),
         photoIdIndex: input.photoIdIndex, consentVersion: INTAKE_SELFIE_CONSENT_VERSION, consentGiven: true,
-        ...(input.programId ? { programId: input.programId } : {}) }
+        ...(input.programId ? { programId: input.programId } : {}),
+        // Servers without the feature reject unknown fields, so the choice is sent only where it is understood.
+        ...(offersRegistrationFaceSetup() ? { pickupFace: { consentGiven: !!input.pickupFaceConsent, consentVersion: PICKUP_FACE_CONSENT_VERSION } } : {}) }
     : { kind: input.kind, intakeId: input.intakeId, ...(input.revision ? { revision: input.revision } : {}), details: input.details,
         documents: documents.map(({ documentType, documentName }) => ({ documentType, ...(documentName ? { documentName } : {}) })) };
   const body = new FormData();

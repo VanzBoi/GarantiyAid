@@ -99,3 +99,30 @@ test('the phone calls the face check only on an office server that offers it', a
   assert.equal((await api.verifyEnrolledFace('token', selfie)).verifiedAt, 'now');
   assert.match(calls[0], /\/beneficiaries\/me\/biometrics\/verification$/);
 });
+
+test('the registration sends the separate pickup face choice only to a server that understands it', async () => {
+  const api = {};
+  const sent = [];
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/api.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, {
+    exports: api, require: () => ({ Platform: { OS: 'web' } }), process: { env: { EXPO_PUBLIC_API_URL: 'https://office.example/api/v1/mobile' } },
+    AbortController, setTimeout, clearTimeout, FormData, Blob,
+    fetch: async (url, options) => { sent.push(JSON.parse(options.body.get('submission'))); return { status: 200, ok: true, json: async () => ({ data: { intake: { intakeId: 'i1' } } }) }; },
+  });
+  const photo = (name) => ({ uri: `blob:${name}`, name, type: 'image/jpeg', blob: new Blob(['x'], { type: 'image/jpeg' }) });
+  const registration = (pickupFaceConsent) => api.submitIntake('token', { kind: 'REGISTRATION', photoIdIndex: 0, selfie: photo('selfie.jpg'), pickupFaceConsent,
+    details: { firstName: 'Ana', middleName: null, lastName: 'Sample', birthDate: '1990-01-01', sex: 'FEMALE', address: '1 Street', sitioPurok: null, barangayId: 'b1' },
+    documents: [{ documentType: 'VALID_ID', file: photo('id.jpg') }] });
+
+  api.setServerFeatures(['face_enrollment']);
+  assert.equal(api.offersRegistrationFaceSetup(), false);
+  await registration(true);
+  assert.equal('pickupFace' in sent[0], false, 'An older server rejects unknown fields, so nothing is added');
+
+  api.setServerFeatures(['face_enrollment', 'registration_face_enrollment']);
+  assert.equal(api.offersRegistrationFaceSetup(), true);
+  await registration(true);
+  await registration(false);
+  assert.deepEqual(sent[1].pickupFace, { consentGiven: true, consentVersion: 'v1.0' });
+  assert.deepEqual(sent[2].pickupFace, { consentGiven: false, consentVersion: 'v1.0' }, 'Saying no is sent as no; the registration still goes through');
+  assert.equal(sent[1].consentGiven, true, 'The selfie check consent stays separate');
+});

@@ -11,7 +11,7 @@ import {
 import { BirthDatePicker } from '../birth-date-picker';
 import {
   ApiRequestError, IS_SHARED_BACKEND, MAX_DOCUMENT_BYTES, downloadBurialLetter, getBurialReferrals, getCurrentBeneficiary, getIntakes, getOpenPrograms,
-  intakeProgram, isLinked, newRequestId, submitIntake, type BurialReferral, type Intake, type IntakeDocument, type OpenProgram, type ProgramRequirement,
+  intakeProgram, isLinked, newRequestId, offersRegistrationFaceSetup, submitIntake, type BurialReferral, type Intake, type IntakeDocument, type OpenProgram, type ProgramRequirement,
 } from '../api';
 import { burialReferralStep } from '../burial-referral';
 import { prepareDocumentFile } from '../document-file';
@@ -230,6 +230,8 @@ const fieldError = (flagged: boolean, t: Translate) => flagged ? t('Staff asked 
 
 type PersonDraft = { firstName: string; middleName: string; lastName: string; birthDate: string; sex: '' | 'FEMALE' | 'MALE' | 'UNKNOWN'; address: string; sitioPurok: string };
 type RegistrationDraft = { version?: 2; step: number; details: PersonDraft; documents: DocItem[]; photoIdKey: string; consent: boolean;
+  /** Optional and separate: also use the same selfie for the pickup face profile (servers with registration_face_enrollment). */
+  pickupFace?: boolean;
   /** The program applied for with this registration; empty for none. */
   programId: string; programName: string };
 const REGISTRATION_DRAFT = 'registration';
@@ -366,6 +368,7 @@ export function RegistrationRequestScreen() {
     return !Object.values(next).some(Boolean);
   };
   const canLeaveDocuments = draft.documents.length > 0 && !!photoId && unreplaced.length === 0;
+  const offersFaceSetup = !recovering && offersRegistrationFaceSetup();
   const steps = [t('Personal details', 'Personal nga detalye'), t('Program', 'Programa'), t('Documents and ID', 'Mga dokumento ug ID'), t('Live selfie', 'Live selfie'), t('Review and submit', 'Susiha ug ipadala')];
   // The chosen program, while it accepts applications, and what it requires.
   const program = recovering ? null : programs?.find((item) => item.id === draft.programId) ?? null;
@@ -388,6 +391,7 @@ export function RegistrationRequestScreen() {
           sex: d.sex || 'UNKNOWN', address: d.address.trim(), sitioPurok: d.sitioPurok.trim() || null, barangayId: beneficiary.barangayId },
         documents, photoIdIndex: draft.documents.indexOf(photoId), selfie: { uri: selfie, name: 'selfie.jpg', type: 'image/jpeg' },
         ...(program ? { programId: program.id } : {}),
+        pickupFaceConsent: offersFaceSetup && !!draft.pickupFace,
       }, setProgress);
       await rememberSentFiles(sent.intakeId, sent.files.map((file, index) => ({ fileId: file.fileId, savedId: draft.documents[index].savedId })));
       await clearDraft(draftKey);
@@ -521,6 +525,18 @@ export function RegistrationRequestScreen() {
               <Txt style={{ flex: 1 }}>{t('I agree to this selfie check.', 'Mouyon ko niini nga selfie check.')}</Txt>
             </Pressable>
           </Card>
+          {offersFaceSetup ? (
+            <Card style={{ gap: 10 }}>
+              <Txt variant="label">{t('Face setup for pickup (optional)', 'Face setup para sa pickup (opsyonal)')}</Txt>
+              <Txt variant="small">{t(
+                'Some pickups check your face. If you agree, this same selfie is also used to set up your pickup face after your barangay links your account and the selfie check passes. Only an encrypted face template is kept, for one year, and staff compare it with a fresh live photo at pickup. You can withdraw this later in Security & Privacy. Saying no does not affect your registration.',
+                'Ang ubang pickup mosusi sa imong nawong. Kung mouyon ka, kini usab nga selfie gamiton sa pag-set up sa imong nawong para sa pickup human i-link sa barangay ang imong account ug mopasar ang selfie check. Encrypted nga face template ra ang itipig, sulod sa usa ka tuig, ug ikumpara kini sa staff sa bag-ong live nga litrato sa pickup. Mabawi nimo kini sa ulahi sa Seguridad ug Privacy. Ang pagdumili dili makaapekto sa imong rehistro.')}</Txt>
+              <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: !!draft.pickupFace }} onPress={() => set({ pickupFace: !draft.pickupFace })} style={s.check}>
+                <View style={[s.box, draft.pickupFace && s.boxOn]}>{draft.pickupFace ? <Check size={16} color={c.onPrimary} /> : null}</View>
+                <Txt style={{ flex: 1 }}>{t('Also use this selfie for my pickup face.', 'Gamita usab kini nga selfie para sa akong nawong sa pickup.')}</Txt>
+              </Pressable>
+            </Card>
+          ) : null}
           <Card style={{ gap: 10, alignItems: 'center' }}>
             {selfie ? <Image source={{ uri: selfie }} style={s.selfie} /> : <ScanFace size={48} color={c.primary} />}
             <Txt variant="small" style={{ textAlign: 'center' }}>{t('Face the camera in good light, without a mask, cap or sunglasses.', 'Atubangi ang camera sa hayag nga lugar, walay mask, kalo o sunglasses.')}</Txt>
@@ -544,6 +560,9 @@ export function RegistrationRequestScreen() {
           <Card style={{ gap: 8 }}>
             <View style={s.row}><ScanFace size={18} color={c.primary} /><Txt variant="label" style={{ flex: 1 }}>{t('Live selfie', 'Live selfie')}</Txt><TextLink onPress={() => set({ step: 3 })}>{t('Retake', 'Kuhai pag-usab')}</TextLink></View>
             <Txt variant="small">{t('Captured with your consent.', 'Gikuha uban sa imong pagtugot.')}</Txt>
+            {offersFaceSetup ? <Txt variant="small">{draft.pickupFace
+              ? t('Also used for your pickup face once your account is linked.', 'Gamiton usab para sa imong nawong sa pickup inig ka-link sa imong account.')
+              : t('Not used for pickup face. You can set it up later in Profile › Face setup for pickup.', 'Dili gamiton para sa nawong sa pickup. Mahimo nimo kini i-set up sa ulahi sa Profile › Face setup para sa pickup.')}</Txt> : null}
           </Card>
           {!recovering && <Card style={{ gap: 8 }}>
             <View style={s.row}><BookOpen size={18} color={c.primary} /><Txt variant="label" style={{ flex: 1 }}>{t('Program', 'Programa')}</Txt><TextLink onPress={() => set({ step: 1 })}>{t('Edit', 'Usba')}</TextLink></View>

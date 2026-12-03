@@ -12,6 +12,7 @@ import { useDemo } from '../state';
 import { formatDateTime, type Translate } from '../format';
 import { faceProblem, faceProblemText, faceProfileUsable, faceSetupKind, verifyOutcome, type FaceProblem } from '../face-setup';
 import { SelfieCamera } from './identity';
+import { pickupNeedsFace } from '../status-guide';
 
 const problemOf = (cause: unknown): FaceProblem => cause instanceof ApiRequestError ? faceProblem(cause.code, cause.status) : 'other';
 
@@ -25,7 +26,7 @@ function statusLabel(data: BiometricOverview, t: Translate): { text: string; ton
   if (faceProfileUsable(data)) return { text: t('Registered', 'Narehistro'), tone: 'success' };
   switch (data.profile?.status) {
     case undefined: return { text: t('Not registered yet', 'Wala pa marehistro'), tone: 'warning' };
-    case 'pending_duplicate_review': return { text: t('Staff review pending', 'Naghulat sa pagsusi sa staff'), tone: 'info' };
+    case 'pending_duplicate_review': return { text: t('Pending review', 'Naghulat sa pagsusi'), tone: 'info' };
     case 'duplicate_blocked': return { text: t('Blocked · contact staff', 'Gibabagan · kontaka ang staff'), tone: 'error' };
     case 'revoked': return { text: t('Consent withdrawn', 'Nabawi ang pagtugot'), tone: 'warning' };
     case 'expired': return { text: t('Expired', 'Na-expire'), tone: 'warning' };
@@ -63,7 +64,7 @@ function SavedFaceCard({ data, t }: { data: BiometricOverview; t: Translate }) {
  * through the same checks, so a signed-in phone alone cannot swap in another person's face.
  */
 export function FaceSetupScreen() {
-  const { accessToken, beneficiary, biometrics: data, biometricsLoading, biometricsError, biometricsSaving, refreshBiometrics, giveConsent, t } = useDemo();
+  const { accessToken, beneficiary, biometrics: data, biometricsLoading, biometricsError, biometricsSaving, refreshBiometrics, giveConsent, overview, wallet, t } = useDemo();
   const [camera, setCamera] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const [sending, setSending] = useState(false);
@@ -133,10 +134,13 @@ export function FaceSetupScreen() {
   const shown = problem ? faceProblemText(problem, 'setup', t) : null;
   return <Page title={title}>
     <ScreenIntro icon={ScanFace} tone={kind === 'enrolled' ? 'green' : 'primary'}
-      title={kind === 'enrolled' ? t('Your face is registered', 'Narehistro na ang imong nawong') : t('Register your face', 'Irehistro ang imong nawong')}
+      title={kind === 'enrolled' ? t('Face setup complete', 'Kompleto na ang face setup') : kind === 'review' ? t('Pending review', 'Naghulat sa pagsusi') : t('Register your face', 'Irehistro ang imong nawong')}
       subtitle={t('Staff check this face at pickups that use face verification. Only the camera is used here; you do not upload an ID.',
         'Kini nga nawong ang susihon sa staff sa mga pickup nga naggamit og face verification. Camera ra ang gamiton dinhi; dili ka mag-upload og ID.')} />
 
+    {kind !== 'enrolled' && kind !== 'review' && kind !== 'blocked' ? (pickupNeedsFace(overview, wallet)
+      ? <Notice tone="warning">{t('Your assigned pickup checks your face, so finish this before the pickup.', 'Ang imong gi-assign nga pickup mosusi sa imong nawong, busa humana kini sa dili pa ang pickup.')}</Notice>
+      : <Txt variant="small">{t('Optional for now: pickups that use only your QR do not need it. You can set it up any time.', 'Opsyonal sa pagkakaron: ang mga pickup nga QR ra ang gamiton dili kinahanglan niini. Mahimo nimo kini i-set up bisan kanus-a.')}</Txt>) : null}
     {result === 'enrolled' ? <Notice tone="success">{t('Face setup complete. Staff match your face at your pickup.', 'Kompleto na ang face setup. Itugma sa staff ang imong nawong sa imong pickup.')}</Notice> : null}
     {result === 'review' ? <Notice tone="warning">{t('Pending review: your face looks like another saved profile, so staff will check it. You get a notice when they decide.',
       'Naghulat sa pagsusi: susama ang imong nawong sa laing natipig nga profile, busa susihon kini sa staff. Makadawat ka og pahibalo inig desisyon nila.')}</Notice> : null}
@@ -172,7 +176,7 @@ export function FaceSetupScreen() {
         <Checklist items={captureTips(t)} />
       </Card>
       <Button icon={Camera} loading={biometricsSaving} disabled={sending} onPress={() => void start()}>
-        {reenroll ? t('Take a new live selfie', 'Pagkuha og bag-ong live selfie') : consentActive ? t('Take a live selfie', 'Pagkuha og live selfie') : t('Agree and take a live selfie', 'Mouyon ug pagkuha og live selfie')}
+        {problem && consentActive ? t('Retry', 'Sulayi pag-usab') : reenroll ? t('Take a new live selfie', 'Pagkuha og bag-ong live selfie') : consentActive ? t('Take a live selfie', 'Pagkuha og live selfie') : t('Agree and take a live selfie', 'Mouyon ug pagkuha og live selfie')}
       </Button>
       {replacing ? <Button variant="ghost" onPress={() => { setReplacing(false); setProblem(null); }}>{t('Keep my registered face', 'Ipabilin ang akong narehistro nga nawong')}</Button> : null}
     </> : null}
