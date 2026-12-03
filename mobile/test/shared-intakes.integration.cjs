@@ -170,4 +170,23 @@ test('registration and burial requests are submitted, returned with exact target
   assert.equal(letter.name, `garantiyaid-${issued.letterReference}.pdf`);
   // The issued letter's notice reaches the app's inbox.
   assert.ok((await api.getNotifications(token)).some((notice) => notice.notificationType === 'burial_referral'));
+
+  // Request again: the finished request offers a new one with the same four details and a new id; the server takes
+  // it as a separate request, and the earlier request and its letter stay listed.
+  const myRequests = {};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/my-requests.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  }).outputText, { exports: myRequests, require: () => ({}), Intl, Date, Number });
+  assert.equal(myRequests.canRequestBurialAgain(issued), true);
+  const listedBefore = (await api.getIntakes(token)).find((item) => item.intakeId === burialId);
+  const again = { ...myRequests.burialPrefill(listedBefore.details) };
+  assert.deepEqual(again, burialDetails);
+  const againId = randomUUID();
+  const second = await api.submitIntake(token, { kind: 'BURIAL', intakeId: againId, details: again,
+    documents: [{ documentType: 'OTHER', documentName: 'Death certificate', file: photo('death-again.jpg', 6) }] });
+  assert.equal(second.status, 'SUBMITTED');
+  const afterAgain = await api.getIntakes(token);
+  assert.equal(afterAgain.filter((item) => item.kind === 'BURIAL').length, 2);
+  assert.equal(afterAgain.find((item) => item.intakeId === burialId).referral.letterAvailable, true, 'The earlier letter stays');
+  assert.equal(myRequests.burialGroup(second.status, null), 'progress');
 });

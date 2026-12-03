@@ -77,6 +77,7 @@ import { PickupCard, ReceivedCard, usePickupRefresh } from './pickup';
 import {
   ApiRequestError,
   getOfficeLink,
+  DEMO_WALLET,
   IS_SHARED_BACKEND,
   isLinked,
   logout,
@@ -227,8 +228,8 @@ export function WalletScreen() {
   // Claim records exist only once the office links the account; before that the server refuses them.
   const linked = isLinked(beneficiary);
   // The barangay office server lists what its mobile API allows besides reading the wallet.
-  const canCreateWallet = !IS_SHARED_BACKEND || !!wallet?.capabilities?.includes('create_wallet');
-  const canTransfer = !IS_SHARED_BACKEND || !!wallet?.capabilities?.includes('transfer');
+  const canCreateWallet = DEMO_WALLET && (!IS_SHARED_BACKEND || !!wallet?.capabilities?.includes('create_wallet'));
+  const canTransfer = DEMO_WALLET && (!IS_SHARED_BACKEND || !!wallet?.capabilities?.includes('transfer'));
   const linkedNow = useRef(linked);
   linkedNow.current = linked;
   // Claim records change at the distribution (QR scanned, assistance released), so read them again when the tab
@@ -403,7 +404,7 @@ export function WalletScreen() {
               <ClaimReleaseDetails claim={claim} />
             </Card>) : <Notice>{t('No earlier claim records yet.', 'Wala pay miaging claim records.')}</Notice>}
           </> : null}
-          {aid.supported && (canTransfer || entries.length > 0) && <>
+          {aid.supported && DEMO_WALLET && (canTransfer || entries.length > 0) && <>
             {/* The demo wallet stays for simulated transfers; the pickups above never depend on it. */}
             <SectionHeader title={t('Demo wallet', 'Demo wallet')} />
             {wallet && !wallet.wallet && canCreateWallet ? (

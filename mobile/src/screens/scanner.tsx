@@ -5,7 +5,7 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ArrowLeft, Camera, CircleAlert, CircleCheck, Keyboard, ShieldAlert, Wallet } from 'lucide-react-native';
 import { Button, IconCircle, Notice, Page, ScreenIntro, Txt, useReducedMotion } from '../components';
-import { IS_SHARED_BACKEND } from '../api';
+import { DEMO_WALLET, IS_SHARED_BACKEND } from '../api';
 import { BARCODE_SCANNER } from '../build';
 import { useDemo } from '../state';
 import { colors as c } from '../theme';
@@ -52,7 +52,7 @@ function ScanLine() {
 /** Wallet QR scanning, to send a transfer. Office-system APKs before shared-apk-3 have no barcode scanner. */
 export function ScanQrScreen() {
   const { t } = useDemo();
-  if (IS_SHARED_BACKEND && !BARCODE_SCANNER) {
+  if (IS_SHARED_BACKEND && (!BARCODE_SCANNER || !DEMO_WALLET)) {
     return <Page title={t('Scan QR', 'I-scan ang QR')}><Notice persist>{t('Scanning wallet QR codes is not part of this app. Show your QR claim pass to staff instead.', 'Ang pag-scan sa wallet QR wala niini nga app. Ipakita hinuon ang imong QR claim pass sa staff.')}</Notice></Page>;
   }
   return <WalletQrScanner />;

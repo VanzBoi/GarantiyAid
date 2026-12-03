@@ -3,10 +3,11 @@ import { Image, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
 import {
-  BookOpen, Camera, Check, CircleAlert, Download, FileText, FolderOpen, HeartHandshake, IdCard, Plus, RefreshCw, ScanFace, Send, Trash2, UserRound,
+  BookOpen, Camera, Check, CircleAlert, Download, FileText, FolderOpen, HeartHandshake, IdCard, Plus, RefreshCw, RotateCcw, ScanFace, Send, Trash2, UserRound,
+  type LucideIcon,
 } from 'lucide-react-native';
 import {
-  Badge, Button, Card, Chip, EmptyState, Field, LoadingSkeleton, Notice, Page, ScreenIntro, StepProgress, TextLink, Txt, flow, usePullRefresh,
+  Badge, Button, Card, Chip, ConfirmationModal, EmptyState, Field, LoadingSkeleton, Notice, Page, ScreenIntro, SectionHeader, StepProgress, TextLink, Txt, flow, usePullRefresh,
 } from '../components';
 import { BirthDatePicker } from '../birth-date-picker';
 import {
@@ -14,6 +15,7 @@ import {
   intakeProgram, isLinked, newRequestId, offersRegistrationFaceSetup, submitIntake, type BurialReferral, type Intake, type IntakeDocument, type OpenProgram, type ProgramRequirement,
 } from '../api';
 import { burialReferralStep } from '../burial-referral';
+import { burialGroup, burialPrefill, canRequestBurialAgain, programGroup, REQUEST_GROUPS, requestDate, type BurialPrefill, type RequestGroup } from '../my-requests';
 import { prepareDocumentFile } from '../document-file';
 import { enrollmentStatus } from './program-apply';
 import { clearDraft, listSavedFiles, loadDraft, rememberSentFiles, saveDraft, saveFile, sentFiles, type SavedFile } from '../intake-files';
@@ -589,7 +591,7 @@ const burialSuggestions = [
 
 export function BurialRequestScreen() {
   const { accessToken, registration, t } = useDemo();
-  const params = useLocalSearchParams<{ intakeId?: string }>();
+  const params = useLocalSearchParams<{ intakeId?: string } & Partial<BurialPrefill>>();
   const [draft, setDraft] = useState<BurialDraft | null>(null);
   const [intake, setIntake] = useState<Intake | null>(null);
   const [missing, setMissing] = useState<Record<string, boolean>>({});
@@ -610,7 +612,11 @@ export function BurialRequestScreen() {
       else if (current) {
         const d = current.details;
         next = { intakeId, deceasedName: d.deceasedName ?? '', deathDate: d.deathDate ?? '', relationship: d.relationship ?? '', purpose: d.purpose ?? '', documents: await restoreFiles(current) };
-      } else next = { intakeId, deceasedName: '', deathDate: '', relationship: '', purpose: '', documents: [] };
+      } else {
+        // "Request again" from a finished request: the same details, editable; the documents are attached again.
+        const copied = burialPrefill(params);
+        next = { intakeId, ...copied, documents: [] };
+      }
       if (active) { setIntake(current); setDraft(next); setReady(true); }
     })();
     return () => { active = false; };
@@ -657,6 +663,8 @@ export function BurialRequestScreen() {
   return (
     <Page title={title} footer={progress !== null ? <UploadProgress fraction={progress} t={t} />
       : <Button icon={error ? RefreshCw : Send} onPress={() => void submit()}>{error ? t('Retry', 'Sulayi pag-usab') : intake ? t('Resubmit request', 'Ipadala pag-usab ang request') : t('Submit request', 'Ipadala ang request')}</Button>}>
+      {!intake && params.deceasedName ? <Notice tone="info">{t('A new request with the details of your earlier one. Check them and attach the documents again.',
+        'Bag-ong request gamit ang detalye sa imong nauna. Susiha kini ug i-attach pag-usab ang mga dokumento.')}</Notice> : null}
       <ScreenIntro icon={HeartHandshake} title={title}
         subtitle={t('Request help with burial costs for a family member who has died. Your identity as the living applicant is checked with your own registration and selfie; the deceased person is not face-verified.', 'Pangayo og tabang sa gasto sa lubong sa usa ka membro sa pamilya nga namatay. Ang imong identity isip buhing aplikante susihon gamit ang imong kaugalingong rehistro ug selfie; ang namatay dili i-face-verify.')} />
       {intake?.status === 'CORRECTION' ? <Notice tone="warning">{t('Staff returned this request: ', 'Gibalik sa staff kini nga request: ')}{intake.correction?.note ?? ''}</Notice> : null}
@@ -711,7 +719,10 @@ function BurialLetterButton({ referral, t }: { referral: Pick<BurialReferral, 'r
   return (
     <>
       <Button icon={Download} loading={busy} onPress={() => void save()}>{t('Download referral letter (PDF)', 'I-download ang referral letter (PDF)')}</Button>
-      {referral.letterReference ? <Txt variant="small">{t('Reference: ', 'Reference: ')}{referral.letterReference}</Txt> : null}
+      {referral.letterReference ? <View style={{ gap: 2 }}>
+        <Txt variant="caption">{t('Reference no.', 'Reference no.')}</Txt>
+        <Txt variant="small" selectable>{referral.letterReference}</Txt>
+      </View> : null}
       {failure ? <Notice tone="error">{failure}</Notice> : null}
     </>
   );
@@ -756,6 +767,94 @@ export function RequestsScreen() {
   // The registration's status, who decides next and the one next step; the staff reason and marked items for a correction.
   const guide = account.kind === 'recovery' ? null : registrationGuide(account, t);
   const correction = account.kind === 'correction' ? account : null;
+
+  // Every request becomes one card in one group: needs your action, in progress, or finished.
+  const cards: { key: string; group: RequestGroup; node: React.ReactNode }[] = [];
+  for (const item of intakes ?? []) {
+    if (account.kind === 'linked' && item.kind === 'REGISTRATION' && item.status === 'CORRECTION') continue;
+    const recovery = isRegistrationRecovery(item);
+    const burial = item.kind === 'BURIAL';
+    // The status card above already gives this registration's status, reason and next step.
+    if (!burial && !recovery && guide) continue;
+    // A filed burial request shows where its referral is: checked, prepared, issued, or the receiving office's answer.
+    const filed = burial ? referrals.find((referral) => referral.referralId === (item.referral?.referralId ?? item.referralId)) : undefined;
+    const referral = filed ?? item.referral ?? null;
+    const step = burial && item.status === 'COMPLETED' ? burialReferralStep(referral, t) : null;
+    const status = recovery ? { label: t('Account recovery', 'Pagbawi sa account'), tone: 'warning' as const }
+      : step ? { label: step.label, tone: step.tone } : intakeStatus(item.status, t, item.kind);
+    const group: RequestGroup = recovery || item.status === 'CORRECTION' ? 'action' : burial ? burialGroup(item.status, referral) : item.status === 'COMPLETED' ? 'done' : 'progress';
+    const letter = filed?.letterAvailable ?? item.referral?.letterAvailable;
+    const referralId = filed?.referralId ?? item.referral?.referralId;
+    cards.push({ key: item.intakeId, group, node: (
+      <Card key={item.intakeId} style={{ gap: 12, ...(item.status === 'CORRECTION' && !recovery ? s.flagged : {}) }}>
+        <RequestHeader icon={burial ? HeartHandshake : UserRound} title={burial ? t('Burial assistance', 'Burial assistance') : t('Registration', 'Pagparehistro')}
+          subtitle={burial ? [item.details.deceasedName, requestDate(item.submittedAt)].filter(Boolean).join(' · ') : `${t('Sent', 'Gipadala')} ${requestDate(item.submittedAt)}`}
+          badge={status} />
+        {recovery ? <RegistrationRecovery t={t} canSendEvidence={beneficiary?.phoneVerified} /> : item.status === 'CORRECTION' ? (
+          <>
+            {item.correction?.note ? <Notice tone="warning">{t('Staff: ', 'Staff: ')}{item.correction.note}</Notice> : null}
+            {item.correction?.targets?.length ? (
+              <View style={{ gap: 4 }}>
+                <Txt variant="small">{t('Needs attention:', 'Kinahanglan atimanon:')}</Txt>
+                {item.correction.targets.map((target) => (
+                  <View key={target} style={s.row}><CircleAlert size={16} color={c.error} /><Txt variant="small" style={{ flex: 1, color: c.error }}>{correctionTargetLabel(item, target, t)}</Txt></View>
+                ))}
+              </View>
+            ) : null}
+            <Button onPress={() => router.push(burial ? { pathname: '/requests/burial', params: { intakeId: item.intakeId } } : '/requests/registration')}>{t('Fix and resubmit', 'Tul-ira ug ipadala pag-usab')}</Button>
+          </>
+        ) : null}
+        {item.status === 'SUBMITTED' ? <Txt variant="small">{t('Staff will review it. You will see their decision here.', 'Susihon kini sa staff. Makita nimo dinhi ang ilang desisyon.')}</Txt> : null}
+        {step ? <Txt variant="small">{step.next}</Txt> : item.status === 'COMPLETED' && !burial ? (
+          <Txt variant="small">{t('Approved: your account is connected to your beneficiary record.', 'Naaprobahan: konektado na ang imong account sa imong rekord.')}</Txt>
+        ) : null}
+        {step && letter && referralId ? <BurialLetterButton t={t} referral={{ referralId, letterReference: filed?.letterReference ?? null }} /> : null}
+        {burial && canRequestBurialAgain(referral) ? <RequestAgainButton t={t} prefill={burialPrefill(item.details)} /> : null}
+      </Card>
+    ) });
+  }
+  // Referrals the office filed without an app request (a walk-in), or whose request is no longer listed.
+  for (const referral of referrals.filter((item) => !intakes?.some((intake) => (intake.referral?.referralId ?? intake.referralId) === item.referralId))) {
+    const step = burialReferralStep(referral, t);
+    cards.push({ key: referral.referralId, group: canRequestBurialAgain(referral) ? 'done' : 'progress', node: (
+      <Card key={referral.referralId} style={{ gap: 12 }}>
+        <RequestHeader icon={HeartHandshake} title={t('Burial assistance referral', 'Burial assistance referral')}
+          subtitle={[referral.deceasedName, requestDate(referral.createdAt)].filter(Boolean).join(' · ')} badge={{ label: step.label, tone: step.tone }} />
+        <Txt variant="small">{step.next}</Txt>
+        {referral.letterAvailable ? <BurialLetterButton t={t} referral={referral} /> : null}
+        {canRequestBurialAgain(referral) ? <RequestAgainButton t={t} prefill={burialPrefill(referral)} /> : null}
+      </Card>
+    ) });
+  }
+  if (chosen) {
+    // The program chosen with the registration: waiting for the link, then the enrollment the office created, or what it lacked.
+    const application = chosen.application;
+    const enrollment = overview?.enrollments.find((item) => item.program.id === chosen.programId);
+    const status = enrollment ? enrollmentStatus(enrollment.status, t)
+      : application && 'enrollmentId' in application ? enrollmentStatus(application.status.toLowerCase(), t)
+        : application?.status === 'MISSING_REQUIRED_DOCUMENTS' ? { label: t('Send the missing documents', 'Ipadala ang kulang nga dokumento'), tone: 'error' as const }
+          : application ? { label: t('Program closed', 'Sirado na ang programa'), tone: 'neutral' as const }
+            : { label: t('Waiting for your account link', 'Naghulat sa pag-link sa imong account'), tone: 'warning' as const };
+    const missing = !enrollment && application?.status === 'MISSING_REQUIRED_DOCUMENTS';
+    const enrollmentState = enrollment?.status ?? (application && 'enrollmentId' in application ? application.status : null);
+    cards.push({ key: `program-${chosen.programId}`, group: programGroup({ missingDocuments: missing, enrollmentStatus: enrollmentState,
+      closed: !!application && !missing && !('enrollmentId' in application) }), node: (
+      <Card key={`program-${chosen.programId}`} style={{ gap: 12, ...(missing ? s.flagged : {}) }}>
+        <RequestHeader icon={BookOpen} title={chosen.programName} subtitle={t('Program application', 'Aplikasyon sa programa')} badge={status} />
+        {!application ? <Txt variant="small">{t('It goes to staff for review when the office links your account, if every required document is in your request.', 'Mosulod kini sa staff para sa pagsusi inig link sa opisina sa imong account, kung kompleto ang gikinahanglang dokumento sa imong request.')}</Txt> : null}
+        {missing ? <>
+          <Txt variant="small">{t('Your account is linked, but the office still needs some documents for this program.', 'Na-link na ang imong account, pero kulang pa og dokumento ang opisina para niini nga programa.')}</Txt>
+          <Button onPress={() => router.push('/apply')}>{t('Send the documents and apply', 'Ipadala ang dokumento ug pag-apply')}</Button>
+        </> : null}
+        {enrollment?.reviewNotes ? <Txt variant="small">{enrollment.reviewNotes}</Txt> : null}
+      </Card>
+    ) });
+  }
+  const groupTitles: Record<RequestGroup, string> = {
+    action: t('Needs your action', 'Kinahanglan nimong buhaton'),
+    progress: t('In progress', 'Nagpadayon'),
+    done: t('Finished', 'Nahuman na'),
+  };
   return (
     <Page title={title}>
       {guide ? (
@@ -781,121 +880,53 @@ export function RequestsScreen() {
       ) : null}
       {loading && !intakes ? <LoadingSkeleton label={t('Loading your requests…', 'Gi-load ang imong mga request…')} lines={3} /> : null}
       {error ? <Notice tone="error">{error}</Notice> : null}
-      {intakes && !intakes.length && isLinked(beneficiary) ? <EmptyState icon={FileText} title={t('No requests yet', 'Wala pay request')} /> : null}
-      {intakes?.map((item) => {
-        if (account.kind === 'linked' && item.kind === 'REGISTRATION' && item.status === 'CORRECTION') return null;
-        const recovery = isRegistrationRecovery(item);
-        const burial = item.kind === 'BURIAL';
-        // A filed burial request shows where its referral is: checked, prepared, issued, or the receiving office's answer.
-        const filed = burial ? referrals.find((referral) => referral.referralId === (item.referral?.referralId ?? item.referralId)) : undefined;
-        const step = burial && item.status === 'COMPLETED' ? burialReferralStep(filed ?? item.referral, t) : null;
-        const status = recovery ? { label: t('Account recovery', 'Pagbawi sa account'), tone: 'warning' as const }
-          : step ? { label: step.label, tone: step.tone } : intakeStatus(item.status, t, item.kind);
-        if (!burial && !recovery && guide) {
-          // The status card above already gives this registration's status, reason and next step.
-          return (
-            <Card key={item.intakeId} style={{ gap: 6 }}>
-              <View style={s.row}>
-                <UserRound size={22} color={c.primary} />
-                <View style={{ flex: 1 }}>
-                  <Txt variant="label">{t('Registration', 'Pagparehistro')}</Txt>
-                  <Txt variant="small">{t('Sent', 'Gipadala')} {new Date(item.submittedAt).toLocaleDateString()}</Txt>
-                </View>
-                <Badge tone={status.tone}>{status.label}</Badge>
-              </View>
-            </Card>
-          );
-        }
-        return (
-          <Card key={item.intakeId} style={{ gap: 10, ...(item.status === 'CORRECTION' && !recovery ? s.flagged : {}) }}>
-            <View style={s.row}>
-              {burial ? <HeartHandshake size={22} color={c.primary} /> : <UserRound size={22} color={c.primary} />}
-              <View style={{ flex: 1 }}>
-                <Txt variant="label">{burial ? t('Burial assistance', 'Burial assistance') : t('Registration', 'Pagparehistro')}</Txt>
-                <Txt variant="small">{burial ? `${item.details.deceasedName ?? ''} · ` : ''}{new Date(item.submittedAt).toLocaleDateString()}</Txt>
-              </View>
-              <Badge tone={status.tone}>{status.label}</Badge>
-            </View>
-            {recovery ? <RegistrationRecovery t={t} canSendEvidence={beneficiary?.phoneVerified} /> : item.status === 'CORRECTION' ? (
-              <>
-                {item.correction?.note ? <Notice tone="warning">{t('Staff: ', 'Staff: ')}{item.correction.note}</Notice> : null}
-                {item.correction?.targets?.length ? (
-                  <View style={{ gap: 4 }}>
-                    <Txt variant="small">{t('Needs attention:', 'Kinahanglan atimanon:')}</Txt>
-                    {item.correction.targets.map((target) => (
-                      <View key={target} style={s.row}><CircleAlert size={16} color={c.error} /><Txt variant="small" style={{ flex: 1, color: c.error }}>{correctionTargetLabel(item, target, t)}</Txt></View>
-                    ))}
-                  </View>
-                ) : null}
-                <Button onPress={() => router.push(burial ? { pathname: '/requests/burial', params: { intakeId: item.intakeId } } : '/requests/registration')}>{t('Fix and resubmit', 'Tul-ira ug ipadala pag-usab')}</Button>
-              </>
-            ) : null}
-            {item.status === 'SUBMITTED' ? <Txt variant="small">{t('Staff will review it. You will see their decision here.', 'Susihon kini sa staff. Makita nimo dinhi ang ilang desisyon.')}</Txt> : null}
-            {step ? (() => {
-              const letter = filed?.letterAvailable ?? item.referral?.letterAvailable;
-              const referralId = filed?.referralId ?? item.referral?.referralId;
-              return <>
-                <Txt variant="small">{step.next}</Txt>
-                {letter && referralId ? <BurialLetterButton t={t} referral={{ referralId, letterReference: filed?.letterReference ?? null }} /> : null}
-              </>;
-            })() : item.status === 'COMPLETED' ? (
-              <Txt variant="small">{t('Approved: your account is connected to your beneficiary record.', 'Naaprobahan: konektado na ang imong account sa imong rekord.')}</Txt>
-            ) : null}
-          </Card>
-        );
+      {intakes && !cards.length && isLinked(beneficiary) ? <EmptyState icon={FileText} title={t('No requests yet', 'Wala pay request')} /> : null}
+      {REQUEST_GROUPS.map((group) => {
+        const inGroup = cards.filter((card) => card.group === group);
+        return inGroup.length ? <View key={group} style={{ gap: 12 }}>
+          <SectionHeader title={groupTitles[group]} />
+          {inGroup.map((card) => card.node)}
+        </View> : null;
       })}
-      {/* Referrals the office filed without an app request (a walk-in), or whose request is no longer listed. */}
-      {referrals.filter((referral) => !intakes?.some((item) => (item.referral?.referralId ?? item.referralId) === referral.referralId)).map((referral) => {
-        const step = burialReferralStep(referral, t);
-        return (
-          <Card key={referral.referralId} style={{ gap: 10 }}>
-            <View style={s.row}>
-              <HeartHandshake size={22} color={c.primary} />
-              <View style={{ flex: 1 }}>
-                <Txt variant="label">{t('Burial assistance referral', 'Burial assistance referral')}</Txt>
-                <Txt variant="small">{referral.deceasedName} · {new Date(referral.createdAt).toLocaleDateString()}</Txt>
-              </View>
-            </View>
-            <Badge tone={step.tone}>{step.label}</Badge>
-            <Txt variant="small">{step.next}</Txt>
-            {referral.letterAvailable ? <BurialLetterButton t={t} referral={referral} /> : null}
-          </Card>
-        );
-      })}
-      {chosen ? (() => {
-        // The program chosen with the registration: waiting for the link, then the enrollment the office created, or what it lacked.
-        const application = chosen.application;
-        const enrollment = overview?.enrollments.find((item) => item.program.id === chosen.programId);
-        const status = enrollment ? enrollmentStatus(enrollment.status, t)
-          : application && 'enrollmentId' in application ? enrollmentStatus(application.status.toLowerCase(), t)
-            : application?.status === 'MISSING_REQUIRED_DOCUMENTS' ? { label: t('Send the missing documents', 'Ipadala ang kulang nga dokumento'), tone: 'error' as const }
-              : application ? { label: t('Program closed', 'Sirado na ang programa'), tone: 'neutral' as const }
-                : { label: t('Waiting for your account link', 'Naghulat sa pag-link sa imong account'), tone: 'warning' as const };
-        const missing = !enrollment && application?.status === 'MISSING_REQUIRED_DOCUMENTS';
-        return (
-          <Card style={{ gap: 10, ...(missing ? s.flagged : {}) }}>
-            <View style={s.row}>
-              <BookOpen size={22} color={c.primary} />
-              <View style={{ flex: 1 }}>
-                <Txt variant="label">{chosen.programName}</Txt>
-                <Txt variant="small">{t('Program application', 'Aplikasyon sa programa')}</Txt>
-              </View>
-              <Badge tone={status.tone}>{status.label}</Badge>
-            </View>
-            {!application ? <Txt variant="small">{t('It goes to staff for review when the office links your account, if every required document is in your request.', 'Mosulod kini sa staff para sa pagsusi inig link sa opisina sa imong account, kung kompleto ang gikinahanglang dokumento sa imong request.')}</Txt> : null}
-            {missing ? <>
-              <Txt variant="small">{t('Your account is linked, but the office still needs some documents for this program.', 'Na-link na ang imong account, pero kulang pa og dokumento ang opisina para niini nga programa.')}</Txt>
-              <Button onPress={() => router.push('/apply')}>{t('Send the documents and apply', 'Ipadala ang dokumento ug pag-apply')}</Button>
-            </> : null}
-            {enrollment?.reviewNotes ? <Txt variant="small">{enrollment.reviewNotes}</Txt> : null}
-          </Card>
-        );
-      })() : null}
+      <SectionHeader title={t('Start a new request', 'Pagsugod og bag-ong request')} />
       <Button icon={BookOpen} variant="outline" onPress={() => router.push('/apply')}>{t('Apply for a program', 'Pag-apply og programa')}</Button>
       <Button icon={HeartHandshake} variant="outline" onPress={() => router.push('/requests/burial')}>{t('New burial assistance request', 'Bag-ong request sa burial assistance')}</Button>
       <Button icon={RefreshCw} variant="ghost" loading={loading} onPress={() => void load()}>{t('Refresh', 'I-refresh')}</Button>
     </Page>
   );
+}
+
+/** Icon, then the title and subtitle across the full width; the status badge on its own line below, so a long status
+ * never squeezes the title into a narrow column. */
+function RequestHeader({ icon: Icon, title, subtitle, badge }: { icon: LucideIcon; title: string; subtitle?: string;
+  badge: { label: string; tone: 'info' | 'warning' | 'success' | 'error' | 'neutral' } }) {
+  return (
+    <View style={{ gap: 8 }}>
+      <View style={[s.row, { alignItems: 'flex-start' }]}>
+        <Icon size={22} color={c.primary} style={{ marginTop: 2 }} />
+        <View style={{ flex: 1, gap: 2 }}>
+          <Txt variant="label">{title}</Txt>
+          {subtitle ? <Txt variant="small">{subtitle}</Txt> : null}
+        </View>
+      </View>
+      <View style={{ alignSelf: 'flex-start' }}><Badge tone={badge.tone}>{badge.label}</Badge></View>
+    </View>
+  );
+}
+
+/** Starts a new burial request with a finished one's details, after a confirmation; the earlier one stays listed. */
+function RequestAgainButton({ t, prefill }: { t: Translate; prefill: BurialPrefill }) {
+  const [asking, setAsking] = useState(false);
+  return <>
+    <Button variant="outline" icon={RotateCcw} onPress={() => setAsking(true)}>{t('Request again', 'Mag-request pag-usab')}</Button>
+    <ConfirmationModal visible={asking}
+      title={t('Start a new burial request?', 'Magsugod og bag-ong burial request?')}
+      message={t('Your earlier request and its letter stay in My requests. The new request starts with the same details; attach the documents again.',
+        'Ang imong nauna nga request ug ang sulat niini magpabilin sa Akong mga request. Ang bag-ong request magsugod sa parehas nga detalye; i-attach pag-usab ang mga dokumento.')}
+      cancelLabel={t('Cancel', 'Kanselahon')} confirmLabel={t('Start new request', 'Sugdi ang bag-ong request')}
+      onCancel={() => setAsking(false)}
+      onConfirm={() => { setAsking(false); router.push({ pathname: '/requests/burial', params: { ...prefill } }); }} />
+  </>;
 }
 
 const s = StyleSheet.create({

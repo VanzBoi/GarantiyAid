@@ -5,6 +5,13 @@ const configuredUrl = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/+$/, ''
 export const API_URL =
   configuredUrl || (Platform.OS === 'android' ? 'http://10.0.2.2:4000/api/v1/mobile' : 'http://127.0.0.1:4000/api/v1/mobile');
 export const IS_SHARED_BACKEND = API_URL.endsWith('/api/v1/mobile');
+/**
+ * The simulated wallet (transfers, wallet QR, wallet scanning). Beneficiaries on the barangay office system could
+ * take it for real money, and real assistance never uses it (cash and goods are released at the counter), so the
+ * office-system APK hides it. A demo or test build turns it on with EXPO_PUBLIC_DEMO_WALLET=1; the standalone
+ * demo server always shows it.
+ */
+export const DEMO_WALLET = !IS_SHARED_BACKEND || process.env.EXPO_PUBLIC_DEMO_WALLET === '1';
 /** The staff backend's public help chatbot, next to its mobile routes. */
 const CHATBOT_URL = IS_SHARED_BACKEND ? `${API_URL.slice(0, -'/mobile'.length)}/chatbot` : '';
 /** The staff backend's Socket.IO server; beneficiaries use its /mobile namespace. */

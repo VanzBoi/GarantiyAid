@@ -23,6 +23,7 @@ import {
   addSimulatedCredit,
   ApiRequestError,
   createWallet,
+  DEMO_WALLET,
   IS_SHARED_BACKEND,
   isUnavailableOnServer,
   lookupRecipient,
@@ -86,6 +87,17 @@ export function WalletActionScreen() {
     transfer: t('Transfer (simulated)', 'Pagbalhin (simulated)'),
     qr: t('My wallet QR', 'Akong wallet QR'),
   };
+  // The office-system APK has no simulated wallet (see DEMO_WALLET); an old link or notice lands here instead.
+  if (!DEMO_WALLET) {
+    return (
+      <Page title={titles[action] ?? 'GarantiyAid'}>
+        <ScreenIntro iconName="info" tone="neutral" title={t('Not part of this app', 'Dili bahin niini nga app')}
+          subtitle={t('Your assistance is released at the pickup counter with your QR claim pass. There is no wallet or money transfer in this app.',
+            'Ang imong ayuda ihatag sa pickup counter gamit ang imong QR claim pass. Walay wallet o pagbalhin og kuwarta niini nga app.')} />
+        <Button onPress={() => router.replace('/(tabs)/wallet')}>{t('Open My Assistance', 'Ablihi ang Akong Ayuda')}</Button>
+      </Page>
+    );
+  }
   if (!accessToken) {
     return (
       <Page title={titles[action] ?? 'GarantiyAid'}>
