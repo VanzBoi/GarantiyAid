@@ -16,7 +16,7 @@ let serverFeatures = new Set<string>();
 export function setServerFeatures(features: readonly string[] | undefined) {
   serverFeatures = new Set(features ?? []);
 }
-export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history' | 'pickup_updates' | 'face_enrollment' | 'account_updates' | 'burial_referrals') {
+export function hasServerFeature(feature: 'notifications' | 'push_device' | 'realtime' | 'chat_history' | 'pickup_updates' | 'face_enrollment' | 'face_verification' | 'account_updates' | 'burial_referrals') {
   return !IS_SHARED_BACKEND || serverFeatures.has(feature);
 }
 
@@ -42,7 +42,6 @@ const SHARED_BACKEND_ROUTES: [method: string, path: RegExp][] = [
   ['POST', /^\/auth\/(register|otp\/request|otp\/verify|logout|password\/login|password\/reset\/request|password\/reset)$/],
   ['PUT', /^\/beneficiaries\/me\/password$/],
   ['POST', /^\/beneficiaries\/me\/email(\/verify)?$/],
-  ['POST', /^\/beneficiaries\/me\/biometrics\/verification$/],
   ['GET', /^\/beneficiaries\/me(\/(biometrics|document-requirements|documents|notifications|overview|support|wallet))?$/],
   ['PATCH', /^\/beneficiaries\/me$/],
   ['GET', /^\/beneficiaries\/me\/(documents\/[^/]+\/content|support\/[^/]+)$/],
@@ -56,7 +55,7 @@ const SHARED_BACKEND_ROUTES: [method: string, path: RegExp][] = [
   ['POST', /^\/beneficiaries\/me\/wallet(\/simulated-transfers)?$/],
   ['GET', /^\/beneficiaries\/me\/wallet\/recipients\/[^/]+$/],
 ];
-const FEATURE_ROUTES: [feature: 'push_device' | 'chat_history' | 'face_enrollment' | 'burial_referrals', method: string, path: RegExp][] = [
+const FEATURE_ROUTES: [feature: 'push_device' | 'chat_history' | 'face_enrollment' | 'face_verification' | 'burial_referrals', method: string, path: RegExp][] = [
   ['push_device', 'GET', /^\/beneficiaries\/me\/push-device$/],
   ['push_device', 'PUT', /^\/beneficiaries\/me\/push-device$/],
   ['push_device', 'DELETE', /^\/beneficiaries\/me\/push-device$/],
@@ -64,6 +63,8 @@ const FEATURE_ROUTES: [feature: 'push_device' | 'chat_history' | 'face_enrollmen
   ['chat_history', 'POST', /^\/beneficiaries\/me\/chat\/sessions(\/[^/]+\/(messages|escalate))?$/],
   ['chat_history', 'DELETE', /^\/beneficiaries\/me\/chat\/sessions$/],
   ['face_enrollment', 'POST', /^\/beneficiaries\/me\/biometrics\/(enroll|re-enroll)$/],
+  // A fresh live face checked one-to-one against the enrolled profile, on servers that offer it.
+  ['face_verification', 'POST', /^\/beneficiaries\/me\/biometrics\/verification$/],
   ['burial_referrals', 'GET', /^\/beneficiaries\/me\/burial-referrals$/],
 ];
 
@@ -854,10 +855,11 @@ export async function registerFaceForPickup(accessToken: string, selfie: PhotoFi
     `/beneficiaries/me/biometrics/${options.reenroll ? 're-enroll' : 'enroll'}`, { method: 'POST', body, headers: auth(accessToken) }, 300_000)).data;
 }
 
+export type EnrolledFaceCheck = { verifiedAt?: string | null; result?: string; livenessPassed?: boolean; matched?: boolean };
 export async function verifyEnrolledFace(accessToken: string, selfie: PhotoFile) {
   const body = new FormData();
   appendFile(body, 'faceCapture', selfie);
-  return (await request<{ data: { verifiedAt: string } }>('/beneficiaries/me/biometrics/verification', {
+  return (await request<{ data: EnrolledFaceCheck }>('/beneficiaries/me/biometrics/verification', {
     method: 'POST', body, headers: auth(accessToken),
   }, 120_000)).data;
 }

@@ -31,6 +31,7 @@ test('an upload counts as use while it runs, and the inactivity notice is cleare
     fetch: () => new Promise((resolve) => { finish = () => resolve({ status: 200, ok: true, json: async () => ({ data: { verifiedAt: 'now' } }) }); }),
   });
   assert.equal(api.uploadInProgress(), false);
+  api.setServerFeatures(['face_verification']);
   const upload = api.verifyEnrolledFace('token', { uri: 'blob:x', name: 'selfie.jpg', type: 'image/jpeg', blob: new Blob(['x'], { type: 'image/jpeg' }) });
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(api.uploadInProgress(), true, 'a selfie being checked is not inactivity');

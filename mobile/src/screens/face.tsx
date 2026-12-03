@@ -15,7 +15,8 @@ import {
   Txt,
   useReducedMotion,
 } from '../components';
-import { ApiRequestError, type FaceVerificationResult } from '../api';
+import { ApiRequestError, IS_SHARED_BACKEND, type FaceVerificationResult } from '../api';
+import { FaceSetupScreen, VerifyFaceScreen } from './face-setup';
 import { useDemo } from '../state';
 import { colors as c } from '../theme';
 import { faceHints, useAutomaticFace } from '../automatic-face';
@@ -36,7 +37,13 @@ function smallestUsefulSize(sizes: string[]) {
 
 export function FaceScreen() {
   const { mode } = useLocalSearchParams<{ mode: string }>();
-  const verify = mode === 'verify';
+  // The office backend registers and checks the face with a single live selfie (see face-setup.tsx).
+  if (IS_SHARED_BACKEND) return mode === 'verify' ? <VerifyFaceScreen /> : <FaceSetupScreen />;
+  return <AutomaticFaceScreen verify={mode === 'verify'} />;
+}
+
+/** The standalone server's automatic multi-frame capture. */
+function AutomaticFaceScreen({ verify }: { verify: boolean }) {
   const { accessToken, biometrics, biometricsLoading, refreshBiometrics, reset, t } = useDemo();
   const [permission, requestPermission] = useCameraPermissions();
   const [stage, setStage] = useState<'intro' | 'camera' | 'sending' | 'done' | 'failed'>('intro');

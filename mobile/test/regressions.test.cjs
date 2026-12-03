@@ -559,7 +559,7 @@ test('consent UI saves once before continuing, offers a harmless skip, and trans
     const components = new Proxy({}, { get: (_, key) => key === 'flow' ? step => { navigation = step; } : String(key) });
     const source = loadSource('screens/biometrics.tsx', { react, 'expo-router': { router: { replace: route => { navigation = route; } }, useLocalSearchParams: () => ({}) },
       '../components': components, '../state': { useDemo: () => state }, '../api': { ApiRequestError }, '../format': { formatDateTime: value => value },
-      './identity': { IdentityScreen: () => null, SelfieCamera: () => null }, 'react-native': { Modal: 'Modal' },
+      './identity': { IdentityScreen: () => null, SelfieCamera: () => null }, './face-setup': { FaceSetupScreen: () => null }, 'react-native': { Modal: 'Modal' },
       'lucide-react-native': new Proxy({}, { get: (_, key) => String(key) }) });
     const render = () => { cursor = 0; return source.BiometricConsentScreen(); };
     const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node && typeof node === 'object' ? [node, ...nodes(node.children ?? [])] : [];

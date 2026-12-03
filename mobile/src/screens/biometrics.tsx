@@ -31,6 +31,7 @@ import { getBiometrics, registerFaceForPickup } from '../api';
 import { friendlyError } from '../errors';
 import { faceProfileSaved, faceSetupGuide, pickupNeedsFace } from '../status-guide';
 import { StatusCard } from '../status-card';
+import { FaceSetupScreen } from './face-setup';
 
 
 function enrollmentLabel(data: BiometricOverview, t: Translate) {
@@ -320,6 +321,8 @@ export function BiometricEnrollmentScreen() {
   const verified = isVerified(data);
   const captured = data?.profile?.status === 'enrolled';
   const blocked = data?.profile && ['duplicate_blocked', 'revoked', 'expired'].includes(data.profile.status);
+  // The office backend: face-only setup (consent, live capture, saved profile). Photo IDs stay in registration.
+  if (IS_SHARED_BACKEND) return <FaceSetupScreen />;
   if (data?.mobileFaceCapture) return <IdentityScreen />;
   return <Page title={guide ? t('Face setup for pickup', 'Face setup para sa pickup') : t('Face verification', 'Pag-verify sa nawong')}>
     {guide ? <StatusCard guide={guide} t={t} onRefresh={() => void refreshBiometrics()} refreshing={biometricsLoading}

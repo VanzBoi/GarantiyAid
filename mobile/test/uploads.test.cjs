@@ -47,5 +47,6 @@ test('an upload the office refuses keeps its reason; a dropped connection is a c
   refused.api.setServerFeatures(['face_enrollment']);
   await assert.rejects(refused.api.registerFaceForPickup('t', selfie), (error) => error.code === 'BIOMETRIC_LIVENESS_FAILED' && error.status === 422);
   const dropped = phoneApi({ respond: (xhr) => xhr.onerror() });
+  dropped.api.setServerFeatures(['face_verification']);
   await assert.rejects(dropped.api.verifyEnrolledFace('t', selfie), (error) => error.code === 'NETWORK_ERROR');
 });

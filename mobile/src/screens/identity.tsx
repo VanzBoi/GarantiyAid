@@ -136,12 +136,15 @@ export function IdentityScreen() {
         {/* The QR step follows the pickup the office actually assigned: a QR, a face check, an ID check, or none yet. */}
         <StatusCard guide={pickup} t={t} label={t('YOUR PICKUP', 'IMONG PICKUP')} />
         {faceVerified && <TimedNotice when={faceVerified} tone="success">{t('Live face verified.', 'Naverify ang live nga nawong.')}</TimedNotice>}
-        {biometrics?.mobileFaceCapture && <Button icon={Camera} variant="outline" onPress={() => {
+        {biometrics?.mobileFaceCapture ? <Button icon={Camera} variant="outline" onPress={() => {
           setError('');
           setFaceVerified(false);
           if (enrolled) setSelfieOpen(true);
           else setRegisteringFace(true);
-        }}>{enrolled ? t('Verify my face', 'I-verify ang akong nawong') : t('Register my face', 'Irehistro ang akong nawong')}</Button>}
+        }}>{enrolled ? t('Verify my face', 'I-verify ang akong nawong') : t('Register my face', 'Irehistro ang akong nawong')}</Button>
+          // The office backend: the face for pickups is set up and checked on its own camera-only screen.
+          : <Button icon={ScanFace} variant="outline" onPress={() => flow('capture')}>
+            {faceProfileSaved(biometrics) ? t('Open face setup', 'Ablihi ang face setup') : t('Register my face', 'Irehistro ang akong nawong')}</Button>}
       </Page>
     );
   }
@@ -279,7 +282,7 @@ export function IdentityScreen() {
   );
 }
 
-export function SelfieCamera({ t, busy, error, onCancel, onPhoto }: { t: Translate; busy: boolean; error: string; onCancel: () => void; onPhoto: (uri: string) => void }) {
+export function SelfieCamera({ t, busy, error, onCancel, onPhoto, busyText }: { t: Translate; busy: boolean; error: string; onCancel: () => void; onPhoto: (uri: string) => void; busyText?: string }) {
   const [permission, requestPermission] = useCameraPermissions();
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState('');
@@ -319,7 +322,7 @@ export function SelfieCamera({ t, busy, error, onCancel, onPhoto }: { t: Transla
         onMountError={() => setFailed(t('The camera could not start.', 'Wala nagsugod ang camera.'))} />
       <View style={s.cameraBottom}>
         <Txt variant="label" style={{ color: c.onPrimary, textAlign: 'center' }}>{t('Center your face, then tap the button', 'Isentro ang imong nawong, unya i-tap ang button')}</Txt>
-        {busy ? <Txt variant="small" style={{ color: '#C9D8F2', textAlign: 'center' }}>{t('Comparing with your ID… this can take a minute.', 'Gikumpara sa imong ID… mahimong molungtad og usa ka minuto.')}</Txt> : null}
+        {busy ? <Txt variant="small" style={{ color: '#C9D8F2', textAlign: 'center' }}>{busyText ?? t('Comparing with your ID… this can take a minute.', 'Gikumpara sa imong ID… mahimong molungtad og usa ka minuto.')}</Txt> : null}
         {failed || error ? <Notice tone="error">{failed || error}</Notice> : null}
         <Pressable accessibilityRole="button" accessibilityLabel={t('Take selfie', 'Kuhai og selfie')} accessibilityState={{ disabled: !ready || busy, busy }}
           disabled={!ready || busy} onPress={() => void capture()} style={[s.shutter, (!ready || busy) && { opacity: 0.6 }]}>
