@@ -10,7 +10,7 @@ const load = (file, mocks, globals = {}) => {
   const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src', file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true },
   }).outputText;
-  vm.runInNewContext(code, { ...globals, exports, require: (name) => { if (name === '../records-notice' && !(name in mocks)) return { RecordsNotice: () => null }; if (name === '../idle-logout' && !(name in mocks)) return { useIdleHold: () => {} }; if (name === './records-cache' && !(name in mocks)) return { loadConfirmedRecords: async () => null, saveConfirmedRecords: async () => {}, clearConfirmedRecords: async () => {} }; assert.ok(name in mocks, `Unexpected import: ${name}`); return mocks[name]; } });
+  vm.runInNewContext(code, { ...globals, exports, require: (name) => { if (name === '../records-notice' && !(name in mocks)) return { RecordsNotice: () => null }; if (name === '../idle-logout' && !(name in mocks)) return { useIdleHold: () => {} }; if (name === '../signed-out-notice' && !(name in mocks)) return { SignedOutNotice: () => null }; if (name === './records-cache' && !(name in mocks)) return { loadConfirmedRecords: async () => null, saveConfirmedRecords: async () => {}, clearConfirmedRecords: async () => {} }; assert.ok(name in mocks, `Unexpected import: ${name}`); return mocks[name]; } });
   return exports;
 };
 const stub = new Proxy({}, { get: (_, key) => String(key) });

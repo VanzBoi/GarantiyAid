@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, Switch, View } from 'react-native';
-import { Button, Card, go, Notice, styles, Txt } from '../components';
+import { Button, Card, go, Notice, styles, Txt, TimedNotice } from '../components';
 import { ApiRequestError, getNotificationPreferences, updateNotificationPreferences, IS_SHARED_BACKEND, type NotificationPreferences } from '../api';
 import { useDemo } from '../state';
 import { colors as c } from '../theme';
@@ -80,7 +80,7 @@ export function SavedNotificationSettings() {
         </View>
       </Pressable>)}</Card>
       <Button loading={saving} disabled={loading || !changed} onPress={() => void save()}>{t('Save preferences', 'Tipigi ang mga setting')}</Button>
-      {saved && <View accessibilityRole="alert" accessibilityLiveRegion="polite"><Notice tone="success">{t('Preferences saved to your account.', 'Natipig sa imong account ang mga setting.')}</Notice></View>}
+      {saved && <View accessibilityRole="alert" accessibilityLiveRegion="polite"><TimedNotice when={saved} tone="success">{t('Preferences saved to your account.', 'Natipig sa imong account ang mga setting.')}</TimedNotice></View>}
     </>}
     <PhoneAlerts />
     <Notice>{t('SMS reminders are not connected yet. Phone alerts follow the update types saved above. Sign-in codes are unaffected.', 'Wala pa makonektar ang mga pahinumdom sa SMS. Ang mga alerto sa cellphone mosunod sa mga klase sa update nga natipig sa ibabaw. Dili maapektuhan ang mga code sa pag-sign in.')}</Notice>

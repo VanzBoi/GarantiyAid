@@ -3,7 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { router, useFocusEffect } from 'expo-router';
 import { BookOpen, Check, CircleAlert, FileText, Send, Upload } from 'lucide-react-native';
-import { Badge, Button, Card, EmptyState, go, LoadingSkeleton, Notice, Page, SectionHeader, Txt, usePullRefresh } from '../components';
+import { Badge, Button, Card, EmptyState, go, LoadingSkeleton, Notice, Page, SectionHeader, Txt, usePullRefresh, TimedNotice } from '../components';
 import {
   ApiRequestError, MAX_DOCUMENT_BYTES, getOpenPrograms, isLinked, rateLimitWait, submitProgramEnrollment,
   type BeneficiaryDocument, type DocumentType, type OpenProgram, type ProgramRequirement,
@@ -176,7 +176,7 @@ export function ProgramApplyScreen({ asTab = false }: { asTab?: boolean } = {}) 
             'Ipadala ang tanang gikinahanglang dokumento, unya pag-apply. Susihon sa DSWD staff ang matag aplikasyon, ug makita nimo dinhi ang desisyon.')}
         </Txt>
       )}
-      {notice ? <Notice tone="success">{notice}</Notice> : null}
+      {notice ? <TimedNotice when={notice} tone="success">{notice}</TimedNotice> : null}
 
       {linked ? <SectionHeader title={t('My applications', 'Akong mga aplikasyon')} /> : null}
       {linked && applied.length === 0 && !enrollments.length ? (

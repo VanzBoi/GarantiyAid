@@ -710,6 +710,26 @@ export function ScreenIntro({
     </View>
   );
 }
+/** Shown when `when` turns truthy (or changes), for `ms` (5 seconds by default), then hidden; `onHidden` runs once. */
+export function TimedNotice({ when, tone = 'info', ms = 5000, onHidden, children }: {
+  when: unknown;
+  tone?: 'info' | 'warning' | 'success' | 'error';
+  ms?: number;
+  onHidden?: () => void;
+  children: React.ReactNode;
+}) {
+  const [visible, setVisible] = useState(!!when);
+  const hidden = useRef(onHidden);
+  hidden.current = onHidden;
+  useEffect(() => {
+    if (!when) { setVisible(false); return; }
+    setVisible(true);
+    const timer = setTimeout(() => { setVisible(false); hidden.current?.(); }, ms);
+    return () => clearTimeout(timer);
+  }, [when, ms]);
+  return visible ? <Notice tone={tone}>{children}</Notice> : null;
+}
+
 export function Notice({
   children,
   tone = 'info',

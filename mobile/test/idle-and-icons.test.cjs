@@ -56,3 +56,30 @@ test('no screen uses the receipt icon that draws a dollar sign', () => {
     }
   }
 });
+
+test('after a sign-out only one reason is shown, the inactivity logout first, for 5 seconds, and then cleared', () => {
+  const flags = { idle: true, ended: true, cleared: 0 };
+  const exports = {};
+  const code = ts.transpileModule(source('signed-out-notice.tsx'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true } }).outputText;
+  vm.runInNewContext(code, { exports, require: (name) => ({
+    react: { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }) },
+    './components': { TimedNotice: 'TimedNotice' },
+    './api': { signedOutForInactivity: () => flags.idle, sessionEndedByServer: () => flags.ended, clearSessionEnded: () => { flags.cleared += 1; } },
+  })[name] });
+  const t = (en) => en;
+  let notice = exports.SignedOutNotice({ t });
+  assert.equal(notice.props.when, 'idle');
+  assert.equal(notice.props.tone, 'info');
+  assert.equal(notice.props.ms, undefined, 'The default 5 seconds');
+  assert.match(String(notice.props.children), /2 minutes without activity/);
+  assert.doesNotMatch(String(notice.props.children), /session ended on the server/);
+  notice.props.onHidden();
+  assert.equal(flags.cleared, 1, 'Once hidden, it is not shown again');
+  flags.idle = false;
+  notice = exports.SignedOutNotice({ t });
+  assert.equal(notice.props.when, 'ended');
+  flags.ended = false;
+  assert.equal(exports.SignedOutNotice({ t }).props.when, null);
+  // TimedNotice hides after 5 seconds by default.
+  assert.match(source('components.tsx'), /export function TimedNotice\(\{ when, tone = 'info', ms = 5000/);
+});

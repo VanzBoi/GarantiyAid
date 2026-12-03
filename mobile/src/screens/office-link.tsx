@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { CalendarDays, Landmark, RefreshCw, Send, UserRound } from 'lucide-react-native';
 import { router } from 'expo-router';
 import { BarangayPicker } from '../barangay-picker';
-import { Badge, Button, Card, DetailRow, go, Notice, Page, ScreenIntro, TextLink, Txt, usePullRefresh } from '../components';
+import { Badge, Button, Card, DetailRow, go, Notice, Page, ScreenIntro, TextLink, Txt, usePullRefresh, TimedNotice } from '../components';
 import { ApiRequestError, getOfficeBarangays, getOfficeLink, IS_SHARED_BACKEND, requestOfficeLink, type Barangay, type OfficeLink } from '../api';
 import { formatDate } from '../format';
 import { isOfficeRecoveryNote, RegistrationRecovery } from '../registration-recovery';
@@ -124,7 +124,7 @@ export function OfficeLinkScreen() {
         ) : (
           <>
             <ScreenIntro icon={Landmark} tone={intro[link.status].tone} title={intro[link.status].title} subtitle={intro[link.status].subtitle} />
-            {sent && link.status === 'pending' ? <Notice tone="success">{t('Request sent. We will notify you when staff decide.', 'Napadala na ang request. Pahibaw-an ka namo inig desisyon sa staff.')}</Notice> : null}
+            {sent && link.status === 'pending' ? <TimedNotice when={sent} tone="success">{t('Request sent. We will notify you when staff decide.', 'Napadala na ang request. Pahibaw-an ka namo inig desisyon sa staff.')}</TimedNotice> : null}
             {link.status === 'rejected' ? (
               <Notice tone="warning">{t('Reason from staff: ', 'Rason sa staff: ')}{link.reviewNote || t('No reason was given. Contact your barangay office.', 'Walay rason nga gihatag. Kontaka ang imong barangay office.')}</Notice>
             ) : null}

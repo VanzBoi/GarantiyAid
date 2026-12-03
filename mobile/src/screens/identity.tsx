@@ -3,7 +3,7 @@ import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } fro
 import { router, useFocusEffect } from 'expo-router';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Camera, FileText, IdCard, ScanFace, ShieldCheck } from 'lucide-react-native';
-import { Badge, Button, Card, Notice, Page, ScreenIntro, Txt, flow } from '../components';
+import { Badge, Button, Card, Notice, Page, ScreenIntro, Txt, flow, TimedNotice } from '../components';
 import { cropSelfie } from '../image-crop';
 import {
   ApiRequestError, IS_SHARED_BACKEND, getCurrentBeneficiary, isLinked, rateLimitWait, submitIdentity, verifyEnrolledFace, type BeneficiaryDocument,
@@ -134,7 +134,7 @@ export function IdentityScreen() {
         <StatusCard guide={identityGuide(status, t)} t={t} />
         {/* The QR step follows the pickup the office actually assigned: a QR, a face check, an ID check, or none yet. */}
         <StatusCard guide={pickup} t={t} label={t('YOUR PICKUP', 'IMONG PICKUP')} />
-        {faceVerified && <Notice tone="success">{t('Live face verified.', 'Naverify ang live nga nawong.')}</Notice>}
+        {faceVerified && <TimedNotice when={faceVerified} tone="success">{t('Live face verified.', 'Naverify ang live nga nawong.')}</TimedNotice>}
         {biometrics?.mobileFaceCapture && <Button icon={Camera} variant="outline" onPress={() => {
           setError('');
           setFaceVerified(false);

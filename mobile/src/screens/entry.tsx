@@ -44,6 +44,7 @@ import {
   Txt,
   WelcomeIllustration,
 } from '../components';
+import { SignedOutNotice } from '../signed-out-notice';
 import { useDemo } from '../state';
 import { BarangayPicker } from '../barangay-picker';
 import { BirthDatePicker } from '../birth-date-picker';
@@ -57,8 +58,6 @@ import {
   requestOtp,
   verifyOtp,
   type Barangay,
-  sessionEndedByServer,
-  signedOutForInactivity,
 } from '../api';
 import { colors as c, fonts } from '../theme';
 
@@ -115,14 +114,7 @@ export function Onboarding() {
         </View>
         <LanguageToggle />
       </View>
-      {signedOutForInactivity() ? (
-        <Notice tone="info">{t('You were logged out after 2 minutes without activity, to keep your account safe. Log in again to continue.',
-          'Na-log out ka human sa 2 ka minuto nga walay paggamit, aron luwas ang imong account. Log in pag-usab aron mopadayon.')}</Notice>
-      ) : null}
-      {sessionEndedByServer() ? (
-        <Notice tone="warning">{t('You were signed out because your session ended on the server. This happens when it expires, when you sign out on another phone, or when your beneficiary record moves to another mobile number. Log in again. If you did not expect this, contact your barangay office with a valid ID.',
-          'Na-sign out ka kay natapos ang imong session sa server. Mahitabo kini kung na-expire, kung nag-sign out ka sa laing phone, o kung ang imong beneficiary record gibalhin sa laing mobile number. Log in pag-usab. Kung wala nimo kini gilauman, adto sa imong barangay office uban ang valid ID.')}</Notice>
-      ) : null}
+      <SignedOutNotice t={t} />
       <GradientCard style={{ paddingBottom: 0, gap: 0 }}>
         <View style={s.welcomeHero}>
           <View style={s.welcomeEyebrow}>

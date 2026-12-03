@@ -60,6 +60,7 @@ import {
   TransactionCard,
   Txt,
   usePullRefresh,
+  TimedNotice,
 } from '../components';
 import { peso, signedPeso, useAccountStatus, useDemo } from '../state';
 import { colors as c } from '../theme';
@@ -1125,7 +1126,7 @@ function ProfileForm({ beneficiary }: { beneficiary: Beneficiary }) {
       {saveError && <Notice tone="error">{Object.values(errors).some(Boolean)
         ? t('Check the highlighted fields and try saving again.', 'Susihon ang mga field ug sulayi pagtipig pag-usab.')
         : t('We could not confirm your changes. Check your connection and try again.', 'Wala namo makumpirma ang imong mga kausaban. Susihon ang koneksyon ug sulayi pag-usab.')}</Notice>}
-      {saved && <Notice tone="success">{t('Your profile was saved.', 'Natipig na ang imong profile.')}</Notice>}
+      {saved && <TimedNotice when={saved} tone="success">{t('Your profile was saved.', 'Natipig na ang imong profile.')}</TimedNotice>}
       <Button loading={saving} disabled={!changed} onPress={() => void save()}>{t('Save changes', 'Tipigi ang mga kausaban')}</Button>
       <Button variant="outline" disabled={saving} onPress={() => router.replace('/(tabs)/profile')}>{t('Back to Profile', 'Balik sa Profile')}</Button>
       <Card>
@@ -1425,11 +1426,9 @@ function DocumentUploads() {
         <Txt variant="small">{file.size === undefined ? t('Size will be checked before upload.', 'Susihon ang gidak-on sa dili pa i-upload.') : `${(file.size / 1024).toFixed(1)} KB`}</Txt>
       </Card>}
       {errorCode ? <Notice tone="error">{errorMessage}</Notice> : null}
-      {uploaded && (
-        <Notice tone="success">
-          {t('Upload confirmed: ', 'Nakumpirma ang upload: ')}{uploaded.originalName}
-        </Notice>
-      )}
+      {uploaded && <TimedNotice when={uploaded} tone="success">
+        {t('Upload confirmed: ', 'Nakumpirma ang upload: ')}{uploaded.originalName}
+      </TimedNotice>}
       <Button variant="outline" icon={FileText} disabled={busy} onPress={() => void pick()}>
         {file ? t('Choose another file', 'Pagpili og laing file') : t('Choose document', 'Pagpili og dokumento')}
       </Button>
