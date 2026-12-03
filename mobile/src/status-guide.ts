@@ -202,7 +202,7 @@ export function identityGuide(identityStatus: string | null | undefined, t: Tran
       next: t('The Admin confirmed you are the person on your photo ID.', 'Nakumpirma sa Admin nga ikaw ang tawo sa imong photo ID.'),
     };
     case 'MATCHED': return {
-      status: t('Selfie matched · Waiting for Admin approval', 'Nagtugma ang selfie · Naghulat sa pag-aprobar sa Admin'), tone: 'info', actor: admin(t), yourTurn: false,
+      status: t('ID and selfie sent · Waiting for Admin approval', 'Napadala ang ID ug selfie · Naghulat sa pag-aprobar sa Admin'), tone: 'info', actor: admin(t), yourTurn: false,
       next: t('The Admin checks your photo ID and approves your identity. There is nothing to send. This screen updates when you open it.',
         'Susihon sa Admin ang imong photo ID ug aprobahan ang imong identity. Wala kay ipadala. Ma-update kini nga screen inig abli nimo.'),
       action: { label: t('Check status', 'Susiha ang status'), target: 'refresh' },

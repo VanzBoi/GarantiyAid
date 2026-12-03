@@ -92,7 +92,7 @@ export function accountStatusText(status: AccountStatus, t: Translate) {
         body: t('Contact your barangay office about your record.', 'Kontaka ang imong barangay office bahin sa imong rekord.'), tone: 'warning' as const };
       if (status.identity === 'approved') return { title: t('Account linked', 'Na-link ang account'),
         body: t('Your account is linked and your identity is verified.', 'Na-link ang imong account ug na-verify ang imong identity.'), tone: 'success' as const };
-      if (status.identity === 'review') return { title: t('Selfie matched · Waiting for Admin approval', 'Nagtugma ang selfie · Naghulat sa pag-aprobar sa Admin'),
+      if (status.identity === 'review') return { title: t('ID and selfie sent · Waiting for Admin approval', 'Napadala ang ID ug selfie · Naghulat sa pag-aprobar sa Admin'),
         body: t('Your account is linked. The Admin is checking your photo ID; your QR claim pass opens after approval. There is nothing to send.',
           'Na-link na ang imong account. Gisusi sa Admin ang imong photo ID; maablihan ang QR claim pass human sa pag-aprobar. Wala kay ipadala.'), tone: 'info' as const };
       return { title: t('Account linked · verify your identity', 'Na-link ang account · i-verify ang identity'),

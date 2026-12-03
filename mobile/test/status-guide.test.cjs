@@ -57,9 +57,9 @@ test('verify your identity: the matched selfie waits for the Admin; approval onl
   assert.deepEqual([required.status, required.actor], ['Not verified yet', 'You']);
   assert.match(required.next, /photo ID and send a live selfie/);
   const matched = g.identityGuide('MATCHED', en);
-  assert.deepEqual([matched.status, matched.actor, matched.yourTurn], ['Selfie matched · Waiting for Admin approval', 'Admin', false]);
+  assert.deepEqual([matched.status, matched.actor, matched.yourTurn], ['ID and selfie sent · Waiting for Admin approval', 'Admin', false]);
   assert.equal(matched.action.target, 'refresh');
-  assert.equal(g.identityGuide('MATCHED', bs).status, 'Nagtugma ang selfie · Naghulat sa pag-aprobar sa Admin');
+  assert.equal(g.identityGuide('MATCHED', bs).status, 'Napadala ang ID ug selfie · Naghulat sa pag-aprobar sa Admin');
   assert.equal(g.identityGuide('APPROVED', en).status, 'Identity approved');
   assert.equal(g.identityGuide('CORRECTION', en).actor, 'You');
   assert.equal(g.identityGuide(undefined, en).status, 'Not verified yet');
@@ -73,7 +73,7 @@ test('the confusing case: a matched selfie awaiting the Admin and a program appl
   assert.equal(identity.actor, 'Admin');
   assert.deepEqual([application.status, application.actor], ['Pending program review', 'DSWD staff']);
   assert.notEqual(identity.actor, application.actor);
-  assert.equal(accountState.accountStatusText(account, en).title, 'Selfie matched · Waiting for Admin approval');
+  assert.equal(accountState.accountStatusText(account, en).title, 'ID and selfie sent · Waiting for Admin approval');
   // Neither step is the beneficiary's: there is nothing to send while both wait.
   assert.equal(identity.yourTurn || application.yourTurn, false);
 });

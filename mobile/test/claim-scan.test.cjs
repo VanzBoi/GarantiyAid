@@ -69,7 +69,7 @@ test('Home progress counts a released claim for the scheduled event even before 
   const linkedMatched = exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED', identityStatus: 'MATCHED' }, overview, null);
   assert.deepEqual([linkedMatched[0].label, linkedMatched[0].state], ['Account linked', 'done']);
   const matched = linkedMatched[1];
-  assert.deepEqual([matched.label, matched.state], ['Selfie matched · Waiting for Admin approval', 'current']);
+  assert.deepEqual([matched.label, matched.state], ['ID and selfie sent · Waiting for Admin approval', 'current']);
   assert.deepEqual([...exports.claimProgress(t, { id: 'me', linkStatus: 'LINKED', identityStatus: 'APPROVED' }, overview, null).slice(0, 2).map((step) => step.label)],
     ['Account linked', 'Identity approved']);
   assert.match(matched.caption, /Next step: Admin/);

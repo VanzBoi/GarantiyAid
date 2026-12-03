@@ -1,0 +1,81 @@
+diff --git a/src/modules/biometrics/biometric.service.js b/src/modules/biometrics/biometric.service.js
+index 780aa77..c680512 100644
+--- a/src/modules/biometrics/biometric.service.js
++++ b/src/modules/biometrics/biometric.service.js
+@@ -368,7 +368,9 @@ async function remoteRepresentation(file, requireLiveFace = true) {
+   form.append("enforce_detection", "true");
+   form.append("align", "true");
+   if (requireLiveFace) form.append("anti_spoofing", "true");
+-  form.append("max_faces", "2");
++  // A live capture must show one person, so two faces are read to catch a second one. A photo ID often has a second,
++  // smaller portrait (a ghost image); DeepFace keeps the largest faces first, so the ID gives its main portrait only.
++  form.append("max_faces", requireLiveFace ? "2" : "1");
+   try {
+     const signal = AbortSignal.timeout(env.biometricRequestTimeoutMs);
+     const response = await fetch(`${env.biometricServiceUrl.replace(/\/$/, "")}/represent`, {
+diff --git a/src/modules/mobile/mobileIdentity.service.js b/src/modules/mobile/mobileIdentity.service.js
+index cda186a..4f2a4b0 100644
+--- a/src/modules/mobile/mobileIdentity.service.js
++++ b/src/modules/mobile/mobileIdentity.service.js
+@@ -52,20 +52,27 @@ export async function submitIdentity(session, { documentId, consentId }, selfie)
+   if (!consent) throw new AppError(409,"CONSENT_REQUIRED","Review and give consent before taking a selfie.");
+   if (!document) throw new AppError(422,"ID_REQUIRED","Choose your current photo ID.");
+   let matched = false;
+-  let note = "The selfie did not match a live face and the ID portrait. Retake the selfie or contact staff.";
++  // The ID and selfie always go to the Admin, who approves or returns them; the automatic face check is advice for the
++  // Admin. Only an ID file the office cannot open or read as an image goes back to the beneficiary to send again.
++  let unusable = false;
++  let note = "The automatic face check did not confirm that the live selfie matches the photo ID.";
+   let bytes;
+   try {
+-    if (!["image/jpeg","image/png"].includes(document.mimeType)) throw new AppError(422,"ID_IMAGE_REQUIRED","Upload the portrait side of your ID as a JPEG or PNG.");
++    if (!["image/jpeg","image/png"].includes(document.mimeType)) {
++      unusable = true;
++      throw new AppError(422,"ID_IMAGE_REQUIRED","Upload the portrait side of your ID as a JPEG or PNG.");
++    }
+     bytes = await readFile(resolveBeneficiaryDocumentPath(document.filePath));
+     const result = await compareIdentityPortrait({ buffer: bytes }, selfie);
+     matched = result.livenessPassed && result.matchPassed && !result.simulated;
+   } catch (error) {
+-    if (error.code === "ENOENT") note = "The uploaded photo ID is unavailable. Contact staff.";
+-    else if (error instanceof AppError) note = error.statusCode >= 500
+-      ? "The face service is unavailable. Try again later or contact staff." : error.message;
++    if (error.code === "ENOENT") { unusable = true; note = "The uploaded photo ID is unavailable. Contact staff."; }
++    else if (error instanceof AppError) note = unusable ? error.message : `The automatic face check could not run: ${error.statusCode >= 500
++      ? "the face service was unavailable" : error.message.replace(/\.$/, "").toLowerCase()}.`;
+     else throw error;
+   } finally { bytes?.fill(0); }
+-  const identityStatus = matched ? "MATCHED" : "CORRECTION";
++  if (!matched && !unusable) note = `${note} Compare the person with the photo ID before approving.`;
++  const identityStatus = unusable ? "CORRECTION" : "MATCHED";
+   await prisma.$transaction(async tx => {
+     await lockMobileSession(tx, session);
+     if (!await tx.biometricConsent.findFirst({ where: activeConsent(beneficiaryId, consentId) })
+diff --git a/test/mobileClaims.integration.test.js b/test/mobileClaims.integration.test.js
+index ae73f00..5a9ccb7 100644
+--- a/test/mobileClaims.integration.test.js
++++ b/test/mobileClaims.integration.test.js
+@@ -112,13 +112,20 @@ test("existing beneficiary → phone login → admin identity approval → one w
+     form.append("documentId", documentId); form.append("consentId", consent.id); form.append("consentVersion", "id-selfie-v1");
+     form.append("faceCapture", image, "fixture-selfie.jpg"); return form;
+   }
++  // Without a real face service, or when the faces differ, the ID and selfie still reach the Admin, with the reason.
+   env.biometricProcessorMode = "SIMULATED";
+-  assert.equal((await ok(base + "/identity", accessToken, selfie())).identityStatus, "CORRECTION");
++  let sent = await ok(base + "/identity", accessToken, selfie());
++  assert.equal(sent.identityStatus, "MATCHED");
++  assert.match(sent.identityNote, /could not run.*Compare the person with the photo ID/);
+   matches = false;
+   env.biometricProcessorMode = "REMOTE";
+-  assert.equal((await ok(base + "/identity", accessToken, selfie())).identityStatus, "CORRECTION");
++  sent = await ok(base + "/identity", accessToken, selfie());
++  assert.equal(sent.identityStatus, "MATCHED");
++  assert.match(sent.identityNote, /did not confirm/);
+   matches = true;
+-  assert.equal((await ok(base + "/identity", accessToken, selfie())).identityStatus, "MATCHED");
++  sent = await ok(base + "/identity", accessToken, selfie());
++  assert.equal(sent.identityStatus, "MATCHED");
++  assert.equal(sent.identityNote, null);
+   assert.equal((await ok(base, accessToken)).isVerified, false);
+   const { revision } = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: login.linkId } });
+   const approval = { decision: "APPROVE", revision, note: "Reviewed the matching fixture ID." };

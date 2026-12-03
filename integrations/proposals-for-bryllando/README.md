@@ -390,3 +390,38 @@ Revert the commit.
 - `RUN_MOBILE_INTAKE_INTEGRATION=1` `mobileIntake.integration.test.js`: pass. The ID call carries no `anti_spoofing` field, and each selfie sends `"true"`.
 
 **Deploy.** Redeploy the API. No migration and no environment variable.
+
+---
+
+## 10. The ID and selfie go to the Admin even when the automatic check cannot confirm them
+
+**Status:**
+- Merged by the teammate as `ec38adb` and deployed: the ID's main portrait, using the largest face.
+- Not merged yet: sending an unconfirmed check to the Admin with the reason, and the web note.
+
+**Patches:** `identity-to-admin-review.patch` (backend, 3 files) and `web-identity-note.patch` (web, 1 file). They apply cleanly on backend `18bb208` and web `5b144c9`.
+
+**Problem.** After `18bb208`, the face service reads the photo ID (`200`). Its answer holds two faces (20,964 bytes, two embeddings): many IDs print a second, smaller "ghost" portrait. `parseDeepFaceRepresentation` requires exactly one face, so the ID is still refused with "Upload a clear ID with one visible portrait". The beneficiary is sent back without end. The team asked that a submitted photo ID and live selfie be enough to reach the Admin.
+
+**Proposed change:**
+- **Backend:**
+  - The ID portrait is read with `max_faces=1`. DeepFace keeps the largest face, which is the main portrait. Live selfies keep `max_faces=2`, so a second person is still caught.
+  - `submitIdentity` always sends the ID and selfie to the Admin (`MATCHED`):
+    - When the automatic check confirms the match, the note is empty, as before.
+    - When it cannot confirm (no match, a face it cannot read, or the service unavailable), the note gives the reason and asks the Admin to compare the person with the photo ID.
+  - `CORRECTION` remains only for an ID file the office cannot open or read as an image.
+  - The Admin still approves or returns every identity. Approval still needs the accepted photo ID and active consent.
+- **Web:** for `MATCHED` with a note, Identity approval shows "Automatic face check not confirmed" and the reason, instead of "matched the selfie to the photo ID".
+- **Mobile (already in the app):** the status reads "ID and selfie sent · Waiting for Admin approval".
+
+**Tests:**
+
+| Run | Result |
+|---|---|
+| Backend `npm test` | 542 pass, 0 fail |
+| `RUN_MOBILE_CLAIM_INTEGRATION=1` `mobileClaims.integration.test.js` | Pass. Unconfirmed checks reach the Admin with the reason; a confirmed check has no note; the Admin's approval and the wallet credit follow. |
+| `RUN_MOBILE_INTAKE_INTEGRATION=1` `mobileIntake.integration.test.js` | Pass |
+| Web `npm test` and `vite build` | 328 pass, and the build succeeds |
+| Mobile integration suite against the patched backend | 14 pass, 1 skipped |
+
+**Deploy.** Redeploy the API and the web app. There is no migration or environment variable.

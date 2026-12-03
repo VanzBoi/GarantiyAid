@@ -126,5 +126,5 @@ test('the Home hero names a program beneficiary only for an approved enrollment,
   assert.ok(!text.includes('Social Pension beneficiary'), 'a pending application is not shown as membership');
   assert.ok(text.includes('Pending program review'));
   assert.ok(text.includes('YOUR NEXT STEP') && /\d of \d done/.test(text));
-  assert.ok(text.includes('Selfie matched · Waiting for Admin approval') && text.includes('Next step: Admin'));
+  assert.ok(text.includes('ID and selfie sent · Waiting for Admin approval') && text.includes('Next step: Admin'));
 });
