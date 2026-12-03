@@ -1,0 +1,29 @@
+diff --git a/src/modules/biometrics/biometric.service.js b/src/modules/biometrics/biometric.service.js
+index c4587c0..8900ae0 100644
+--- a/src/modules/biometrics/biometric.service.js
++++ b/src/modules/biometrics/biometric.service.js
+@@ -367,7 +367,9 @@ async function remoteRepresentation(file, requireLiveFace = true) {
+   form.append("detector_backend", "opencv");
+   form.append("enforce_detection", "true");
+   form.append("align", "true");
+-  form.append("anti_spoofing", String(requireLiveFace));
++  // DeepFace's API takes form fields as text, and any non-empty text, "false" too, turns anti-spoofing on. A photo ID
++  // is a printed picture, so the check would mark every ID as a spoof; the field is sent only for a live capture.
++  if (requireLiveFace) form.append("anti_spoofing", "true");
+   form.append("max_faces", "2");
+   try {
+     const signal = AbortSignal.timeout(env.biometricRequestTimeoutMs);
+diff --git a/test/mobileIntake.integration.test.js b/test/mobileIntake.integration.test.js
+index df1d67d..8c62fcd 100644
+--- a/test/mobileIntake.integration.test.js
++++ b/test/mobileIntake.integration.test.js
+@@ -149,7 +149,8 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
+   const match = await request(`${route}/face-check`, facilitator.token, { revision: idMatch.data.revision, beneficiaryId });
+   assert.equal(match.data.source, "EXISTING_FACE");
+   assert.equal(match.data.result, "MATCHED");
+-  assert.deepEqual(antiSpoofChecks, ["false", "true", "true"]);
++  // The ID portrait is read without the anti-spoofing check (the field is left out); each live selfie has it.
++  assert.deepEqual(antiSpoofChecks, [null, "true", "true"]);
+   const receipts = await Promise.all([1, 2].map(() => request(decision, admin.token, { ...approval, intakeRevision: match.data.revision })));
+   assert.deepEqual(receipts.map(item => item.status).sort(), [200, 409]);
+   assert.equal(await prisma.beneficiaryDocument.count({ where: { beneficiaryId } }), 2);

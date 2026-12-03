@@ -167,7 +167,8 @@ test('staff decisions reach the app as notices, phone alerts and live updates', 
   assert.equal(notices[2].scheduleId, scheduleId);
   // The schedule and verification notices are read in the app before the alerts go out.
   for (const notice of notices.filter((item) => item !== credit)) assert.equal((await api.markNotificationRead(ana.token, notice.id)).id, notice.id);
-  assert.deepEqual((await api.getNotifications(ben.token)).map((notice) => notice.title),
+  // Since team commit 1160f33 the Admin's identity decision is also a notice.
+  assert.deepEqual((await api.getNotifications(ben.token)).map((notice) => notice.title).filter((title) => title !== 'Identity approved'),
     ['Enrollment needs correction', 'Enrollment under review', 'Simulated transfer received']);
 
   // The phone alert: generic lock-screen text in the chosen language, sent once to the registered device.

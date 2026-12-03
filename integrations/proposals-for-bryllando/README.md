@@ -370,3 +370,23 @@ Apply the patch and redeploy the API. No migration or environment variable.
 ### Rollback
 
 Revert the commit.
+
+---
+
+## 9. The photo ID is read without the anti-spoofing check
+
+**Status:** merged by the teammate as `18bb208` (the same change) and deployed to Railway on December 3, 2026.
+
+**Patch:** `id-portrait-anti-spoofing.patch`, 2 files. It applies cleanly on `1160f33`.
+
+**Problem.** Since the phone uploads reach the API, every identity selfie returns CORRECTION with "Upload a clear ID with one visible portrait." The Biometric AI log shows one `/represent` call per attempt, and each returns `400 Spoof detected in the given image`.
+
+`remoteRepresentation` sends `anti_spoofing` as the text `"false"` for the ID portrait. DeepFace's API reads form fields as text, and `"false"` is non-empty, so the running image runs the spoofing model on the ID. A photo of an ID card is a printed picture, so it is always marked a spoof. `compareIdentityPortrait` then reports the ID as unreadable, and the selfie is never compared. The registration face check goes through the same function.
+
+**Proposed change.** Send `anti_spoofing` only for a live capture, and leave the field out for the ID portrait. Live selfies keep the check.
+
+**Tests:**
+- Backend `npm test`: 542 pass, 0 fail.
+- `RUN_MOBILE_INTAKE_INTEGRATION=1` `mobileIntake.integration.test.js`: pass. The ID call carries no `anti_spoofing` field, and each selfie sends `"true"`.
+
+**Deploy.** Redeploy the API. No migration and no environment variable.

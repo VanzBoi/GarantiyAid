@@ -208,7 +208,7 @@ export function IdentityScreen() {
           {t('Your face setup for pickup is complete. This identity check is separate: the Admin compares your live selfie with your photo ID before your QR claim pass opens.',
             'Kompleto na ang imong face setup para sa pickup. Lahi kini nga identity check: ikumpara sa Admin ang imong live selfie sa imong photo ID sa dili pa maablihan ang imong QR claim pass.')}
         </Notice> : null) : <>
-          {beneficiary.identityNote ? <Notice tone="warning">{t('Staff reason: ', 'Rason sa staff: ')}{beneficiary.identityNote}</Notice> : null}
+          {beneficiary.identityNote ? <Notice tone="warning">{t('Reason: ', 'Rason: ')}{beneficiary.identityNote}</Notice> : null}
           <Notice>{t('Resubmit: a clear photo of the front of your photo ID and a new live selfie, in good light, without a mask, cap or sunglasses.',
             'I-resubmit: klaro nga litrato sa atubangan sa imong photo ID ug bag-ong live selfie, sa hayag nga lugar, walay mask, kalo o sunglasses.')}</Notice>
         </>} />
